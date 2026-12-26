@@ -96,6 +96,9 @@ function operationWork(operator: string, x: bigint, y: bigint): number {
     case "*": return Math.floor((Math.max(a, b) * root) / 8) + (nearLimit(a, b) ? a + b : 0);
     case "/":
     case "%": return Math.floor((a * root) / 4);
+    // A left shift writes the result, which a count of one word can make long.
+    case "<<": return y > 0n && y <= BigInt(MAX_BITS) ? a + Number(y / 64n) : a;
+    case ">>": return y < 0n && -y <= BigInt(MAX_BITS) ? a + Number(-y / 64n) : a;
     default: return Math.floor(Math.max(a, b) / 8);
   }
 }
@@ -103,6 +106,15 @@ function operationWork(operator: string, x: bigint, y: bigint): number {
 function bits(value: bigint): number {
   const hex = (value < 0n ? -value : value).toString(16);
   return (hex.length - 1) * 4 + 32 - Math.clz32(parseInt(hex[0]!, 16));
+}
+
+// `x * 2 ** n`, rounded down where `n` is negative. A result over the size limit is not computed; a small result of
+// a huge count is, without asking Node to shift by it.
+function shifted(x: bigint, n: bigint): bigint | undefined {
+  if (x === 0n) return 0n;
+  if (n > BigInt(MAX_BITS)) return undefined;
+  if (-n >= BigInt(bits(x))) return x < 0n ? -1n : 0n;
+  return bounded(n < 0n ? x >> -n : x << n);
 }
 
 // A longer string is not built: its code units take as much room as the largest bigint. Then there is no value.
@@ -124,6 +136,11 @@ function binary(operator: Exclude<BinaryOperator, "&&" | "||">, a: Operand, b: O
     case "*": return nearLimit(words(x), words(y)) && bits(x) + bits(y) - 1 > MAX_BITS ? undefined : bounded(x * y);
     case "/": return y === 0n ? undefined : x / y;
     case "%": return y === 0n ? undefined : x % y;
+    case "&": return x & y;
+    case "<<": return shifted(x, y);
+    case ">>": return shifted(x, -y);
+    // TypeScript refuses `>>>` on bigint, and the front end refuses `|` and `^`.
+    case ">>>": case "|": case "^": throw new TypeError(`${operator} on bigint values has no rule`);
     case "<": return x < y;
     case "<=": return x <= y;
     case ">": return x > y;

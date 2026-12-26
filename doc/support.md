@@ -4,7 +4,7 @@ Viper-TS checks that a TypeScript function meets a contract that you write. It p
 
 To install it, see [README.md](../README.md) and [toolchain.md](toolchain.md). It runs on Linux x64 only. The toolchain is pinned but not qualified yet.
 
-There are thirteen capabilities: `scalar.bool`, `scalar.bigint`, `scalar.number`, `scalar.string`, `scalar.tagged`, `heap.record`, `control.loop`, `call.closed`, `function.inferred-result`, `scalar.math`, `module.constant`, `scalar.number-bits` and `scalar.number-shift`. A capability is open when each of its rules is qualified; `semantics/qualification.json` has the gate of each. What this document says about loops holds when `control.loop` is open, and what it says about calls when `call.closed` is open. What it says about strings holds when `scalar.string` is open, and about values that can be `null` or `undefined` when `scalar.tagged` is open. `scalar.string`, `scalar.tagged`, `function.inferred-result`, `scalar.math` and `module.constant` are closed in this version. A target that needs a closed capability ends with `UNSUPPORTED` and a message such as `the capability scalar.number is closed: its rules are not qualified, see semantics/qualification.json`. No setting opens a capability.
+There are fourteen capabilities: `scalar.bool`, `scalar.bigint`, `scalar.number`, `scalar.string`, `scalar.tagged`, `heap.record`, `control.loop`, `call.closed`, `function.inferred-result`, `scalar.math`, `module.constant`, `scalar.number-bits`, `scalar.number-shift` and `scalar.bigint-bits`. A capability is open when each of its rules is qualified; `semantics/qualification.json` has the gate of each. What this document says about loops holds when `control.loop` is open, and what it says about calls when `call.closed` is open. What it says about strings holds when `scalar.string` is open, and about values that can be `null` or `undefined` when `scalar.tagged` is open. `scalar.string`, `scalar.tagged`, `function.inferred-result`, `scalar.math` and `module.constant` are closed in this version. A target that needs a closed capability ends with `UNSUPPORTED` and a message such as `the capability scalar.number is closed: its rules are not qualified, see semantics/qualification.json`. No setting opens a capability.
 
 ## Example
 
@@ -571,7 +571,13 @@ Refused with `UNSUPPORTED_TYPE`, `the result type must be written`: returns of t
 
 This holds when `scalar.number-bits` (`&`, `|`, `^`, `~`) or `scalar.number-shift` (`<<`, `>>`, `>>>`) is open. `scalar.number-bits` and `scalar.number-shift` are closed in this version, where a target that uses one of these operators ends with `UNSUPPORTED`.
 
-The operators and their compound assignments are supported on two `number` values, as ECMAScript defines them: each operand is converted to 32 bits, and the count of a shift is its low 5 bits. On `bigint` they are not supported.
+The operators and their compound assignments are supported on two `number` values, as ECMAScript defines them: each operand is converted to 32 bits, and the count of a shift is its low 5 bits. The forms on `bigint` are the next section.
+
+## Bit operators on `bigint`
+
+This holds when `scalar.bigint-bits` is open. `scalar.bigint-bits` is closed in this version, where a target that uses one of these operators ends with `UNSUPPORTED`.
+
+`~x` is `-x - 1`. `x & m` and `m & x` are supported only with a mask that is a literal of the form `2^k - 1`, with `k` from 0 to 1024. `x << n` and `x >> n` are supported; a literal count from -1024 to 1024 is written out as a power of two, and another count unfolds the power only once per use, so a claim about it needs a precondition or a loop invariant that names the same count. `|`, `^` and `>>>` are not supported on `bigint`. The compound forms `&=`, `<<=` and `>>=` are supported in the same way.
 
 ## Before you share a bundle
 

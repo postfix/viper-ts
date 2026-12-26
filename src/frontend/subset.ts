@@ -9,7 +9,7 @@ import {
   type FunctionDeclaration, type Identifier, type IfStatement, type Node, type ObjectLiteralExpression, type ParenthesizedExpression,
   type PrefixUnaryExpression, type StringLiteral, type PropertyAccessExpression, type PropertyAssignment, type ReturnStatement,
   type ShorthandPropertyAssignment, type SourceFile, type Statement, type TypeNode, type VariableStatement,
-  type ForStatement, type VariableDeclarationList, type WhileStatement,
+  type ForStatement, type VariableDeclarationList, type WhileStatement, type BigIntLiteral, isParenthesizedExpression,
 } from 'typescript/ast';
 import type { SourcePosition } from '../evidence/receipt.ts';
 import { ruleFor, ruleOn, rules, updateOf, type Update } from '../lower/lower.ts';
@@ -146,6 +146,25 @@ const OPERATORS = new Map<SyntaxKind, string>([
 
 // The operators that convert their operands to 32 bits.
 const BIT_OPERATORS = new Set(['&', '|', '^', '~', '<<', '>>', '>>>']);
+
+const MASK_ONLY = 'the operator & on bigint values is supported only with a mask of the form 2^k - 1';
+const MAX_MASK_BITS = 1024n;
+
+// A bigint literal `2^k - 1`, with `k` up to 1024, also in parentheses.
+function isMask(node: Node): boolean {
+  let at = node;
+  while (isParenthesizedExpression(at)) at = at.expression;
+  if (at.kind !== SyntaxKind.BigIntLiteral) return false;
+  const value = BigInt((at as BigIntLiteral).text.slice(0, -1).replaceAll('_', ''));
+  return (value & (value + 1n)) === 0n && value < 1n << MAX_MASK_BITS;
+}
+
+// Why this bit operation on bigint values is refused: `|` and `^` have no exact integer meaning, and `&` only
+// with a mask.
+function refusedOnBigint(operator: string, operands: readonly Node[]): string | undefined {
+  if (operator === '|' || operator === '^') return `the operator ${operator} on bigint values is not supported`;
+  return operator === '&' && !operands.some(isMask) ? MASK_ONLY : undefined;
+}
 
 type Reject = (node: Node, message: string) => void;
 
@@ -344,6 +363,11 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
       // The bit operators and shifts on bigint have no rule yet: that is the operator, not the types.
       if (BIT_OPERATORS.has(syntax!) && bases.includes('bigint')) context.reject(node, `the operator ${syntax} on bigint values is not supported`);
       else context.rejectType(node, `${first.id} does not accept ${kinds.map(words).join(' and ')}`);
+      return undefined;
+    }
+    const refused = found.signature.result === 'bigint' ? refusedOnBigint(syntax!, operands) : undefined;
+    if (refused !== undefined) {
+      context.reject(node, refused);
       return undefined;
     }
     context.used.add(found.rule.id, node);
@@ -978,6 +1002,9 @@ function checkUpdate(
     if (BIT_OPERATORS.has(operator) && kinds.includes('bigint')) return walk.reject(at, `the operator ${token} is not supported`);
     const first = rules.find((rule) => rule.syntax === operator && rule.signatures.some((s) => s.operands.length === 2))!;
     return walk.rejectType(expression, `${first.id} does not accept ${kinds.map(words).join(' and ')}`);
+  }
+  if (found.signature.result === 'bigint' && right && operator === '&' && refusedOnBigint(operator, [target, right])) {
+    return walk.reject(at, MASK_ONLY);
   }
   walk.used.add(found.rule.id, expression);
   // The result is stored in the target, which wraps it where the target can also be `null` or `undefined`.

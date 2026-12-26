@@ -62,21 +62,6 @@ test('each compound form on a number counts under its own ID and that of the ope
   }
 });
 
-test('on bigint the operators and their compound forms stay refused, by name', LIMIT, async (t) => {
-  // TypeScript itself refuses `>>>` on bigint.
-  for (const [value] of ACCEPTED.filter(([value]) => !value.includes('>>>'))) {
-    const found = await checked(t, body(value, 'bigint'), {}, {});
-    const operator = /[~&|^<>]+/.exec(value)![0];
-    assert.deepEqual(found.rejections.map((one) => [one.reasonCode, one.message]),
-      [['UNSUPPORTED_SYNTAX', `the operator ${operator} on bigint values is not supported`]], value);
-  }
-  for (const [token] of COMPOUND.filter(([token]) => token !== '>>>=')) {
-    const found = await checked(t, statements(`r ${token} y;`, 'bigint'), {}, {});
-    assert.deepEqual(found.rejections.map((one) => [one.reasonCode, one.message]),
-      [['UNSUPPORTED_SYNTAX', `the operator ${token} is not supported`]], token);
-  }
-});
-
 const bits = () => readFileSync(new URL('../../semantics/bits.vpr', import.meta.url), 'utf8');
 const source = `
 export function ops(x: number, y: number): number { let r = x; r >>>= y; return (r & y) | ~x ^ (x << y) >> y; }

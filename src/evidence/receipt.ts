@@ -483,7 +483,7 @@ const hasStrings = (claim: Claim) => claim.features.includes("scalar.string");
 // Strings, tagged values and the forms of M5, which the profile m5 brings.
 // One pass over the features, however many forms there are.
 const M5_FEATURES: ReadonlySet<string> = new Set([
-  "scalar.string", "scalar.tagged", "function.inferred-result", "scalar.math", "module.constant", ...BIT_FEATURES,
+  "scalar.string", "scalar.tagged", "function.inferred-result", "scalar.math", "module.constant", "scalar.bigint-bits", ...BIT_FEATURES,
 ]);
 const isM5 = (claim: Claim) => claim.features.some((feature) => M5_FEATURES.has(feature));
 const hasLoopOrCall = (claim: Claim) => hasLoop(claim) || hasCall(claim) || claim.invariants !== undefined || claim.callees !== undefined;

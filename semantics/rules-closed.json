@@ -50,5 +50,12 @@
 { "id": "shift-right-unsigned-assign-number", "syntax": ">>>=", "ecmascript": "sec-assignment-operators",
   "capability": "scalar.number-shift", "representation": "number",
   "signatures": [  ],
-  "viper": null, "helper": null }
+  "viper": null, "helper": null },
+{"id": "bit-not", "syntax": "~", "ecmascript": "sec-bitwise-not-operator", "capability": "scalar.bigint-bits", "representation": "bigint", "signatures": [{"operands": ["bigint"], "result": "bigint"}], "viper": "(-{0} - 1)", "helper": null},
+{"id": "bit-and-mask", "syntax": "&", "ecmascript": "sec-binary-bitwise-operators", "capability": "scalar.bigint-bits", "representation": "bigint", "signatures": [{"operands": ["bigint", "bigint"], "result": "bigint"}], "viper": "({0} % {1})", "helper": null},
+{"id": "shift-left", "syntax": "<<", "ecmascript": "sec-left-shift-operator", "capability": "scalar.bigint-bits", "representation": "bigint", "signatures": [{"operands": ["bigint", "bigint"], "result": "bigint"}], "viper": "js_bigint_shl({0}, {1})", "helper": "js_bigint_shl"},
+{"id": "shift-right", "syntax": ">>", "ecmascript": "sec-signed-right-shift-operator", "capability": "scalar.bigint-bits", "representation": "bigint", "signatures": [{"operands": ["bigint", "bigint"], "result": "bigint"}], "viper": "js_bigint_shl({0}, -{1})", "helper": "js_bigint_shl"},
+{"id": "bit-and-mask-assign", "syntax": "&=", "ecmascript": "sec-assignment-operators", "capability": "scalar.bigint-bits", "representation": "bigint", "signatures": [], "viper": null, "helper": null},
+{"id": "shift-left-assign", "syntax": "<<=", "ecmascript": "sec-assignment-operators", "capability": "scalar.bigint-bits", "representation": "bigint", "signatures": [], "viper": null, "helper": null},
+{"id": "shift-right-assign", "syntax": ">>=", "ecmascript": "sec-assignment-operators", "capability": "scalar.bigint-bits", "representation": "bigint", "signatures": [], "viper": null, "helper": null}
 ] }

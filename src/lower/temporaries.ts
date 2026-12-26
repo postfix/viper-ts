@@ -82,7 +82,10 @@ export function inTemporaries(body: Statement[]): { body: Statement[]; temporari
           const decided: Expression = { kind: 'literal', type: 'boolean', value: e.operator === '||', span: e.span };
           return e.operator === '&&' ? branches(e, left, e.right, decided, out) : branches(e, left, decided, e.right, out);
         }
-        operation = { ...e, left, right: value(e.right, out) };
+        // A literal count of a shift on bigint, also a negative one, stays where it stands: its value decides the form.
+        const count = e.type === 'bigint' && (e.operator === '<<' || e.operator === '>>') &&
+          e.right.kind === 'unary' && e.right.operator === '-' && e.right.operand.kind === 'literal';
+        operation = { ...e, left, right: count ? e.right : value(e.right, out) };
         break;
       }
       case 'conditional': {

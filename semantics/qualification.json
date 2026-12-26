@@ -54,6 +54,10 @@
   {
    "id": "scalar.number-shift",
    "gate": "closed"
+  },
+  {
+   "id": "scalar.bigint-bits",
+   "gate": "closed"
   }
  ],
  "evidence": {

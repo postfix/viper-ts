@@ -59,7 +59,7 @@
               "scalar.math",
               "module.constant",
               "scalar.number-bits",
-              "scalar.number-shift"
+              "scalar.number-shift", "scalar.bigint-bits"
             ]
           },
           "representation": {
@@ -110,7 +110,7 @@
               "js_bit_not",
               "js_shift_left",
               "js_shift_right",
-              "js_shift_right_unsigned",
+              "js_shift_right_unsigned", "js_bigint_shl", "js_bigint_two_to",
               "js_math_max",
               "js_math_min",
               "js_math_round", "js_math_trunc",

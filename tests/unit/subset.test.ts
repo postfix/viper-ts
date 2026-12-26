@@ -454,6 +454,7 @@ test('with one gate closed at a time, a function is read unless it needs that ca
     'call.closed': every,
     'scalar.number-bits': every,
     'scalar.number-shift': every,
+    'scalar.bigint-bits': every,
   };
   assert.deepEqual(Object.keys(without).sort(), [...ALL_CAPABILITIES].sort());
   for (const [closed, names] of Object.entries(without)) {
@@ -515,7 +516,7 @@ const SYNTAX: Record<string, string> = {
   typeof: fn('return typeof x;'),
   'nullish coalescing': fn('return x ?? y;'),
   'bitwise and': fn('return x & y;'),
-  shift: fn('return x << y;'),
+  'bitwise or': fn('return x | y;'),
   'type assertion': fn('return x as bigint;'),
   'angle assertion': fn('return <bigint>x;'),
   satisfies: fn('return x satisfies bigint;'),
@@ -585,7 +586,7 @@ const NEIGHBORS: Record<string, string> = {
   or: fn('return x || y;'),
   conditional: fn('return x ? x : y;'),
   'conditional-boolean': fn('return x < y ? true : y;', 'boolean'),
-  negate: fn('return ~x;'),
+  negate: fn('return +x;'),
   add: fn('return x += y;'),
   subtract: fn('return x--;'),
   multiply: fn('return x ** y;'),
