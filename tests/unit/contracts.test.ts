@@ -241,7 +241,7 @@ test('clauses over numbers are read, also with a long literal at the start', LIM
 });
 
 test('a clause of another type than boolean, a mix and a shebang are refused', LIMIT, async () => {
-  const texts = ['x', '1', 'x + 1', 'b', 'result', 'b === 1', 'x === 1n', 'x < b', 'x % 2 === 0', '-x', 'NaN === x',
+  const texts = ['x', '1', 'x + 1', 'b', 'result', 'b === 1', 'x === 1n', 'x < b', 'x ** 2 === 0', '-x', 'NaN === x',
     'x === 9007199254740993.00001', '#!/bin/sh\nx === x'];
   const found = await check([], texts, NUMBERS, 'number');
   const rejected = new Set(found.rejections.map((r) => r.clause?.id));

@@ -246,7 +246,7 @@ test('the syntax and the operand types select a rule and its signature', () => {
   for (const type of ['bigint', 'boolean', 'number'] as const) {
     assert.deepEqual(selected(null, [], type), [`literal-${type}`, type]);
   }
-  for (const [syntax, types] of [['+', ['number', 'bigint']], ['%', ['number', 'number']], ['<', ['bigint', 'number']],
+  for (const [syntax, types] of [['+', ['number', 'bigint']], ['**', ['number', 'number']], ['<', ['bigint', 'number']],
     ['!', ['number']], ['=', ['bigint', 'bigint']], [null, ['number', 'number', 'number']], [null, []]] as const) {
     assert.equal(selected(syntax, [...types]), undefined, `${syntax} ${types.join()}`);
   }

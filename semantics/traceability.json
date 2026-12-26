@@ -622,8 +622,8 @@
           "test": "replay confirms violations that need -0 and NaN"
         },
         {
-          "file": "tests/unit/subset.test.ts",
-          "test": "refused number form: x % y"
+          "file": "tests/unit/remainder.test.ts",
+          "test": "% and %= on numbers are accepted under their own rules"
         },
         {
           "file": "tests/unit/subset.test.ts",
