@@ -207,10 +207,12 @@ An access `a[e]` with a non-literal `e` of type `number` lowers to:
 ```viper
 t := <e>
 assert js_ix_whole(t) && js_ix_compare(t, js_length(a))
-assert js_num_eq(t, js_of_index(js_to_index(t))) && 0 <= js_to_index(t)
-  && js_to_index(t) < js_length(a)                    // obligation index_bounds
+assert !(!js_num_eq(t, js_of_index(js_to_index(t))) || 0 > js_to_index(t)
+  || js_to_index(t) >= js_length(a))                  // obligation index_bounds
 x := js_slot(a, js_to_index(t)).js_el_number
 ```
+
+The bound is written as a negated disjunction and not as a conjunction: Silicon reports a failed conjunction at the part that fails, and the obligation is then not found at its position.
 
 With the text of the two files as above, read, fill, countdown, swap, literal and twelve reads are proved and their false forms rejected (`Z-*`, `out-Z.log`).
 
@@ -572,10 +574,10 @@ Each step is one commit or more, with RED and GREEN runs, gates closed until a g
 **Plain group** (`heap.array`):
 
 1. Array types of parameters, `a.length`, `===`, the prelude, the gate, unit tests of all refusals.
-2. `a[e]` reads: index facts, `index_bounds`, `index-facts.test.ts`, backend tests against Node.
+2. `a[e]` reads: index facts, `index_bounds`, `index-facts.test.ts`, backend tests against Node, and element effects (contracts version 2, the plain `elements` form), as no read is accepted without one.
 3. Clauses with elements, `contract_index`, inputs, witness search and replay for arrays.
 4. Loops: counters, loop lines, frame.
-5. Writes and element effects, contracts version 2.
+5. Writes, and the `write` mode of element effects.
 6. Literals, also in loops.
 7. Calls with arrays; receipt and `reproduce`.
 8. Corpus, reviews, Test262, `doc/support.md`, traceability, real functions, measurements, qualification; the gate `heap.array` opens.
