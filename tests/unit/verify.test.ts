@@ -2485,6 +2485,9 @@ const CYCLES: Record<string, [files: Record<string, string>, refusedFor: string 
     "src/amb.d.ts": "declare module '*.css';\n" }, "src/a.ts"],
   "JavaScript with a fragment that ends like an asset": [{ "src/a.ts": `import './e.js#x.css';\n${READER}`,
     "src/amb.d.ts": "declare module '*.css';\n" }, "src/a.ts"],
+  "the own name of the package with a name that ends like an asset": [{ "tsconfig.json": options({ module: "nodenext", moduleResolution: "nodenext" }),
+    "package.json": '{"name":"me","type":"module","exports":{"./e.css":"./out/e.js"}}', "out/e.js": "",
+    "src/a.ts": `import 'me/e.css';\n${READER}`, "src/amb.d.ts": "declare module '*.css';\n" }, "src/a.ts"],
   // What loads no code of the project.
   "a script file that paths leads to": [{ "tsconfig.json": options({ paths: { "@/*": ["./src/*"] } }), "src/a.ts": `import '@/x.js';\n${READER}`,
     "src/x.ts": "(globalThis as { ready?: boolean }).ready = true;\n" }, null],
@@ -2518,7 +2521,7 @@ for (const [name, [files, refused]] of Object.entries(CYCLES)) {
     const [first, second] = receipt!.targets;
     const said = first!.diagnostics.map(({ message }) => message).join();
     assert.equal(first!.status, refused === null ? "PROVED" : "UNSUPPORTED", said || JSON.stringify(receipt!.diagnostics));
-    if (refused !== null) assert.ok(said.includes(refused) && /import cycle|cannot read/.test(said), said);
+    if (refused !== null) assert.ok(said.includes(refused) && /import cycle|cannot follow/.test(said), said);
     // The callee is in no cycle, but the file of the cycle calls it through its caller: it is refused too.
     if (second) assert.equal(second.status, "UNSUPPORTED", JSON.stringify(second.diagnostics));
   });

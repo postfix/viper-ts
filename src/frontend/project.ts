@@ -1482,23 +1482,31 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     // Whether an import that leads to no file of the graph loads nothing of the project: an asset, a module of
     // Node, or a package outside it, which is not searched. `resolved` is the file that the compiler takes for it.
     const outsideProject = (own: Project, text: string, resolved: string | undefined) => {
-      // The query and the fragment are no ending, and a name of `imports`, which begins with #, is no asset.
-      if (!text.startsWith("#") && ASSET.test(text.replace(/(?<=.)[?#].*$/s, ""))) return true;
+      const bare = !NO_PACKAGE_NAME.test(text);
+      const ownName = bare && ownNames.has(text.split("/").slice(0, text.startsWith("@") ? 2 : 1).join("/"));
+      // The query and the fragment are no ending. A name of `imports`, which begins with #, and a name of the
+      // project's own package can be mapped to JavaScript whatever their ending is.
+      if (!text.startsWith("#") && !ownName && ASSET.test(text.replace(/(?<=.)[?#].*$/s, ""))) return true;
       if (text.startsWith("node:") || (resolved !== undefined && installed(resolved))) return true;
       // A file of the project folder that is no source, such as the types of a linked package of a workspace.
-      if (NO_PACKAGE_NAME.test(text) || (resolved !== undefined && !outside(snapshot.root, resolved))) return false;
+      if (!bare || ownName || (resolved !== undefined && !outside(snapshot.root, resolved))) return false;
       const paths = Object.keys(own.program.getCompilerOptions().paths ?? {});
-      return !ownNames.has(text.split("/").slice(0, text.startsWith("@") ? 2 : 1).join("/")) &&
-        ![...ambient, ...paths].some((pattern) => fits(pattern, text));
+      return ![...ambient, ...paths].some((pattern) => fits(pattern, text));
     };
     for (const [name, file] of found) {
       // Where an import leads is what the module resolution of the compiler says, and nothing else: a
       // `declare module` types a name without saying what Node loads for it.
-      for (const specifier of loadedSpecifiers(file.source)) {
-        const { text } = specifier;
-        const resolved = (await file.own.program.getResolvedModuleFromModuleSpecifier(specifier, name))?.resolvedFileName;
-        if (resolved !== undefined && found.has(resolved)) file.edges.set(resolved, [...file.edges.get(resolved) ?? [], text]);
-        else if (!outsideProject(file.own, text, resolved)) file.unread.push(text);
+      // The questions of one file go together: each alone waits for an answer of the compiler process.
+      const specifiers = loadedSpecifiers(file.source);
+      const modules = await Promise.all(specifiers.map((specifier) =>
+        file.own.program.getResolvedModuleFromModuleSpecifier(specifier, name)));
+      for (const [i, { text }] of specifiers.entries()) {
+        const resolved = modules[i]?.resolvedFileName;
+        if (resolved !== undefined && found.has(resolved)) {
+          const written = file.edges.get(resolved);
+          if (written) written.push(text);
+          else file.edges.set(resolved, [text]);
+        } else if (!outsideProject(file.own, text, resolved)) file.unread.push(text);
       }
     }
     snapshot.check();
@@ -1556,7 +1564,12 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     for (;;) {
       const loaders = new Map<string, string[]>();
       for (const [name, { edges }] of files) {
-        for (const to of edges.keys()) loaders.set(to, [...loaders.get(to) ?? [], name]);
+        // One list for each file, extended in place: many files can load one.
+        for (const to of edges.keys()) {
+          const known = loaders.get(to);
+          if (known) known.push(name);
+          else loaders.set(to, [name]);
+        }
       }
       // A list that grows while it is read is read to its end.
       const callers = new Set(roots.filter((name) => files.has(name)));
@@ -1571,7 +1584,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
         changed = await dropUnloaded(name, file) || changed;
         const [unread] = file.unread;
         if (unread !== undefined) {
-          return `${written(name)} imports ${JSON.stringify(unread)}, which Viper-TS cannot read, and which can call ` +
+          return `${written(name)} imports ${JSON.stringify(unread)}, which Viper-TS cannot follow, and which can call ` +
             "the function before a constant's file has run";
         }
       }
