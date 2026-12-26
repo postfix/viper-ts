@@ -1,0 +1,59 @@
+# Functions that a `const` holds, and default exports
+
+R-SRC-04 (spec): "Each accepted target is a uniquely identified existing function declaration or qualified function expression." Until now only declarations are accepted. This design says which function expressions qualify, and how a default export of a function declaration is a target and a callee. It changes the [M4 design](viper-ts-m4-design.md) "Which function a name means", the closed files of the [M5 rest design](viper-ts-m5-rest-design.md) "Module constants", and "Replay eligibility" of the [design](viper-ts-design.md). No Viper program changes: the body is read and lowered as that of a declaration.
+
+Below, a **function value** is a function that a `const` holds, as defined in "Accepted".
+
+## Accepted
+
+A function value is one declarator of a `const` statement at the top level of a file, with or without `export`, or named by an export list, where:
+
+*   the name is an identifier and the declarator has no written type and no `!`;
+*   the initializer, in any parentheses, is an arrow function or a function expression;
+*   the function is not `async` and not a generator, and has no type parameters;
+*   the statement is not `declare`, `using` or `await using`.
+
+A **default export** here is a function declaration with a body, a name and `export default`.
+
+Everything else about the function is judged as for a declaration: parameters, result type (also the inferred one, under its gate), body, `this`, `arguments`, names. An arrow function with an expression as its body is the function with `return` of that expression; it cannot miss a return.
+
+| Refused | Why | Reason code and message |
+|---|---|---|
+| `let`, `var` with a function | The binding can change | `TARGET_NOT_FOUND`; as a callee `UNSUPPORTED_CALL`, `it is not a function declaration` |
+| A written type on the `const` | The type of a caller's view can differ from the parameters that are proved. Write the types on the parameters and the result | `UNSUPPORTED_SYNTAX`, `write the types on the parameters and the result, not on the constant` |
+| `export default` of an arrow function, a function expression, a name or another expression; a default export without a name | No declaration with a name | `TARGET_NOT_FOUND` |
+| `this`, `arguments`, the own name of a function expression | As in a declaration: no parameter or local | the existing messages |
+| A function in an object, a class, or inside a function | Not at the top level | `TARGET_NOT_FOUND` |
+
+## Identity
+
+A target is `file` and `symbol` as now. `symbol` is the name of the constant, or of the default-exported declaration, never `default`, and never the own name of a function expression. The file has exactly one top-level declaration of that name that is a function declaration or a function value, and no class or namespace of that name; otherwise `TARGET_NOT_FOUND`. The span of a function value in the receipt and in messages is the declarator, from the name to the end of the initializer. Invariants name loops by their bytes, as now.
+
+## Calls
+
+Rule 3 of "Which function a name means" accepts, besides a function declaration with a body, the declarator of a function value. Rule 4 also follows a default import: `import n from "./f.js"`, `import n, { m } from …` and `export { default as a } from …` lead to the one default export of that file, which is a default export as above or `export { a as default }`. A default import of a constant stays refused (M5 rest design). Rules 5 to 8 are unchanged. Rule 6 is run for a function value too: an assignment to a `const` throws and replaces nothing, so the rule refuses more than it must.
+
+A call of a function value inside its own body is recursion, and is refused as now.
+
+## When the value exists
+
+A function declaration exists before any code runs. A function value exists only after the statement that declares it has run; a call before that throws `ReferenceError`. A target needs no rule for this: whoever calls it has its value. A **callee** that is a function value needs the rule of a module constant, since the target reads it: the checks 2 and 4 of "Accepted and refused" of the M5 rest design (closed files, and no file in an import cycle that runs code), for the caller and each callee, and the same assumption `module-resolution`. The refusal is `UNSUPPORTED_CALL`, `<name> cannot be called: it comes through <file>, which runs other code`, or the cycle message of constants.
+
+### Closed files
+
+A closed file may also have `const` statements whose every declarator is a function value or a constant with a literal. To create a function runs nothing: no code of the project is evaluated, nothing is read, nothing can throw. R-SRC-04 admits a function expression as what is verified, so its own declaring statement cannot be the "nonliteral initialization" of §2.1 that keeps a module from being closed: a function expression is how the source writes a value that is a function. This holds for constants and for callees alike.
+
+## Replay
+
+*   A statement of function values loads nothing, like a function declaration; so it may stand in a file that is replayed, in the source and in the compiled JavaScript.
+*   The export name of a function value follows the rules of a declaration: its own name when the statement has `export`, the name of an export list, or else the added export `export { name };`. The line stands behind the module, so the constant has its value.
+*   The export name of a default export is `default`.
+*   A file that is replayed may import a default: the harness loads the same files.
+
+## Gate and rules
+
+The capability `function.value` is closed until it is qualified. It has the rule `function-value`, used by a target that is a function value or a default export, and by a caller of one; and `default-import`, used by a call through a default import. A receipt that lists one has profile `m5`. While the gate is closed such a target is refused with the gate's message, as for other gates, and the closed files of constants do not change.
+
+## Tests
+
+`tests/unit/function-values.test.ts`: each accepted form as a target and as a callee; each refused form of the table; a reassigned name through `as any`; a callee across files; a file that runs code, and a cycle, for a callee; `this` and `arguments`; the gate closed. `replay.test.ts`: a false claim about a function value that is exported, one that is not, and a default export. Backend: corpus cases `true-function-value`, `false-function-value`, `true-function-value-call`, `true-default-export`, `false-default-export`, run with the real prover before the gate opens.
