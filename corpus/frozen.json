@@ -1194,6 +1194,16 @@
    "id": "manifest",
    "sha256": "fac5f48a1402b0172312e4af974e19895197c33d9cfac497352d773113e71056",
    "reason": "The constant cases stand with the strings and Math cases: the manifest of the merge"
+  },
+  {
+   "id": "manifest",
+   "sha256": "6130086db5af2c9e9c4997ff62a9351753e2824ccb89bbf24e3eaca37b1c267e",
+   "reason": "t262-true-math-loop: each Test262 file in three loops, so that it is proved in minutes; reviewed again"
+  },
+  {
+   "id": "t262-true-math-loop",
+   "sha256": "1e00afd7dac76400e7329ba4c8dacf8463dd555473f903707118939b22702c74",
+   "reason": "t262-true-math-loop: each Test262 file in three loops, so that it is proved in minutes; reviewed again"
   }
  ]
 }
