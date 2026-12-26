@@ -1534,6 +1534,11 @@
    "id": "false-forall-first-element",
    "sha256": "b520a9f148b7f5d8e3ca7562e6288668bc0b688af1e1dbea68875436abbfd894",
    "reason": "Add verified scalar quantifier contract cases"
+  },
+  {
+   "id": "manifest",
+   "sha256": "ef785fb15350a51088544cc7af1b06bdf03c6142f1a9542280524edf2f9453e2",
+   "reason": "Record independent reviews of scalar quantifier cases"
   }
  ]
 }
