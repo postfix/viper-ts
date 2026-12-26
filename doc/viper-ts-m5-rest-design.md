@@ -164,6 +164,24 @@ The compiler's symbol decides. A parameter or local of the same name wins, becau
 
 The initializer would be a literal, another qualified constant, a value property of `Math`, `(…)`, `as const`, unary `-`, `+ - * /` on `number` or `+ - *` on `bigint` over such expressions, or `BigInt(x)` with a number or `bigint` literal. The typed form would put the expression where the name stands, so that Viper computes it by the rules of bodies. `BigInt(x)` has the value of the converted `Number` (`BigInt(9007199254740993)` is `9007199254740992n`, `BigInt(1e23)` is `99999999999999991611392n`); a fraction, a non-finite value and a string would be refused. It would need the search and the assumption of `Math` for `BigInt` too, as `intrinsic.bigint`. With these forms all constants of a function would have an accepted initializer for 91 of the 126 instead of 58, before the closed-module condition.
 
+## What refuses the rest
+
+Counted on 26 December 2026 with `verify`'s own front end (bb66cc7) over the same 1,283 functions, each file as a small project with what it imports by a relative path, with empty contracts and no proof. With the gates as shipped 58 functions are accepted, and 114 with every gate open (the 114 does not show what a search of a whole project refuses for `Math`). 794 do not compile so: 608 miss a package, 186 fail `strict` or a similar check. Of the 489 that compile, 375 are refused with every gate open. One function can have several reasons; "only" counts those with no other.
+
+| Reason | Functions | Only |
+|---|---|---|
+| a name that is no parameter or local (module constant, global, import, `Math`, `Number`) | 123 | 42 |
+| an operator that is not supported (by text, about 48 with a bitwise or shift operator and 15 with `**`) | 71 | 35 |
+| a method call or another form than `name(...)` | 67 | 27 |
+| a `Math` function with no exact meaning (`pow`, `sin`, ...) | 36 | 15 |
+| a call of something that cannot be called (a library, `BigInt`) | 31 | 5 |
+| `%` on numbers | 26 | 13 |
+| element access | 24 | 3 |
+| `throw`; a field read other than `a.f` | 17; 16 | 1; 2 |
+| destructuring; `default` | 15; 15 | 0 |
+
+This is why module constants come next. Bitwise operators, `%` on numbers and `**` are deferred capabilities of the spec and need a design of their own; this design builds none of them.
+
 ## Inferred result types
 
 A function without a written result type is accepted when it has at least one `return` with a value, every `return` expression in it has the same type, and that type is `bigint`, `boolean`, `number` or `string`. The result has this type. The tool's own check that every path returns (`MISSING_RETURN`) runs also without a written type, because the compiler's error for it needs one. Async functions and generators stay refused. The rule is computed from the typed returns; the compiler is never asked for the type (M1 rule).
