@@ -889,6 +889,11 @@
    "id": "true-tagged-argument-narrowed",
    "sha256": "cda0c0694ef1efc8610132defce9c2f60bab2ae4655f50242e9966dac7dd17dd",
    "reason": "Two cases for an argument that is wrapped or narrowed, each with an independent review record"
+  },
+  {
+   "id": "manifest",
+   "sha256": "79b269f63e4fcf8c5408391eb672bb68b97b71197d6d1f1d0a70431ff480fe2d",
+   "reason": "true-string-call and true-tagged-field are not heap cases of the M3 table, so they do not carry that category; no case content changes"
   }
  ]
 }
