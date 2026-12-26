@@ -396,6 +396,20 @@ describe("harness", { concurrency: true }, () => {
     assert.match((await compareWithTrace(c, workspace, abs(() => ({ end: "work" }))))[0]!, /no input was compared/);
   });
 
+  test("runs a default-exported helper while comparing its caller", LIMIT, async () => {
+    for (const id of ["true-default-import", "false-default-import", "true-default-function-import"]) {
+      assert.deepEqual(await compareWithTrace(byId(id), workspace), [], id);
+    }
+  });
+
+  test("runs an exported function value while comparing its caller", LIMIT, async () => {
+    assert.deepEqual(await compareWithTrace(byId("true-function-value-import"), workspace), []);
+  });
+
+  test("compares array reads and writes through Node and the trace", LIMIT, async () => {
+    assert.deepEqual(await compareWithTrace(byId("true-element-call"), workspace), []);
+  });
+
   test("compares the final heap of Node with that of the trace", LIMIT, async () => {
     const c = byId("true-heap-update");
     const problems = await compareWithTrace(c, workspace, () => ({ end: "returned", value: { type: "bigint", value: "0" }, heap: [] }) as Trace);

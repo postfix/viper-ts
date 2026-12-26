@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { runInNewContext } from "node:vm";
-import { SyntaxKind, type CallExpression } from "typescript/ast";
+import { SyntaxKind, type CallExpression, type ExportAssignment, type ExportDeclaration, type Identifier } from "typescript/ast";
 import { statusOf } from "../../src/decision.ts";
 import { Work } from "../../src/evaluate.ts";
 import type { Input } from "../../src/evidence/input.ts";
@@ -393,9 +393,9 @@ export async function compareWithTrace(c: CorpusCase, workspace: Workspace, foll
       const check = await project.analyze(() =>
         checkFunction(found.node.getSourceFile(), found.node, found.checker, contract, found, entries,
           // The corpus runs with every gate open.
-          { inferResult: true, constants: true }));
+          { inferResult: true, constants: true, functionValues: true, arrays: true }));
       if (check.reasonCode !== null) throw new Error(`${contract.symbol}: ${check.rejections[0]?.message}`);
-      const named = await project.analyze(() => namedConstants(found, contract, parsed, check.loops));
+      const named = await project.analyze(() => namedConstants(found, contract, parsed, check.loops, true));
       const { constants: clauseConstants } = checkClauses(contract, { moduleNames: named, parameters: check.parameters,
         returnType: check.returnType!, ...(check.returnNullable && { returnNullable: check.returnNullable }),
         ...(check.undefinedHidden && { undefinedHidden: true }), ...(check.math && { math: true }) }, parsed, check.loops);
@@ -413,13 +413,28 @@ export async function compareWithTrace(c: CorpusCase, workspace: Workspace, foll
         { file: contracts[call.index]!.file, symbol: contracts[call.index]!.symbol, target: call.index, fn: judged[call.index]!.fn }]));
       const fn = await project.analyze(() => lowerFunction(found, contract, signature, parsed, check.loops, callees));
       judged[index] = { check, fn };
-      // Verify takes a target that its file does not export. The copy then exports it, so that Node can run it.
-      const source = found.node.getSourceFile().text;
-      if (!found.node.modifiers?.some((modifier) => modifier.kind === SyntaxKind.ExportKeyword) &&
-        !new RegExp(`export\\s*\\{[^}]*\\b${contract.symbol}\\b`).test(source)) {
+      const source = found.node.getSourceFile();
+      const exportedAs = source.statements.flatMap((statement) => {
+        if (statement.kind === SyntaxKind.ExportAssignment) {
+          const assignment = statement as ExportAssignment;
+          return !assignment.isExportEquals && assignment.expression.kind === SyntaxKind.Identifier &&
+            (assignment.expression as Identifier).text === contract.symbol ? ["default"] : [];
+        }
+        if (statement.kind !== SyntaxKind.ExportDeclaration) return [];
+        const declaration = statement as ExportDeclaration;
+        if (declaration.moduleSpecifier !== undefined || declaration.exportClause?.kind !== SyntaxKind.NamedExports) return [];
+        return declaration.exportClause.elements.filter((element) => (element.propertyName ?? element.name).text === contract.symbol)
+          .map((element) => element.name.text);
+      });
+      const namedExport = await found.exportsValue(contract.symbol);
+      const defaultExport = found.node.modifiers?.some((modifier) => modifier.kind === SyntaxKind.DefaultKeyword) || exportedAs.includes("default");
+      // A target that Node already exports should run through that binding; otherwise expose it in this copy.
+      if (!namedExport && exportedAs.length === 0 && !defaultExport) {
         appendFileSync(join(folder, contract.file), `\nexport { ${contract.symbol} };\n`);
       }
-      const run = (await import(pathToFileURL(join(folder, contract.file)).href))[contract.symbol];
+      const module = await import(pathToFileURL(join(folder, contract.file)).href);
+      const exportedName = namedExport ? contract.symbol : exportedAs[0] ?? (defaultExport ? "default" : contract.symbol);
+      const run = module[exportedName];
       let compared = 0;
       for (const input of candidates(fn)) {
         if (!(await satisfiesInTurns(fn.requires, input))) continue;
