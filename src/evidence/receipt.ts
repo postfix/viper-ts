@@ -465,7 +465,7 @@ const hasStrings = (claim: Claim) => claim.features.includes("scalar.string");
 // Strings, tagged values and the forms of M5, which the profile m5 brings.
 const isM5 = (claim: Claim) =>
   hasStrings(claim) || claim.features.includes("scalar.tagged") || claim.features.includes("function.inferred-result") ||
-  claim.features.includes("scalar.math");
+  claim.features.includes("scalar.math") || claim.features.includes("module.constant");
 const hasLoopOrCall = (claim: Claim) => hasLoop(claim) || hasCall(claim) || claim.invariants !== undefined || claim.callees !== undefined;
 
 export function explainTarget({ absent: _, ...given }: TargetResult, scope: Receipt["scope"] = "targets"): TargetResult {

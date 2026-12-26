@@ -688,7 +688,8 @@ async function checkTargetSource(run: TargetRun): Promise<Ended | Checked> {
   if (unparsed !== undefined) return { ended: rejected(target, "UNSUPPORTED_SYNTAX", [{ message: unparsed, span: null }]) };
   const check = await project.analyze(() => checkFunction(node.getSourceFile(), node, checker, contract, found, entries,
     { inferResult: (options.openCapabilities ?? openCapabilities()).has("function.inferred-result"),
-      math: (options.openCapabilities ?? openCapabilities()).has("scalar.math") }));
+      math: (options.openCapabilities ?? openCapabilities()).has("scalar.math"),
+      constants: (options.openCapabilities ?? openCapabilities()).has("module.constant") }));
   // A callee has a signature when its parameters, result type and effects are accepted. A wrong clause or a
   // missing invariant, which are checked after its types, leave it.
   const reason = check.reasonCode as ReasonCode | null;
@@ -776,6 +777,7 @@ async function lowerTarget(run: TargetRun, { found, target, check, parsed, used,
       ...(check.returnNullable && { returnNullable: check.returnNullable }), ...(check.undefinedHidden && { undefinedHidden: true }),
       ...(check.returnLiterals && { returnLiterals: check.returnLiterals }),
       ...(check.localDomains && { localDomains: check.localDomains }),
+      ...(check.constants && { constants: check.constants }),
     };
   // The very typed form that each callee's own program is written from.
   const callees = new Map(calls.map(({ node, index }): [CallExpression, Callee] =>
@@ -806,7 +808,7 @@ async function lowerTarget(run: TargetRun, { found, target, check, parsed, used,
     kind: contract.ensures.length > 0 ? "functional" : "safety-only",
     // A target without a loop or a call keeps the profile of M3, and so its receipt is that of M3. One with a
     // string has m5 (doc/viper-ts-strings-design.md, "Values in files").
-    profile: needs.capabilities.some((id) => id === "scalar.string" || id === "scalar.tagged" || id === "function.inferred-result" || id === "scalar.math") ? "m5" : check.loops.length > 0 || ir.callees.length > 0 ? "m4" : "m3",
+    profile: needs.capabilities.some((id) => id === "scalar.string" || id === "scalar.tagged" || id === "function.inferred-result" || id === "scalar.math" || id === "module.constant") ? "m5" : check.loops.length > 0 || ir.callees.length > 0 ? "m4" : "m3",
     // The rules and their capabilities.
     features,
     inputDomain: check.parameters,

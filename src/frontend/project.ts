@@ -5,15 +5,17 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { ChildProcess } from "node:child_process";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { API, DiagnosticCategory, JsxEmit, ModuleKind, ScriptTarget, SymbolFlags, type Checker, type CompilerOptions, type Project } from "typescript/async";
+import { API, DiagnosticCategory, JsxEmit, ModuleKind, ScriptTarget, SymbolFlags, type Checker, type CompilerOptions, type Project, type Symbol } from "typescript/async";
 import {
-  SyntaxKind, type ArrayLiteralExpression, type ExportDeclaration, type ExpressionStatement, type FunctionDeclaration,
+  NodeFlags, SyntaxKind, type ArrayLiteralExpression, type ExportDeclaration, type ExpressionStatement, type FunctionDeclaration,
   type Identifier, type ImportDeclaration, type MetaProperty, type NamedExports, type NamedImports, type NamespaceExport, type Node,
-  type ObjectLiteralExpression, type PropertyAssignment, type SourceFile, type StringLiteral, type VariableStatement,
+  type ObjectLiteralExpression, type PropertyAssignment, type ShorthandPropertyAssignment, type SourceFile, type StringLiteral,
+  type VariableDeclaration, type VariableStatement,
 } from "typescript/ast";
 import type { Diagnostic, Receipt, SourcePosition } from "../evidence/receipt.ts";
 import type { SnapshotContents } from "../evidence/bundle.ts";
 import type { ReplayModules } from "../evidence/container.ts";
+import { holdsObject, literalOf, statementOfClosed, type ConstantUse } from "./constants.ts";
 import type { CalleeName } from "./calls.ts";
 import { fileListDigest, sha256 } from "../hash.ts";
 import { stableStringify } from "../json.ts";
@@ -87,6 +89,9 @@ export interface ProjectTarget {
   isLibrary(path: string): Promise<boolean>;
   // The first place in the TypeScript sources of the project that can change `Math`. Inside analyze().
   mathChange(): Promise<{ file: string; line: number } | undefined>;
+  // By the position of its name, each identifier of the function that names a variable of the own file: the
+  // constant, or why it is none. Inside analyze().
+  constants(): Promise<ReadonlyMap<number, ConstantUse>>;
   // The compile target is missing or below ES2021: see numberLiteralProblem.
   printsSeparatedLiterals: boolean;
 }
@@ -1300,10 +1305,105 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
       runsAsCommonJs: (used) => runsAsCommonJs(own.program, used),
       isLibrary: (path) => isLibrary(own, path),
       mathChange: () => (mathSearch ??= searchMath()),
+      constants: () => constantsOf(own, source, node, printsSeparatedLiterals),
       ...(javascript === undefined ? {} : { javascript }),
     };
     origins.set(opened, { own, name });
     return opened;
+  }
+
+  // Design "Module constants": the statements of every file that the file of a constant loads, itself included, run
+  // nothing. Says why not, or nothing.
+  async function closedProblem(own: Project, root: SourceFile, name: string): Promise<string | undefined> {
+    const written = (file: SourceFile) => relative(snapshot.root, file.fileName).split(sep).join("/");
+    const runs = (file: SourceFile) => `${name} comes through ${written(file)}, which runs other code`;
+    const not = (why: string) => `${name} is not a qualified constant: ${why}`;
+    const seen = new Set([root.fileName]);
+    // A list that grows while it is read is read to its end. A cycle ends at a file that was seen.
+    const todo: SourceFile[] = [root];
+    for (const file of todo) {
+      const loading: (ImportDeclaration | ExportDeclaration)[] = [];
+      for (const statement of file.statements) {
+        const kind = await statementOfClosed(statement, own.checker);
+        if (kind === "runs") return runs(file);
+        if (kind === "loads") loading.push(statement as ImportDeclaration);
+      }
+      // The compiler can add an import of its own, of its helpers.
+      const { javascript } = await emitted(own.program, file.fileName, file);
+      const loaded = javascript === undefined ? undefined : await loadedBy(file.fileName, javascript);
+      const specifiers = new Set(loading.map(specifierOf));
+      if (!loaded || [...loaded].some((specifier) => !specifiers.has(specifier))) return runs(file);
+      for (const statement of loading) {
+        if (!/^\.\.?\//.test(specifierOf(statement))) return runs(file);
+        const next = await fileBehind(own, file, statement);
+        if ("problem" in next) return not(next.problem);
+        // The same file under another path has to pass the rules of that path too.
+        const problem = next.file === root ? undefined : await fileProblem(own, next, false);
+        if (problem) return not(problem);
+        if (!seen.has(next.file.fileName)) {
+          seen.add(next.file.fileName);
+          todo.push(next.file);
+        }
+      }
+    }
+  }
+
+  async function constantsOf(
+    own: Project, source: SourceFile, fn: FunctionDeclaration, printsSeparatedLiterals: boolean,
+  ): Promise<ReadonlyMap<number, ConstantUse>> {
+    const names: Identifier[] = [];
+    // The symbol of the name in `{ N }` is the property; that of the value is asked for by itself.
+    const shorthands = new Map<Identifier, Node>();
+    some(fn, (node) => {
+      if (node.kind === SyntaxKind.Identifier) names.push(node as Identifier);
+      if (node.kind === SyntaxKind.ShorthandPropertyAssignment) {
+        shorthands.set((node as ShorthandPropertyAssignment).name as Identifier, node);
+      }
+      return false;
+    });
+    const symbols = await own.checker.getSymbolAtLocation(names);
+    for (const [i, id] of names.entries()) {
+      const member = shorthands.get(id);
+      if (member) symbols[i] = await own.checker.getShorthandAssignmentValueSymbol(member);
+    }
+    const found = new Map<number, ConstantUse>();
+    const judged = new Map<number, ConstantUse | undefined>();
+    let closed: Promise<string | undefined> | undefined;
+
+    async function judge(symbol: Symbol, name: string): Promise<ConstantUse | undefined> {
+      const declarations: VariableDeclaration[] = [];
+      for (const handle of symbol.declarations) {
+        // A global of the library, such as NaN, keeps the message of an unknown name.
+        if (await isLibrary(own, handle.path) || !snapshot.own(() => readable(handle.path))) return;
+        const node = await handle.resolve();
+        if (node?.kind === SyntaxKind.VariableDeclaration) declarations.push(node as VariableDeclaration);
+      }
+      const [declaration] = declarations;
+      const statement = declaration?.parent.parent as VariableStatement | undefined;
+      // Only a variable at the top level of the own file, with JavaScript.
+      if (!declaration || statement?.kind !== SyntaxKind.VariableStatement || statement.parent.kind !== SyntaxKind.SourceFile
+        || declaration.getSourceFile().fileName !== source.fileName
+        || statement.modifiers?.some(({ kind }) => kind === SyntaxKind.DeclareKeyword)) return;
+      if (symbol.declarations.length > 1) return { problem: `${name} has several declarations` };
+      if ((declaration.parent.flags & NodeFlags.BlockScoped) !== NodeFlags.Const) return { problem: `${name} is not a constant` };
+      const { initializer } = declaration;
+      if (initializer && holdsObject(initializer)) return { problem: `${name} holds an object, whose fields can change` };
+      const literal = initializer && await literalOf(initializer, own.checker, printsSeparatedLiterals);
+      if (!literal) return { problem: `${name} is not initialized with a literal` };
+      if ("problem" in literal) return { problem: `${name}: ${literal.problem}` };
+      const why = await (closed ??= closedProblem(own, source, name));
+      // The first name that asked stands in the reason; each name gets its own.
+      return why === undefined ? { name, ...literal } : { problem: why.replace(/^\S+/, () => name) };
+    }
+
+    for (const [i, id] of names.entries()) {
+      const symbol = symbols[i];
+      if (!symbol || !(symbol.flags & SymbolFlags.Variable)) continue;
+      if (!judged.has(symbol.id)) judged.set(symbol.id, await judge(symbol, id.text));
+      const use = judged.get(symbol.id);
+      if (use) found.set(id.pos, use);
+    }
+    return found;
   }
 
   // Where each target that was given out was found.

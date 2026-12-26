@@ -42,5 +42,11 @@
 {"id": "math-sign-number", "syntax": "Math.sign", "ecmascript": "sec-math-object", "capability": "scalar.math", "representation": "number", "signatures": [{"operands": ["number"], "result": "number"}], "viper": "js_math_sign({0})", "helper": "js_math_sign"},
 {"id": "math-max-number", "syntax": "Math.max", "ecmascript": "sec-math-object", "capability": "scalar.math", "representation": "number", "signatures": [{"operands": ["number", "number"], "result": "number"}], "viper": "js_math_max({0}, {1})", "helper": "js_math_max"},
 {"id": "math-min-number", "syntax": "Math.min", "ecmascript": "sec-math-object", "capability": "scalar.math", "representation": "number", "signatures": [{"operands": ["number", "number"], "result": "number"}], "viper": "js_math_min({0}, {1})", "helper": "js_math_min"},
-{"id": "math-constant-number", "syntax": "Math.constant", "ecmascript": "sec-math-object", "capability": "scalar.math", "representation": "number", "signatures": [], "viper": null, "helper": null}
+{"id": "math-constant-number", "syntax": "Math.constant", "ecmascript": "sec-math-object", "capability": "scalar.math", "representation": "number", "signatures": [], "viper": null, "helper": null},
+{"id": "constant-bigint", "syntax": null, "ecmascript": "sec-let-and-const-declarations", "capability": "module.constant", "representation": "bigint", "signatures": [], "viper": null, "helper": null},
+{"id": "constant-boolean", "syntax": null, "ecmascript": "sec-let-and-const-declarations", "capability": "module.constant", "representation": "boolean", "signatures": [], "viper": null, "helper": null},
+{"id": "constant-number", "syntax": null, "ecmascript": "sec-let-and-const-declarations", "capability": "module.constant", "representation": "number", "signatures": [], "viper": null, "helper": null},
+{"id": "constant-string", "syntax": null, "ecmascript": "sec-let-and-const-declarations", "capability": "module.constant", "representation": "string", "signatures": [], "viper": null, "helper": null},
+{"id": "constant-null", "syntax": null, "ecmascript": "sec-let-and-const-declarations", "capability": "module.constant", "representation": "tagged", "signatures": [], "viper": null, "helper": null},
+{"id": "constant-undefined", "syntax": null, "ecmascript": "sec-let-and-const-declarations", "capability": "module.constant", "representation": "tagged", "signatures": [], "viper": null, "helper": null}
 ] }

@@ -1981,7 +1981,9 @@ const UNDEFINED_CASES: [name: string, files: Record<string, string>, ensures: st
 for (const [name, files, ensures, status] of UNDEFINED_CASES) {
   test(`undefined: ${name}`, LIMIT, async (t) => {
     const s = setup(t, { files, targets: [{ ensures: [ensures] }] });
-    const { output, receipt } = await run(s.options);
+    // With its gate open a constant of that name is read as the constant that it is (constants.test.ts).
+    const openCapabilities = new Set([...ALL_CAPABILITIES].filter((id) => id !== "module.constant"));
+    const { output, receipt } = await run({ ...s.options, openCapabilities });
     assert.equal(output.status, status, JSON.stringify(receipt?.targets[0] ?? output));
   });
 }
@@ -2306,6 +2308,20 @@ test("with the gate of Math closed, no target searches or calls it", LIMIT, asyn
   const { receipt } = await run({ ...s.options, openCapabilities });
   assert.deepEqual(receipt!.targets.map(({ status }) => status), ["UNSUPPORTED", "UNSUPPORTED", "INPUT_ERROR", "PROVED"],
     JSON.stringify(receipt!.targets.map(({ diagnostics }) => diagnostics)));
+});
+
+test("a module constant is read while its gate is open, and its profile is that of the milestone", LIMIT, async (t) => {
+  const source = `const STEP = 2n;
+export function f(x: bigint): bigint { return x + STEP; }
+`;
+  const project = () => setup(t, { files: { "src/k.ts": source }, targets: [{ file: "src/k.ts", symbol: "f", ensures: ["result > x"] }] });
+  const s = project();
+  const closed = new Set([...ALL_CAPABILITIES].filter((id) => id !== "module.constant"));
+  const refused = (await run({ ...s.options, openCapabilities: closed })).receipt!.targets[0]!;
+  assert.deepEqual([refused.reasonCode, refused.diagnostics[0]!.message], ["UNSUPPORTED_SYNTAX", "STEP is not a parameter or local variable"]);
+  const [proved] = (await run(project().options)).receipt!.targets;
+  assert.equal(proved!.status, "PROVED", JSON.stringify(proved));
+  assert.equal(proved!.claim!.profile, "m5");
 });
 
 // Writing the result type of the caller would not help: what is refused is the callee.

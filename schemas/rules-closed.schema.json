@@ -57,7 +57,8 @@
               "control.loop",
               "call.closed",
               "function.inferred-result",
-              "scalar.math"
+              "scalar.math",
+              "module.constant"
             ]
           },
           "representation": {
