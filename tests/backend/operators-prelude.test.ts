@@ -48,12 +48,18 @@ function program(text: string, claims: string[]): string {
 
 const why = (got: RunnerRun) => got.log.toString() + JSON.stringify(got.result?.errors.slice(0, 5));
 
+// One run of Silicon has at most this many claims: all claims of one operator did not end in 290 s on a loaded computer.
+const PART = 100;
+
 for (const [name, claims] of CLAIMS) {
-  test(`Silicon proves what Node computes for ${name}`, LIMIT, async () => {
-    const got = await run(folder, name, program(bits, claims));
-    assert.equal(got.outcome, 'success', why(got));
-    assert.equal(got.result!.checkedMembers.filter((member) => member.startsWith('claims')).length, Math.ceil(claims.length / 100));
-  });
+  const parts = Math.ceil(claims.length / PART);
+  for (let part = 0; part < parts; part++) {
+    test(`Silicon proves what Node computes for ${name}, part ${part + 1} of ${parts}`, LIMIT, async () => {
+      const got = await run(folder, `${name}_${part}`, program(bits, claims.slice(part * PART, (part + 1) * PART)));
+      assert.equal(got.outcome, 'success', why(got));
+      assert.ok(got.result!.checkedMembers.includes('claims0'), why(got));
+    });
+  }
 
   // The false twins of the first claims: each must be rejected, so each has its own method.
   test(`Silicon rejects the negation of a claim of ${name}`, LIMIT, async () => {
@@ -63,6 +69,16 @@ for (const [name, claims] of CLAIMS) {
     assert.equal(got.result!.errors.length, wrong.length + 1, why(got));
   });
 }
+
+// What a fault is tried on, in one run. For two operands: a hundred claims that take each edge as the left operand with
+// three of the partners, and each edge as the right operand. `~`: its edges and the first random values.
+const sample = (name: string) => {
+  const claims = CLAIMS.get(name)!;
+  if (name === 'js_bit_not') return claims.slice(0, PART);
+  const crossed = EDGES.length * PARTNERS.length;
+  return [...Array.from({ length: PART }, (_, i) => claims[(i % EDGES.length) * PARTNERS.length + (i % PARTNERS.length)]!),
+    ...claims.slice(crossed, crossed + EDGES.length)];
+};
 
 // The claims of one function, the text of bits.vpr that is changed, and its new text.
 const FAULTS: [string, string, string, string][] = [
@@ -84,7 +100,7 @@ const FAULTS: [string, string, string, string][] = [
 for (const [i, [fault, name, from, to]] of FAULTS.entries()) {
   test(`Silicon rejects a claim when ${fault}`, LIMIT, async () => {
     assert.equal(bits.split(from).length, 2, from);
-    const got = await run(folder, `fault${i}`, program(bits.replace(from, to), CLAIMS.get(name)!));
+    const got = await run(folder, `fault${i}`, program(bits.replace(from, to), sample(name)));
     // A malformed program would give input_error, which does not count.
     assert.equal(got.outcome, 'verification_failure', why(got));
     assert.ok(got.result!.errors.every((error) => error.kind === 'postcondition.violated'), why(got));
