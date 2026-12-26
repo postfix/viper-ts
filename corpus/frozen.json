@@ -2599,6 +2599,31 @@
    "id": "t262-true-number-is-safe-integer-infinity",
    "sha256": "83d1e73ddbac7d6198e466d419291c3f82fae38cefea620ba8c4f89aa0837995",
    "reason": "Add independently reviewed Test262 infinity checks for Number predicates"
+  },
+  {
+   "id": "manifest",
+   "sha256": "139456a5248260e9372b493dcef7911bd2fdff9ed1c4c6e5e8b0c8e71be725f7",
+   "reason": "Cover the pinned arrow-function folder with reviewed eligible forms and documented exclusions"
+  },
+  {
+   "id": "t262-true-arrow-cover-expression",
+   "sha256": "0cc46167ba45ac82212e4440f10fbae227cc2487291af8140a14254f1b9b1850",
+   "reason": "Cover the pinned arrow-function folder with reviewed eligible forms and documented exclusions"
+  },
+  {
+   "id": "t262-true-arrow-cover-block",
+   "sha256": "6adf2c029d9806b53354b9e2f960719e04179956a5ff69531a0fc22b0e275008",
+   "reason": "Cover the pinned arrow-function folder with reviewed eligible forms and documented exclusions"
+  },
+  {
+   "id": "t262-true-arrow-cover-newline-expression",
+   "sha256": "516da3bd9a108bf18c8196fcaff6f5d6a1a1a4f0e6fa3340631ee7f3667a40dc",
+   "reason": "Cover the pinned arrow-function folder with reviewed eligible forms and documented exclusions"
+  },
+  {
+   "id": "t262-true-arrow-cover-newline-block",
+   "sha256": "a06cd8204763ee5611a1e418871df4ddcf5d88fa8ebb91abfde4f2a8d2945ed3",
+   "reason": "Cover the pinned arrow-function folder with reviewed eligible forms and documented exclusions"
   }
  ]
 }

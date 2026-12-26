@@ -25386,6 +25386,122 @@
     "witness": "-",
     "sha256": "1e66dafdd6ccd708a4dc22d8804c81a4b5e25af680ba793bc191d42e4f3d0609"
    }
+  },
+  {
+   "id": "t262-true-arrow-cover-expression",
+   "origin": "test262 3bdf15a6e251: test/language/expressions/arrow-function/syntax/arrowparameters-cover-concisebody-assignmentexpression.js",
+   "mark": "prove",
+   "group": "true",
+   "rules": [
+    "equal-number",
+    "function-value",
+    "literal-number",
+    "return-number"
+   ],
+   "expected": {
+    "status": "PROVED",
+    "reasonCode": null,
+    "targets": [
+     {
+      "symbol": "af",
+      "status": "PROVED",
+      "reasonCode": null
+     }
+    ]
+   },
+   "review": {
+    "role": "independent reviewer",
+    "claim": "The parenthesized-parameter arrow with an expression body returns 1 when called with 1.",
+    "witness": "Pinned Test262 cover concise-body assertion at line 16 and the Node probe both observe af(1) returning 1.",
+    "sha256": "f015cbe8d7a64794c1bbbd6506d33a71a592017ccbfeec9eb27bd18a4891e140"
+   }
+  },
+  {
+   "id": "t262-true-arrow-cover-block",
+   "origin": "test262 3bdf15a6e251: test/language/expressions/arrow-function/syntax/arrowparameters-cover-concisebody-functionbody.js",
+   "mark": "prove",
+   "group": "true",
+   "rules": [
+    "equal-number",
+    "function-value",
+    "literal-number",
+    "return-number"
+   ],
+   "expected": {
+    "status": "PROVED",
+    "reasonCode": null,
+    "targets": [
+     {
+      "symbol": "af",
+      "status": "PROVED",
+      "reasonCode": null
+     }
+    ]
+   },
+   "review": {
+    "role": "independent reviewer",
+    "claim": "The parenthesized-parameter arrow with an explicit return in its block returns 1 when called with 1.",
+    "witness": "Pinned Test262 cover function-body assertion at line 15 and the Node probe both observe af(1) returning 1.",
+    "sha256": "0b2fd128f22eb97ba4ef66d36536ebf183720cd66513806fb81c6326699bb51a"
+   }
+  },
+  {
+   "id": "t262-true-arrow-cover-newline-expression",
+   "origin": "test262 3bdf15a6e251: test/language/expressions/arrow-function/syntax/arrowparameters-cover-lineterminator-concisebody-assignmentexpression.js",
+   "mark": "prove",
+   "group": "true",
+   "rules": [
+    "equal-number",
+    "function-value",
+    "literal-number",
+    "return-number"
+   ],
+   "expected": {
+    "status": "PROVED",
+    "reasonCode": null,
+    "targets": [
+     {
+      "symbol": "af",
+      "status": "PROVED",
+      "reasonCode": null
+     }
+    ]
+   },
+   "review": {
+    "role": "independent reviewer",
+    "claim": "The parenthesized-parameter arrow with a newline immediately after => and an expression body returns 1 when called with 1.",
+    "witness": "Pinned Test262 cover line-terminator expression-body assertion at line 17 and the Node probe both observe af(1) returning 1.",
+    "sha256": "d3141fecd6a8534dde70bb9c7a0413f5b9be3ba89a41a63efba4958aad5ed87e"
+   }
+  },
+  {
+   "id": "t262-true-arrow-cover-newline-block",
+   "origin": "test262 3bdf15a6e251: test/language/expressions/arrow-function/syntax/arrowparameters-cover-lineterminator-concisebody-functionbody.js",
+   "mark": "prove",
+   "group": "true",
+   "rules": [
+    "equal-number",
+    "function-value",
+    "literal-number",
+    "return-number"
+   ],
+   "expected": {
+    "status": "PROVED",
+    "reasonCode": null,
+    "targets": [
+     {
+      "symbol": "af",
+      "status": "PROVED",
+      "reasonCode": null
+     }
+    ]
+   },
+   "review": {
+    "role": "independent reviewer",
+    "claim": "The parenthesized-parameter arrow with a newline immediately after => and an explicit return in its block returns 1 when called with 1.",
+    "witness": "Pinned Test262 cover line-terminator function-body assertion at line 17 and the Node probe both observe af(1) returning 1.",
+    "sha256": "c24d2812ebaa153323e9a93674f92e1fe14bbca62c8a9571f9a73421ff69ff50"
+   }
   }
  ]
 }
