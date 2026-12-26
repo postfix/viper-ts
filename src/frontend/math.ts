@@ -403,14 +403,15 @@ const isDeclarations = (path: string) => path.includes('/node_modules/') || /\.d
  * factories, or with `emitDecoratorMetadata` the type of a decorated member, which it writes as a value.
  */
 async function writtenByCompiler(options: CompilerOptions, file: SourceFile, nodes: readonly Node[]): Promise<Node | undefined> {
-  // A pragma stands in a `/*` comment before the first statement.
+  // What the compiler calls or gives to a factory, from the options and from the comments before the first
+  // statement. Only a plain path of names without a watched one is taken to be none of them: the compiler also reads
+  // escapes, blanks, comments and tags in other capitals.
   const leading = file.text.slice(0, file.statements[0]?.getStart(file)).match(/\/\*[\s\S]*?\*\/|\/\/.*/g) ?? [];
-  const comments = leading.filter((comment) => comment.startsWith('/*'));
-  const pragmas = (tag: RegExp) => comments.flatMap((comment) => [...comment.matchAll(tag)].map((found) => found[1]!));
-  // What the compiler calls or gives to a factory. A watched name anywhere in it refuses the file.
-  const names = [options.jsxFactory, options.jsxFragmentFactory, options.reactNamespace,
-    ...pragmas(/@jsx(?:Frag)?[ \t]+([^\s*]+)/g)];
-  if (names.some((name) => name?.split('.').some((part) => WATCHED.has(part)))) {
+  const pragmas = leading.flatMap((comment) => [...comment.replace(/\*\/$/, '').matchAll(/@jsx(?:frag)?(?![a-z0-9_$])(?:[ \t]+(\S+))?/gi)]
+    .map((found) => found[1] ?? ''));
+  const names = [options.jsxFactory, options.jsxFragmentFactory, options.reactNamespace].filter((name) => name !== undefined);
+  if ([...names, ...pragmas].some((name) => !/^[A-Za-z_$][\w$]*(\.[A-Za-z_$][\w$]*)*$/.test(name)
+    || name.split('.').some((part) => WATCHED.has(part)))) {
     const element = nodes.find(({ kind }) => kind === SyntaxKind.JsxElement || kind === SyntaxKind.JsxSelfClosingElement
       || kind === SyntaxKind.JsxFragment);
     if (element) return element;
@@ -650,6 +651,9 @@ export async function mathChangeIn(search: Search, file: SourceFile): Promise<No
     if (node.kind !== SyntaxKind.Identifier) continue;
     const { text } = node as Identifier;
     if (!WATCHED.has(text)) continue;
+    // The name of an attribute is a key of the properties that the element gets.
+    const named = parent.kind === SyntaxKind.JsxNamespacedName ? parent : node;
+    if (named.parent.kind === SyntaxKind.JsxAttribute && (named.parent as unknown as { name: Node }).name === named) continue;
     // The names of an import change nothing; each use of what it binds is judged where it stands.
     if (parent.kind === SyntaxKind.ImportSpecifier || parent.kind === SyntaxKind.ImportClause
       || parent.kind === SyntaxKind.NamespaceImport) continue;

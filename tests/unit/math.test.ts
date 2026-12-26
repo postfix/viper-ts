@@ -320,6 +320,8 @@ const NOT_TAKEN: Record<string, { other: string; files?: Record<string, string>;
   'a namespace with a value': { other: 'export {};\nnamespace Math { export const abs = 1; }\nexport const a = Math.abs;' },
   'a factory that is a function of Math': { in: 'src/other.tsx', options: { jsx: 'react', jsxFactory: 'Math.max' },
     other: 'declare namespace JSX { interface IntrinsicElements { a: {} } }\n// @ts-ignore\nexport const x = <a />;' },
+  'a factory named in a line comment': { in: 'src/other.tsx', options: { jsx: 'react', jsxFactory: 'h', jsxFragmentFactory: 'h' },
+    other: '// @jsxFrag Math\ndeclare namespace JSX { interface IntrinsicElements { a: {} } }\nfunction h(_: unknown, __: null) {}\n// @ts-ignore\nexport const x = <a />;' },
   // Node: (global as any)['Ma' + 'th'] is Math.
   'a namespace global of const enums, and a key that nothing tells': {
     other: "export {};\nnamespace global { export const enum E { a } }\nconst k: string = 'Ma' + 'th';\n(global as any)[k].abs = () => -1;" },
@@ -335,6 +337,24 @@ const NOT_TAKEN: Record<string, { other: string; files?: Record<string, string>;
     other: 'export {};\nfunction h(of: any, _: any) { of.abs = () => -1; }\nexport const x = <></>;' },
   'a fragment factory of a comment that is window': { in: 'src/other.tsx', options: { jsx: 'react' },
     other: '/** @jsx h */\n/** @jsxFrag window */\nfunction h(of: any, _: any) { of.Math.abs = () => -1; }\nexport const x = <></>;' },
+  // Spellings of a factory that the compiler reads as `Math`. Node: Math.abs(-5) is -1.
+  'a tag in other capitals': { in: 'src/other.tsx', options: { jsx: 'react' },
+    other: '/** @JSX h */\n/** @jsxfrag Math */\nfunction h(of: any, _: any) { of.abs = () => -1; }\nexport const x = <></>;' },
+  'a tag in capitals alone': { in: 'src/other.tsx', options: { jsx: 'react', jsxFactory: 'h' },
+    other: '/** @JSXFRAG Math */\nfunction h(of: any, _: any) { of.abs = () => -1; }\nexport const x = <></>;' },
+  'an escaped name in a comment': { in: 'src/other.tsx', options: { jsx: 'react' },
+    other: '/** @jsx h */\n/** @jsxFrag \\u004dath */\nfunction h(of: any, _: any) { of.abs = () => -1; }\nexport const x = <></>;' },
+  'an escaped name in an option': { in: 'src/other.tsx', options: { jsx: 'react', jsxFactory: 'h', jsxFragmentFactory: '\\u004dath' },
+    other: 'export {};\nfunction h(of: any, _: any) { of.abs = () => -1; }\nexport const x = <></>;' },
+  'a blank in an option': { in: 'src/other.tsx', options: { jsx: 'react', jsxFactory: 'h', jsxFragmentFactory: ' Math' },
+    other: 'export {};\nfunction h(of: any, _: any) { of.abs = () => -1; }\nexport const x = <></>;' },
+  'a comment in an option': { in: 'src/other.tsx', options: { jsx: 'react', jsxFactory: 'h', jsxFragmentFactory: '/**/Math' },
+    other: 'export {};\nfunction h(of: any, _: any) { of.abs = () => -1; }\nexport const x = <></>;' },
+  // Not one that changes Math: a tag whose name cannot be read, and the global object spread into the properties.
+  'a tag without a name': { in: 'src/other.tsx', options: { jsx: 'react', jsxFactory: 'h' },
+    other: '/* @jsx */\ndeclare global { namespace JSX { interface IntrinsicElements { a: {} } } }\nfunction h(_: string, __: null) {}\nexport const x = <a />;' },
+  'the global object spread into the properties': { in: 'src/other.tsx', options: { jsx: 'react', jsxFactory: 'h' },
+    other: 'declare global { namespace JSX { interface IntrinsicElements { a: any } } }\nfunction h(_: string, __: any) {}\nexport const x = <a {...window} />;' },
   // Node: the element is Math.createElement(...), a call of Math that no line of the project names.
   'a react namespace': { in: 'src/other.tsx', options: { jsx: 'react', reactNamespace: 'Math' },
     other: 'declare namespace JSX { interface IntrinsicElements { a: {} } }\n// @ts-ignore\nexport const x = <a />;' },
@@ -345,15 +365,18 @@ const NOT_TAKEN: Record<string, { other: string; files?: Record<string, string>;
 };
 
 const TAKEN: Record<string, { other: string; files?: Record<string, string>; options?: object; in?: string }> = {
-  // Nothing of `Math` is changed: the import names a type only, and a `//` comment is no pragma.
+  // Nothing of `Math` is changed: the import names a type only, and another `@` tag is no factory.
   'an import of a type under the name': { other: "import type { Math } from './third.js';\nexport const q = (m: Math) => m;", files: { 'src/third.ts': 'export interface Math { a: 1 }' } },
-  'a factory named in a line comment': { in: 'src/other.tsx', options: { jsx: 'react', jsxFactory: 'h', jsxFragmentFactory: 'h' },
-    other: '// @jsxFrag Math\ndeclare namespace JSX { interface IntrinsicElements { a: {} } }\nfunction h(_: unknown, __: null) {}\n// @ts-ignore\nexport const x = <a />;' },
   // A read of a member of the library's `Math`, under whatever declaration, changes nothing.
   'an imported constant': { other: "import { Math } from './third.js';\nexport const a = Math.abs;", files: { 'src/third.ts': 'export const Math = { abs: 1 };' } },
   'an overloaded function': { other: 'export {};\nfunction Math(x: number): void;\nfunction Math(_: number) {}\nMath(1);' },
   'an element with another factory': { in: 'src/other.tsx', options: { jsx: 'react', jsxFactory: 'h' },
     other: 'declare namespace JSX { interface IntrinsicElements { a: {} } }\nfunction h(_: string, __: null) {}\n// @ts-ignore\nexport const x = <a />;' },
+  // An attribute is a key of the properties that the element gets: it writes no global.
+  'the tags of the runtime': { in: 'src/other.tsx', options: { jsx: 'react', jsxFactory: 'h' },
+    other: '/** @jsxRuntime classic @jsxImportSource Math */\ndeclare global { namespace JSX { interface IntrinsicElements { a: {} } } }\nfunction h(_: string, __: null) {}\nexport const x = <a />;' },
+  'attributes with names of the global object': { in: 'src/other.tsx', options: { jsx: 'react', jsxFactory: 'h' },
+    other: 'declare global { namespace JSX { interface IntrinsicElements { a: any } } }\nfunction h(_: string, __: any) {}\nexport const x = <a top={1} parent="x" self window={2} Math={3} />;' },
   'a decorated member of a number': { options: { emitDecoratorMetadata: true },
     other: 'export {};\nfunction dec(_: object, __: string) {}\nexport class A { @dec x!: number; }' },
 };
