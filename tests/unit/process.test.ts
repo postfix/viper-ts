@@ -12,7 +12,7 @@ import { createTree } from "../../src/cgroup.ts";
 import { run } from "../../src/process.ts";
 import { checkContainerEngine, type HostConfig } from "../../src/toolchain.ts";
 import { HANG_MS } from "./helpers/hang.ts";
-import { waitFor } from "./helpers/wait.ts";
+import { programsEnded, waitFor } from "./helpers/wait.ts";
 
 // Whether a group can be made below the own cgroup, found without the code under test.
 const ownGroup = join("/sys/fs/cgroup", /^0::(.*)$/m.exec(readFileSync("/proc/self/cgroup", "utf8"))?.[1] ?? "none");
@@ -30,7 +30,11 @@ const writable = (() => {
 // No time limit and no drain time of run() passes unless a test says so with tick().
 // Nothing here then depends on how fast the machine is.
 const realSetTimeout = globalThis.setTimeout;
-beforeEach(() => mock.timers.enable({ apis: ["setTimeout"] }));
+// A program that a test before left running must have ended: see programsEnded().
+beforeEach(async () => {
+  await programsEnded();
+  mock.timers.enable({ apis: ["setTimeout"] });
+});
 const started: number[] = [];
 afterEach(() => {
   mock.timers.reset();

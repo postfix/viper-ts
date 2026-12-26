@@ -22,3 +22,12 @@ export async function waitFor(condition: () => boolean, what: string, work: Prom
     await new Promise((resolve) => realSetTimeout(resolve, 10));
   }
 }
+
+// Returns when every program that this process started has ended. To be called before the mock clock is enabled
+// again: a program that a test does not wait for, such as a last `inspect` of the container engine, clears its
+// time limit when it ends, and with a new clock by then, that clearTimeout removes another timer of the new one.
+export async function programsEnded(): Promise<void> {
+  await waitFor(() => !process.getActiveResourcesInfo().includes("ProcessWrap"), "the programs that were started have ended");
+  // Turns of the event loop, which read the ends of their output.
+  for (let i = 0; i < 3; i++) await new Promise((done) => setImmediate(done));
+}
