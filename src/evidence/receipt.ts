@@ -1,6 +1,7 @@
 // The receipt (design "Receipt"). schemas/receipt.schema.json holds the rules for each part and the
 // fields that link to each other; this file adds the rules that compare one list with another.
 import { isDeepStrictEqual } from "node:util";
+import { capabilitiesOf, CAPABILITY_IDS, inputTypes, profileOf, RULE_IDS } from "../frontend/capabilities.ts";
 import { fileListDigest, sha256 } from "../hash.ts";
 import type { Parameter, ValueType } from "../frontend/subset.ts";
 import { loadSchema, stableStringify } from "../json.ts";
@@ -480,16 +481,6 @@ const usesAny = ({ features }: Claim, base: string) => {
 const hasLoop = ({ features }: Claim) => features.includes("while") || features.includes("for");
 const hasCall = (claim: Claim) => usesAny(claim, "call");
 const hasStrings = (claim: Claim) => claim.features.includes("scalar.string");
-// Strings, tagged values and the forms of M5, which the profile m5 brings.
-const M5_FEATURES: ReadonlySet<string> = new Set([
-  "scalar.string",
-  "scalar.tagged",
-  "function.inferred-result",
-  "scalar.math",
-  "module.constant",
-  "function.value",
-]);
-const isM5 = (claim: Claim) => claim.features.some((feature) => M5_FEATURES.has(feature));
 const hasLoopOrCall = (claim: Claim) => hasLoop(claim) || hasCall(claim) || claim.invariants !== undefined || claim.callees !== undefined;
 
 export function explainTarget({ absent: _, ...given }: TargetResult, scope: Receipt["scope"] = "targets"): TargetResult {
@@ -863,6 +854,8 @@ function calleesProblem(
 ): string | null {
   if (hasCall(claim!) !== (claim!.callees !== undefined)) return "claim.callees is there exactly with the feature call";
   const seen = new Set<number>();
+  // A claim that rests on a function value names its rule, and so does that of each caller.
+  const value = claim!.features.includes("function-value");
   for (const { file, symbol, target, contractSha256 } of claim!.callees ?? []) {
     const callee = targets[target];
     if (target === index || callee?.target.relativePath !== file || callee.target.symbol !== symbol) {
@@ -870,10 +863,17 @@ function calleesProblem(
     }
     if (seen.has(target)) return `claim.callees names ${symbol} twice`;
     seen.add(target);
+    if (!value && callee.claim?.features.includes("function-value")) {
+      return `the callee ${symbol} has the feature function-value, and the claim of its caller has it not`;
+    }
     if (callee.claim === undefined || digestOf(callee.claim) !== contractSha256) {
       return `the callee ${symbol}: contractSha256 is not that of its claim`;
     }
     if (scope === "targets" && callee.status !== "PROVED") return `the callee ${symbol} is not PROVED`;
+  }
+  const own = targets[index]!.target.relativePath;
+  if (claim!.features.includes("import-function") !== (claim!.callees ?? []).some(({ file }) => file !== own)) {
+    return "the feature import-function and a callee in another file come together";
   }
   return null;
 }
@@ -1014,10 +1014,27 @@ function traceProblem(result: TargetResult, targets: TargetResult[], scope: Rece
 
 export const MAX_TRACE_STATE = 128 * 1024;
 
+// The capabilities of a claim are those of its rules and of the types of its inputs, as the run that writes it
+// derives them.
+function featuresProblem({ features, inputDomain }: Claim): string | null {
+  const used = features.filter((feature) => !CAPABILITY_IDS.has(feature));
+  const unknown = used.find((feature) => !RULE_IDS.has(feature));
+  if (unknown !== undefined) return `the feature ${unknown} is no rule and no capability`;
+  const expected = [...used, ...capabilitiesOf(used, inputTypes(inputDomain)).capabilities].sort();
+  return isDeepStrictEqual(features, expected) ? null
+    : "the capabilities in features are not those of its rules and of the types of its inputs";
+}
+
 // The constants of a claim stand with their rules, each once, in the order of their files and places.
 function constantsProblem({ constants, features }: Claim): string | null {
   if (features.some((feature) => feature.startsWith("constant-")) !== (constants !== undefined)) {
     return "claim.constants is there exactly with a feature constant-";
+  }
+  // One rule for each type that a constant of the claim has.
+  const types = new Set((constants ?? []).map(({ value }) => `constant-${value.type}`));
+  const named = features.filter((feature) => feature.startsWith("constant-"));
+  if (named.length !== types.size || !named.every((feature) => types.has(feature))) {
+    return "the features constant- are not those of the types of claim.constants";
   }
   for (const [i, { file, span }] of (constants ?? []).entries()) {
     if (span.endByte < span.startByte || span.endUtf16 < span.startUtf16) return "a span ends before it starts";
@@ -1056,7 +1073,7 @@ function checkTarget(result: TargetResult, index: number, receipt: Receipt, dige
   const domain = claim.inputDomain.flatMap((parameter) => (parameter.type === "record" ? parameter.fields : [parameter]));
   const strings = domain.some(({ type }) => type === "string");
   const tagged = claim.inputDomain.some((parameter) => parameter.type !== "record" && parameter.nullable !== undefined);
-  if ((strings && !hasStrings(claim)) || (tagged && !claim.features.includes("scalar.tagged")) || isM5(claim) !== (claim.profile === "m5")) {
+  if ((strings && !hasStrings(claim)) || (tagged && !claim.features.includes("scalar.tagged")) || (profileOf(claim.features, false) === "m5") !== (claim.profile === "m5")) {
     return "a target with a string, a tagged value or another form of M5, and no other, has profile m5";
   }
   if (claim.profile !== "m4" && claim.profile !== "m5" && (hasLoopOrCall(claim) || result.trace !== undefined)) {
@@ -1077,6 +1094,10 @@ function checkTarget(result: TargetResult, index: number, receipt: Receipt, dige
   if (wrongEffects !== null) return wrongEffects;
   const wrongConstants = constantsProblem(claim);
   if (wrongConstants !== null) return wrongConstants;
+  // Version 2 wrote one ID, such as `return`, for every type of value, so its capabilities cannot be derived from
+  // the IDs of today. No version 2 receipt has the profile m5.
+  const wrongFeatures = receipt.schemaVersion === 2 && claim.profile !== "m5" ? null : featuresProblem(claim);
+  if (wrongFeatures !== null) return wrongFeatures;
 
   const count = KINDS.map(() => 0);
   let last = 0;
@@ -1143,6 +1164,7 @@ function checkTarget(result: TargetResult, index: number, receipt: Receipt, dige
   const access = accessProblem(result, scope) ?? heapProblem(result) ?? traceProblem(result, targets, scope);
   if (access !== null) return access;
 
+  if (claim.profile === "m4" && !hasLoopOrCall(claim)) return "profile m4 is that of a target with a loop or a call";
   if (backend !== undefined && backend.budget !== Math.ceil(options.timeoutMs / 1000)) return "budget is not the proof time";
   if (status === "PROVED") {
     const observed = new Set(backend!.observedMembers);

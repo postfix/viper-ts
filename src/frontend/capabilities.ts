@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { rules } from '../lower/lower.ts';
 import { loadSchema, parseJson } from '../json.ts';
 import type { Type } from '../lower/ir.ts';
+import type { Parameter } from './subset.ts';
 import { baseOf, isTagged } from '../values.ts';
 
 export type CapabilityId = 'scalar.bool' | 'scalar.bigint' | 'scalar.number' | 'scalar.string' | 'scalar.tagged' | 'heap.record' | 'control.loop' | 'call.closed' | 'function.inferred-result' | 'scalar.math' | 'module.constant' | 'function.value';
@@ -38,10 +39,41 @@ export interface Needs {
   byType: ReadonlySet<CapabilityId>;
 }
 
-export function capabilitiesOf(used: readonly string[], types: readonly Type[]): Needs {
+export function capabilitiesOf(rulesUsed: readonly string[], types: readonly Type[]): Needs {
+  // A set: a receipt can name any number of rules.
+  const used = new Set(rulesUsed);
   // A tagged type needs the capability of its base type too.
   const byType = new Set(types.flatMap((type) => (type !== 'record' && type !== 'nullish' && isTagged(type)
     ? [OF_TYPE[type], OF_TYPE[baseOf(type)]] : [OF_TYPE[type]])));
-  const byRule = rules.filter((rule) => used.includes(rule.id)).map((rule) => rule.capability);
+  const byRule = rules.filter((rule) => used.has(rule.id)).map((rule) => rule.capability);
   return { capabilities: [...new Set([...byType, ...byRule])].sort(), byType };
 }
+
+// The types of the inputs of a claim, those of the fields of its records too: what a receipt says of the types
+// of its function.
+export function inputTypes(domain: readonly Parameter[]): Type[] {
+  const typeOf = ({ type, nullable }: { type: string; nullable?: readonly string[] | undefined }) =>
+    (nullable ? `${type}?` : type) as Type;
+  return domain.flatMap((parameter) =>
+    (parameter.type === 'record' ? ['record' as const, ...parameter.fields.map(typeOf)] : [typeOf(parameter)]));
+}
+
+/** The names in the features of a claim that are capabilities. Every other name is the ID of a rule. */
+export const CAPABILITY_IDS: ReadonlySet<string> =
+  new Set<string>([...Object.values(OF_TYPE), ...rules.map((rule) => rule.capability)]);
+
+export const RULE_IDS: ReadonlySet<string> = new Set(rules.map((rule) => rule.id));
+
+// The capabilities that bring the profile m5, one on a line.
+const M5_CAPABILITIES: ReadonlySet<string> = new Set([
+  'scalar.string',
+  'scalar.tagged',
+  'function.inferred-result',
+  'scalar.math',
+  'module.constant',
+  'function.value',
+]);
+
+/** The profile of a claim. A target of m3 has neither what m5 brings nor a loop or a call. */
+export const profileOf = (features: readonly string[], loopOrCall: boolean): 'm3' | 'm4' | 'm5' =>
+  (features.some((feature) => M5_CAPABILITIES.has(feature)) ? 'm5' : loopOrCall ? 'm4' : 'm3');
