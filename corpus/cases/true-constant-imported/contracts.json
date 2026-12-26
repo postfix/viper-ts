@@ -7,7 +7,9 @@
       "requires": [],
       "ensures": [
         "result <= top",
-        "x > 10n || result === x"
+        "result <= 10n",
+        "x > 10n || result === x",
+        "x <= 10n || result === 10n"
       ],
       "effects": [],
       "invariants": []

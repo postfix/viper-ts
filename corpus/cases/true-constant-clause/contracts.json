@@ -10,7 +10,8 @@
       ],
       "ensures": [
         "result >= 1n",
-        "result <= 100n"
+        "result <= 100n",
+        "result === x"
       ],
       "effects": [],
       "invariants": []
@@ -26,6 +27,101 @@
       ],
       "effects": [],
       "invariants": []
+    },
+    {
+      "file": "src.ts",
+      "symbol": "low",
+      "requires": [
+        "x === LOW"
+      ],
+      "ensures": [
+        "result === 1n"
+      ],
+      "effects": [],
+      "invariants": []
+    },
+    {
+      "file": "src.ts",
+      "symbol": "num",
+      "requires": [
+        "x === HALF"
+      ],
+      "ensures": [
+        "result === 0.5"
+      ],
+      "effects": [],
+      "invariants": []
+    },
+    {
+      "file": "src.ts",
+      "symbol": "flag",
+      "requires": [
+        "b === ON"
+      ],
+      "ensures": [
+        "result"
+      ],
+      "effects": [],
+      "invariants": []
+    },
+    {
+      "file": "src.ts",
+      "symbol": "text",
+      "requires": [
+        "s === TAG"
+      ],
+      "ensures": [
+        "result === \"t\""
+      ],
+      "effects": [],
+      "invariants": []
+    },
+    {
+      "file": "src.ts",
+      "symbol": "nil",
+      "requires": [
+        "x === null"
+      ],
+      "ensures": [
+        "result === NONE"
+      ],
+      "effects": [],
+      "invariants": []
+    },
+    {
+      "file": "src.ts",
+      "symbol": "undef",
+      "requires": [
+        "x === undefined"
+      ],
+      "ensures": [
+        "result === MISSING"
+      ],
+      "effects": [],
+      "invariants": []
+    },
+    {
+      "file": "src.ts",
+      "symbol": "count",
+      "requires": [
+        "n >= START"
+      ],
+      "ensures": [
+        "result === n"
+      ],
+      "effects": [],
+      "invariants": [
+        {
+          "loop": {
+            "startByte": 738,
+            "endByte": 773
+          },
+          "clauses": [
+            "i >= START",
+            "i <= n"
+          ]
+        }
+      ]
     }
   ]
 }

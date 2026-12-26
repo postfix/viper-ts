@@ -1044,6 +1044,91 @@
    "id": "reject-inferred-undefined",
    "sha256": "42e65c536e90bbafa3dbde30a69859104185c327c0e3eac92f7bb4301a30d8ab",
    "reason": "M5 Math and inferred result types: 29 cases added, each with an independent review record; no prover run of these cases yet"
+  },
+  {
+   "id": "manifest",
+   "sha256": "6303c09959b087ade212faf4a4a3c877e6bb6dc1f23ac36b75e3d9d6c85a78c5",
+   "reason": "Module constants: 16 cases, reviewed, and the Test262 reasons of imported variables"
+  },
+  {
+   "id": "true-constant-own",
+   "sha256": "f68a8380c2c814f5f01ffe7591edde70c94aba3b0909ba5fe32a3be08375e8c5",
+   "reason": "Module constants: 16 cases, reviewed, and the Test262 reasons of imported variables"
+  },
+  {
+   "id": "true-constant-imported",
+   "sha256": "c7d0bcb2ba98188f810cfcfeafb287eee16cfb35e5aa954f4e65b59111af2729",
+   "reason": "Module constants: 16 cases, reviewed, and the Test262 reasons of imported variables"
+  },
+  {
+   "id": "true-constant-imported-types",
+   "sha256": "06d56654c2897a26bc01f3365a4a3c983cb56dfd4ffbeba52d687c0f836321b2",
+   "reason": "Module constants: 16 cases, reviewed, and the Test262 reasons of imported variables"
+  },
+  {
+   "id": "true-constant-cycle",
+   "sha256": "9a635a9841f28ef7828816e76e1301d38e28db62a53a7231caa6bc253c8f83b1",
+   "reason": "Module constants: 16 cases, reviewed, and the Test262 reasons of imported variables"
+  },
+  {
+   "id": "true-constant-clause",
+   "sha256": "3557fe1120dbe493173984a9168c56e822453012a3f7ed136de6b6cc3b878856",
+   "reason": "Module constants: 16 cases, reviewed, and the Test262 reasons of imported variables"
+  },
+  {
+   "id": "false-constant-own",
+   "sha256": "de1dc06adc890679efe92f7b4ee9a0bf52095f009fbe8905a271f7d4537eea3c",
+   "reason": "Module constants: 16 cases, reviewed, and the Test262 reasons of imported variables"
+  },
+  {
+   "id": "false-constant-imported",
+   "sha256": "1504940ac484d1ea5d29dc7ba9baa6f68fc3e65c71b794af9af1387441466459",
+   "reason": "Module constants: 16 cases, reviewed, and the Test262 reasons of imported variables"
+  },
+  {
+   "id": "false-constant-clause",
+   "sha256": "f807f5f96276dd3a977a86edfa8c937dadc9dba6450d8ec693cb295060b6833f",
+   "reason": "Module constants: 16 cases, reviewed, and the Test262 reasons of imported variables"
+  },
+  {
+   "id": "false-constant-nullish",
+   "sha256": "bc2305dc19e70f161d89ecd014b91b984a657a32766bbe2d6d3234a8f543414e",
+   "reason": "Module constants: 16 cases, reviewed, and the Test262 reasons of imported variables"
+  },
+  {
+   "id": "reject-constant-declaration-file",
+   "sha256": "e8b4d36c3e2b3e6d6ad44020cac9fb24d4e9bff075ee9da604fbaf450dbfee62",
+   "reason": "Module constants: 16 cases, reviewed, and the Test262 reasons of imported variables"
+  },
+  {
+   "id": "reject-constant-barrel-runs-code",
+   "sha256": "8e97f024e414ed91f121ee8beea4904884cb8414b8f9f43f672f6ae50ac2309b",
+   "reason": "Module constants: 16 cases, reviewed, and the Test262 reasons of imported variables"
+  },
+  {
+   "id": "reject-constant-cycle",
+   "sha256": "ddef28fe046d9499380a9d8096d0f6ab4feabd884ea9accc91dc406793fcd40b",
+   "reason": "Module constants: 16 cases, reviewed, and the Test262 reasons of imported variables"
+  },
+  {
+   "id": "reject-constant-let",
+   "sha256": "ee62287acc5f6ded4703b14c1da85107db1a99b431fdf46df54b061d42c35c38",
+   "reason": "Module constants: 16 cases, reviewed, and the Test262 reasons of imported variables"
+  },
+  {
+   "id": "reject-constant-computed",
+   "sha256": "6c2535f5e6b94ae6525a599a8475da1b066628dbd8168898cebea182865756c3",
+   "reason": "Module constants: 16 cases, reviewed, and the Test262 reasons of imported variables"
+  },
+  {
+   "id": "reject-constant-object",
+   "sha256": "4a7d4053205f0e3e0cca7aaeba2a94859184d0d4604c63fb69244e8536957777",
+   "reason": "Module constants: 16 cases, reviewed, and the Test262 reasons of imported variables"
+  },
+  {
+   "id": "reject-constant-runs-code",
+   "sha256": "96f9cb54346381ef5701aede4443dac648d9c7f18b10cadf68edddf661d57198",
+   "reason": "Module constants: 16 cases, reviewed, and the Test262 reasons of imported variables"
   }
  ]
 }

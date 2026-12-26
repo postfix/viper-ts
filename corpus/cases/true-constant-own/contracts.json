@@ -13,10 +13,50 @@
     },
     {
       "file": "src.ts",
+      "symbol": "step",
+      "requires": [],
+      "ensures": [
+        "result === x + 2n"
+      ],
+      "effects": [],
+      "invariants": []
+    },
+    {
+      "file": "src.ts",
+      "symbol": "own",
+      "requires": [],
+      "ensures": [
+        "result === STEP"
+      ],
+      "effects": [],
+      "invariants": []
+    },
+    {
+      "file": "src.ts",
+      "symbol": "pass",
+      "requires": [],
+      "ensures": [
+        "result === x"
+      ],
+      "effects": [],
+      "invariants": []
+    },
+    {
+      "file": "src.ts",
       "symbol": "on",
       "requires": [],
       "ensures": [
         "result"
+      ],
+      "effects": [],
+      "invariants": []
+    },
+    {
+      "file": "src.ts",
+      "symbol": "off",
+      "requires": [],
+      "ensures": [
+        "!result"
       ],
       "effects": [],
       "invariants": []
@@ -29,6 +69,16 @@
       ],
       "ensures": [
         "result === 1.5"
+      ],
+      "effects": [],
+      "invariants": []
+    },
+    {
+      "file": "src.ts",
+      "symbol": "zero",
+      "requires": [],
+      "ensures": [
+        "1 / result < 0"
       ],
       "effects": [],
       "invariants": []
