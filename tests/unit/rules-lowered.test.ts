@@ -40,6 +40,8 @@ async function targetsOf(project: OpenProject, contracts: TargetContract[]): Pro
     const callees = new Map<CallExpression, Callee>();
     for (const { node, callee } of await callsOf(found, project)) {
       assert.ok(!('problem' in callee), key);
+      // The rules of how the callee is reached, which no node of the target shows.
+      for (const rule of callee.rules ?? []) used.add(rule);
       const index = contracts.findIndex((c) => c.file === callee.file && c.symbol === callee.symbol);
       const own = await target(callee.file, callee.symbol);
       entries.set(node, { signature: { target: index, check: own.check, effects: own.contract.effects } });
