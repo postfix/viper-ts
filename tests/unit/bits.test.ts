@@ -36,3 +36,12 @@ test('each fault of the text is seen on these values', () => {
     assert.notEqual(differs(text.replace(from, to), name), undefined, fault);
   }
 });
+
+// A `requires` or `ensures` line is not computed here, so a function that gets one must not pass unseen.
+test('a function of bits.vpr with a requires or ensures line is not read', () => {
+  const head = 'function js_bit_and(a: JSNumber, b: JSNumber): JSNumber\n';
+  assert.equal(text.split(head).length, 2);
+  for (const line of ['requires false', 'ensures false']) {
+    assert.throws(() => functionsOf(['number'], text.replace(head, `${head}  ${line}\n`)), /js_bit_and has a requires or ensures line/, line);
+  }
+});

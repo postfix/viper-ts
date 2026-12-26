@@ -22,12 +22,20 @@ const FORMS: [name: string, expression: string, counts: bigint[]][] = [
 const node = (expression: string, a: bigint, b: bigint) => new Function('a', 'b', `return (${expression});`)(a, b) as bigint;
 const literal = (value: bigint) => `${value}n`;
 
+// Silicon unfolds js_bigint_two_to, which a shift by a variable count calls, once for each call that the program names
+// (review 32-1 says the same of `**`). So the clause names every power below the count: each `1n << (count - k)`.
+const powers = (expression: string, b: bigint) => {
+  if (!expression.endsWith(' b')) return '';
+  const count = b < 0n ? '-b' : 'b';
+  return Array.from({ length: Number(b < 0n ? -b : b) }, (_, k) => `(1n << (${count} - ${k + 1}n)) > 0n && `).join('');
+};
+
 const cases = FORMS.flatMap(([name, expression, counts]) => VALUES.flatMap((a, i) => counts.flatMap((b, j) =>
   (['right', 'wrong'] as const).map((kind): { example: Example; source: string } => {
     const symbol = `${kind}_${name}_${i}_${j}`;
     const value = node(expression, a, b) + (kind === 'wrong' ? 1n : 0n);
     return {
-      example: { symbol, requires: [`a === ${literal(a)}`, `b === ${literal(b)}`], ensures: [`result === ${literal(value)}`] },
+      example: { symbol, requires: [`a === ${literal(a)}`, `b === ${literal(b)}`], ensures: [`${powers(expression, b)}result === ${literal(value)}`] },
       source: `export function ${symbol}(a: bigint, b: bigint): bigint { return ${expression}; }`,
     };
   }))));
