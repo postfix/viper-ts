@@ -678,3 +678,16 @@ test("only a target with Math also tries the ties of Math.round and the number b
   const added = values(true).filter((value) => !values(false).includes(value));
   assert.deepEqual(added, [1.5, -1.5, 2.5, -2.5, 0.49999999999999994].map(numberText));
 });
+
+test("only a target with a bitwise operator or a shift also tries the edges of the 32 bits", () => {
+  const x = read(parameter(0, "number"));
+  const values = (body: Expression) => all({ ...func(["number"], { body: [{ kind: "return", value: body, span }] }), returnType: "number" }).map(([value]) => value);
+  const without = values(x);
+  // 2 ** 31 and -1 are among the values of every target.
+  const edges = [2 ** 31 - 1, 2 ** 32, 2 ** 32 + 1].map(numberText);
+  for (const body of [
+    { kind: "binary", operator: ">>>", left: x, right: x, type: "number", span },
+    { kind: "unary", operator: "~", operand: x, type: "number", span },
+  ] as Expression[]) assert.deepEqual(edges.filter((edge) => values(body).includes(edge)), edges);
+  assert.deepEqual(edges.filter((edge) => without.includes(edge)), []);
+});

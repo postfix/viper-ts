@@ -56,6 +56,10 @@ export function checkWitnesses(inputs: readonly Input[], parameters: readonly Pa
 
 const MAX_CANDIDATES = 1000;
 
+// For a target with a bitwise operator or a shift on numbers: the edges of the 32 bits of a conversion.
+const BIT_OPERATORS: ReadonlySet<string> = new Set(["&", "|", "^", "~", "<<", ">>", ">>>"]);
+const BIT_EDGES = [2 ** 31 - 1, 2 ** 32, 2 ** 32 + 1];
+
 // The bigint, number and string literals of the expressions, from left to right. A minus before a literal
 // belongs to it.
 function literals(expression: Expression, found: (bigint | number | string)[]): void {
@@ -68,12 +72,14 @@ function literals(expression: Expression, found: (bigint | number | string)[]): 
     case "field":
       return;
     case "unary":
+      if (BIT_OPERATORS.has(expression.operator)) found.push(...BIT_EDGES);
       if (expression.operator === "-" && expression.operand.kind === "literal") {
         // The minus of a bigint and of a number; TypeScript has no type for "either of the two".
         found.push(-(expression.operand.value as number));
       } else literals(expression.operand, found);
       return;
     case "binary":
+      if (BIT_OPERATORS.has(expression.operator)) found.push(...BIT_EDGES);
       literals(expression.left, found);
       literals(expression.right, found);
       return;
