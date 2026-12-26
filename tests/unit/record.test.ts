@@ -78,7 +78,7 @@ test("tests/record.ts starts no run when the runner is not the pinned one", { ti
   }
   const { NODE_TEST_CONTEXT: _, NODE_OPTIONS: __, ...env } = process.env;
   const run = spawnSync(process.execPath, ["tests/record.ts", join(dir, "logs")], {
-    cwd: join(dir, "copy"), env: { ...env, XDG_CONFIG_HOME: join(dir, "config") }, encoding: "utf8",
+    cwd: join(dir, "copy"), env: { ...env, XDG_CONFIG_HOME: join(dir, "config"), VIPER_TS_ZIG: "zig" }, encoding: "utf8",
   });
   assert.equal(run.status, 1, run.stderr);
   assert.match(run.stderr, /Tool runner: mismatch/);

@@ -1,6 +1,6 @@
 # Viper-TS: `Math`, module constants and inferred result types
 
-**Status:** design, 25 December 2026. No product code yet.
+**Status:** design, 25 December 2026. `Math` and result types that are not written are in the code; `scalar.math` and `function.inferred-result` are closed in this version. Module constants are not built.
 **Base:** branch `v1/batch` (5469f79). Build on top of `next/strings` once it is merged: this design uses its types, its `narrow` node, its profile `m5` and its way to tell the global `undefined` from another one (`src/frontend/global-undefined.ts`). [Strings design](viper-ts-strings-design.md).
 
 "The spec" is `doc/SPEC-DRAFT.md`.

@@ -269,6 +269,23 @@ for (const { closed, by, reasonCode, ensures, at, source } of GATED) {
   });
 }
 
+// The type check of a clause refuses such a comparison of a value that cannot be `null`. While tagged values
+// are closed, the target ends at their gate, as every target that uses them.
+for (const clause of ["result !== null", "undefined !== result"]) {
+  test(`the clause ${clause} on a bigint is judged by the gate first, and then in words of TypeScript`, LIMIT, async (t) => {
+    const s = setup(t, { targets: [{ ensures: [clause] }] });
+    const openCapabilities = new Set([...ALL_CAPABILITIES].filter((id) => id !== "scalar.tagged"));
+    const closed = await run({ ...s.options, openCapabilities });
+    assert.deepEqual([closed.output.status, closed.output.reasonCode], ["UNSUPPORTED", "UNSUPPORTED_SYNTAX"], JSON.stringify(closed.output));
+    assert.deepEqual(closed.receipt!.targets[0]!.diagnostics.map((one) => one.message),
+      ["the capability scalar.tagged is closed: its rules are not qualified, see semantics/qualification.json"]);
+    const open = await run({ ...s.options, out: s.at("out/open") });
+    assert.equal(open.output.reasonCode, "INVALID_CONTRACT", JSON.stringify(open.output));
+    const operands = clause.startsWith("result") ? "bigint and null or undefined" : "null or undefined and bigint";
+    assert.equal(open.receipt!.targets[0]!.diagnostics[0]!.message, `ensures[0]: not-equal does not accept ${operands}`);
+  });
+}
+
 test("without the parameter of the tests, the gates of semantics/qualification.json count", LIMIT, async (t) => {
   const s = setup(t);
   const { openCapabilities: _, ...options } = s.options;
@@ -1381,6 +1398,17 @@ test("the returned value of a target without a bigint parameter counts in its sh
   const { receipt } = await run({ ...s.options, maxTargetReceiptBytes: 300_000 });
   assert.equal(receipt!.targets[0]!.reasonCode, "UNSUPPORTED_SYNTAX");
 });
+
+// The state of a trace can list a string or a bigint that can also be `null`, which is as long as any other.
+for (const [type, value] of [["string | null", "\"a\""], ["bigint | undefined", "1n"]] as const) {
+  test(`a local of type ${type} counts as a long value in the receipt share of its target`, LIMIT, async (t) => {
+    const source = `export function f(p: boolean): boolean {\n  let v: ${type} = ${value};\n  while (!p) { p = true; }\n  return p;\n}\n`;
+    const loop = { startByte: source.indexOf("while"), endByte: source.indexOf("\n  return p") };
+    const s = setup(t, { files: { "src/abs.ts": source }, targets: [{ symbol: "f", ensures: [], invariants: [{ loop, clauses: ["true"] }] }] });
+    const { receipt } = await run({ ...s.options, maxTargetReceiptBytes: 700_000 });
+    assert.match(receipt!.targets[0]!.diagnostics[0]?.message ?? "", /more than 700000 bytes in the receipt/, JSON.stringify(receipt!.targets[0]));
+  });
+}
 
 // The receipt has a limit on its values too, and a target is admitted by an estimate that is never below.
 test("a target whose values do not fit the receipt of one run ends before its proof", LIMIT, async (t) => {

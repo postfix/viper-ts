@@ -89,7 +89,8 @@ function resultBytes(
   domain: Claim["inputDomain"], returned: string, members: readonly string[], traced?: readonly { name: string; type: string }[],
 ): { short: number; long: number; marks: number } {
   let values = 0;
-  const isLong = (type: string) => type === "bigint" || type === "string";
+  // Also a type that can be `null` or `undefined`, written with `?`.
+  const isLong = (type: string) => ["bigint", "string"].includes(type.replace("?", ""));
   let long = isLong(returned);
   const value = (type: string) => {
     values++;
@@ -722,7 +723,10 @@ async function checkTargetSource(run: TargetRun): Promise<Ended | Checked> {
   const parsed = await parse();
   const clauseCheck = checkClauses(contract, { parameters: check.parameters, returnType: check.returnType!,
     ...(check.returnNullable && { returnNullable: check.returnNullable }), ...(check.undefinedHidden && { undefinedHidden: true }), ...(check.math && { math: true }) }, parsed, check.loops);
-  if (clauseCheck.rejections.length > 0) {
+  // The type check of a clause also refuses a comparison with `null` or `undefined` of a value that can be neither.
+  // While tagged values are closed, such a target ends at their gate, below, as every target that uses them.
+  const nullishClosed = !open.has("scalar.tagged") && clauseCheck.rules.some((rule) => rule === "literal-null" || rule === "literal-undefined");
+  if (clauseCheck.rejections.length > 0 && !nullishClosed) {
     return { ended: rejected(target, "INVALID_CONTRACT", clauseCheck.rejections.map(({ clause, message }) =>
       ({ message, span: clause?.span ?? null }))) };
   }
