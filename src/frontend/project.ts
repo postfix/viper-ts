@@ -7,7 +7,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { API, DiagnosticCategory, JsxEmit, ModuleKind, ScriptTarget, SymbolFlags, type Checker, type CompilerOptions, type Project, type Symbol } from "typescript/async";
 import {
-  NodeFlags, SyntaxKind, type ArrayLiteralExpression, type ExportDeclaration, type ExpressionStatement, type FunctionDeclaration,
+  NodeFlags, SyntaxKind, type ArrayLiteralExpression, type ExportAssignment, type ExportDeclaration, type ExpressionStatement, type FunctionDeclaration,
   type Identifier, type ImportDeclaration, type MetaProperty, type NamedExports, type NamedImports, type NamespaceExport, type Node,
   type CallExpression, type ExternalModuleReference, type ObjectLiteralExpression, type PropertyAssignment, type ShorthandPropertyAssignment, type SourceFile, type StringLiteral,
   type VariableDeclaration, type VariableStatement,
@@ -115,7 +115,7 @@ export interface OpenProject {
   // (M4 design "Which function a name means", rules 3 to 7). Like target(), not inside analyze().
   callee(from: ProjectTarget, name: Identifier): Promise<CalleeName | { problem: string }>;
   // The files that replay of the target loads and how they import each other. Not inside analyze().
-  modulesOf(target: ProjectTarget): Promise<ReplayModules | { reason: string }>;
+  modulesOf(target: ProjectTarget, functionValues?: boolean): Promise<ReplayModules | { reason: string }>;
   // Runs work that asks the compiler, within the analysis time limit and while the compiler lives.
   // A failure of the compiler is a ProjectError with COMPILER_FAILED.
   analyze<T>(work: () => Promise<T>): Promise<T>;
@@ -336,9 +336,8 @@ function listed<T>(map: Map<string, T[]>, key: string): T[] {
 interface Index {
   functions: Map<string, FunctionDeclaration[]>;
   variables: Map<string, VariableDeclaration[]>;
-  // The named imports that bring a name in.
+  // The named and default imports that bring a name in.
   imports: Map<string, Hop[]>;
-  defaults: Set<string>;
   exports: Map<string, (() => Behind)[]>;
   star: boolean;
 }
@@ -348,12 +347,15 @@ const indexes = new WeakMap<SourceFile, Index>();
 function indexOf(file: SourceFile): Index {
   let index = indexes.get(file);
   if (index) return index;
-  const found: Index = { functions: new Map(), variables: new Map(), imports: new Map(), defaults: new Set(), exports: new Map(), star: false };
+  const found: Index = { functions: new Map(), variables: new Map(), imports: new Map(), exports: new Map(), star: false };
   for (const node of file.statements) {
     if (node.kind === SyntaxKind.ImportDeclaration) {
       const statement = node as ImportDeclaration;
       const { importClause } = statement;
-      if (importClause?.name) found.defaults.add(importClause.name.text);
+      if (importClause?.name) {
+        listed(found.imports, importClause.name.text).push(
+          { statement, imported: "default", typeOnly: importClause.phaseModifier !== undefined });
+      }
       const bindings = importClause?.namedBindings;
       if (bindings?.kind !== SyntaxKind.NamedImports) continue;
       for (const element of (bindings as NamedImports).elements) {
@@ -382,6 +384,11 @@ function indexOf(file: SourceFile): Index {
       }
       continue;
     }
+    // `export default x;` hands on a value, not a declaration.
+    if (node.kind === SyntaxKind.ExportAssignment && !(node as ExportAssignment).isExportEquals) {
+      listed(found.exports, "default").push(() => ({ problem: "it is a default export of an expression" }));
+      continue;
+    }
     const { name } = node as { name?: Node & { text?: string } };
     if (node.kind === SyntaxKind.FunctionDeclaration && name?.text !== undefined) {
       listed(found.functions, name.text).push(node as FunctionDeclaration);
@@ -392,13 +399,13 @@ function indexOf(file: SourceFile): Index {
       }
     }
     const flags = (node as FunctionDeclaration).modifiers?.map((modifier) => modifier.kind) ?? [];
-    if (!flags.includes(SyntaxKind.ExportKeyword) || flags.includes(SyntaxKind.DefaultKeyword)) continue;
+    if (!flags.includes(SyntaxKind.ExportKeyword)) continue;
     // A type and a value can have one name.
     if (node.kind === SyntaxKind.InterfaceDeclaration || node.kind === SyntaxKind.TypeAliasDeclaration) continue;
     const declared = node.kind === SyntaxKind.VariableStatement
       ? (node as VariableStatement).declarationList.declarations.map((one) => (one.name as Identifier).text)
       : [name?.text];
-    for (const one of new Set(declared)) {
+    for (const one of new Set(flags.includes(SyntaxKind.DefaultKeyword) ? ["default"] : declared)) {
       if (one === undefined) continue;
       listed(found.exports, one).push(() => node.kind === SyntaxKind.FunctionDeclaration
         ? { declaration: node as FunctionDeclaration }
@@ -415,8 +422,7 @@ function boundIn(file: SourceFile, name: string): Behind {
   const declared = [...index.functions.get(name) ?? [], ...index.variables.get(name) ?? []];
   const imports = index.imports.get(name) ?? [];
   if (declared.length + imports.length !== 1) {
-    return { problem: declared.length > 1 ? "it has several declarations"
-      : index.defaults.has(name) ? "it comes through a default import" : "it is not one function declaration or one named import" };
+    return { problem: declared.length > 1 ? "it has several declarations" : "it is not one function declaration or one import" };
   }
   return declared.length === 1 ? { declaration: declared[0]! } : { hop: imports[0]! };
 }
@@ -588,19 +594,20 @@ function namesEval(file: SourceFile): boolean {
 }
 
 // A statement that replay can load: one that runs nothing, or an import or re-export of names.
-function replayable(statement: Node): boolean {
+function replayable(statement: Node, functionValues: boolean): boolean {
   switch (statement.kind) {
     case SyntaxKind.FunctionDeclaration:
     case SyntaxKind.TypeAliasDeclaration:
     case SyntaxKind.InterfaceDeclaration:
       return true;
     case SyntaxKind.VariableStatement:
-      return constantStatement(statement);
+      return constantStatement(statement, functionValues);
     case SyntaxKind.ImportDeclaration: {
       const { importClause, attributes } = statement as ImportDeclaration;
       if (importClause?.phaseModifier === SyntaxKind.TypeKeyword) return true;
       return !attributes && importClause !== undefined && importClause.phaseModifier === undefined &&
-        importClause.name === undefined && importClause.namedBindings?.kind === SyntaxKind.NamedImports;
+        (importClause.name ? functionValues && importClause.namedBindings?.kind !== SyntaxKind.NamespaceImport
+          : importClause.namedBindings?.kind === SyntaxKind.NamedImports);
     }
     case SyntaxKind.ExportDeclaration: {
       const { moduleSpecifier, exportClause, isTypeOnly, attributes } = statement as ExportDeclaration;
@@ -1754,10 +1761,16 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
       if (/\\u\{[0-9a-fA-F]{7}/.test(file.text.slice(declaration.getStart(file), declaration.name.end))) {
         return { problem: `${name}: write each escape of its name with at most six digits` };
       }
-      const key = JSON.stringify([functionValues, ...roots.map(({ fileName }) => fileName)]);
-      let found_ = closed.get(key);
-      if (!found_) closed.set(key, found_ = closedProblem(own, source, roots, functionValues));
-      const open = await found_;
+      const problemOf = (values: boolean) => {
+        const key = JSON.stringify([values, ...roots.map(({ fileName }) => fileName)]);
+        let found_ = closed.get(key);
+        if (!found_) closed.set(key, found_ = closedProblem(own, source, roots, values));
+        return found_;
+      };
+      // Asked without function values first, so that the claim can say that it rests on them.
+      let open = await problemOf(false);
+      const held = open !== undefined && functionValues;
+      if (held) open = await problemOf(true);
       if (open) return "why" in open ? not(open.why) : { problem: `${name} comes through ${open.runs}, which runs other code` };
       return {
         name,
@@ -1767,6 +1780,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
           span: snapshot.position(file.fileName, declaration.getStart(file), declaration.end),
         },
         ...literal,
+        ...(held && { held }),
       };
     }
 
@@ -1854,21 +1868,26 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
 
   // Rule 4: follows a name along the imports and re-exports, as Node binds them.
   async function follow(
-    own: Project, caller: SourceFile, name: string,
-  ): Promise<{ declaration: FunctionDeclaration | VariableDeclaration; way: Passed[] } | { problem: string }> {
+    own: Project, caller: SourceFile, name: string, defaults = false,
+  ): Promise<{ declaration: FunctionDeclaration | VariableDeclaration; way: Passed[]; byDefault: boolean } | { problem: string }> {
+    // Only a call takes a default: of a module constant none is read.
+    let byDefault = false;
     const way: Passed[] = [{ file: caller, plain: undefined }];
     let behind = boundIn(caller, name);
     for (let steps = 1; "hop" in behind; steps++) {
       const { statement, imported, typeOnly } = behind.hop;
       if (steps > MAX_STEPS) return { problem: `more than ${MAX_STEPS} imports and re-exports lead to it` };
       if (typeOnly || statement.attributes) return { problem: "an import or export on the way is for a type or has attributes" };
-      if (imported === "default") return { problem: "it comes through a default import" };
+      if (imported === "default") {
+        if (!defaults) return { problem: "it comes through a default import" };
+        byDefault = true;
+      }
       const next = await fileBehind(own, way.at(-1)!.file, statement);
       if ("problem" in next) return next;
       way.push(next);
       behind = exportedBy(next.file, imported);
     }
-    return "problem" in behind ? behind : { declaration: behind.declaration, way };
+    return "problem" in behind ? behind : { declaration: behind.declaration, way, byDefault };
   }
 
   // Rule 7 for one file, without the rules on its path, which follow() applies. Once for each file: many
@@ -1966,7 +1985,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
       const bound = value ? declaratorOf(value) : found!;
       // Rules 4 and 5, by Viper-TS.
       const caller = (await own.program.getSourceFile(name))!;
-      const walked = await follow(own, caller, id.text);
+      const walked = await follow(own, caller, id.text, true);
       if ("problem" in walked) return say(walked.problem);
       const file = declaration.getSourceFile().fileName;
       if (walked.declaration.getSourceFile().fileName !== file || walked.declaration.pos !== bound.pos) {
@@ -1987,6 +2006,9 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
       return {
         file: walked.way.length === 1 ? from.relativePath : relative(snapshot.root, file).split(sep).join("/"),
         symbol: nameOf(declaration).text,
+        ...((value || walked.byDefault) && {
+          rules: [...(value ? ["function-value"] : []), ...(walked.byDefault ? ["default-import"] : [])],
+        }),
       };
     };
     callees.set(key, found = await answer());
@@ -2008,7 +2030,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
   }
 
   // M4 design "Replay across files". The check of the compiled code itself is replay's.
-  async function modulesOf(target: ProjectTarget): Promise<ReplayModules | { reason: string }> {
+  async function modulesOf(target: ProjectTarget, functionValues = false): Promise<ReplayModules | { reason: string }> {
     const { own, name } = origins.get(target)!;
     const modules: ReplayModules = { files: [], links: [] };
     const names = new Map([[name, "module.mjs"]]);
@@ -2018,7 +2040,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
       const written = relative(snapshot.root, file.fileName).split(sep).join("/");
       const not = (why: string) => ({ reason: `${written} ${why}` });
       if (file.text.length > MAX_REPLAY_FILE_LENGTH) return not("is longer than 1,048,576 UTF-16 units");
-      if (!file.statements.every(replayable)) return not("has more than functions, types, named imports and named re-exports");
+      if (!file.statements.every((statement) => replayable(statement, functionValues))) return not("has more than functions, types, named imports and named re-exports");
       if (file.statements.some(usesImport)) return not("uses import() or import.meta");
       const { javascript, output } = await emitted(own.program, file.fileName, file);
       if (javascript === undefined) return not("has no JavaScript from the compiler");
@@ -2064,7 +2086,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     snapshot,
     target: (file, symbol) => run(() => find(file, symbol)),
     callee: (from, name) => run(() => callee(from, name)),
-    modulesOf: (target) => run(() => modulesOf(target)),
+    modulesOf: (target, functionValues) => run(() => modulesOf(target, functionValues)),
     diagnostics: refused,
     analyze: run,
     analysisLeftMs: compiler.left,

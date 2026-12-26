@@ -1319,3 +1319,20 @@ test("replay judges the values in several turns of the event loop", LIMIT, async
   const most = Math.max(...reads.filter((n) => n !== undefined));
   assert.ok(most > 0 && most < 500, `${most} reads in one turn`);
 });
+
+// Function values design "Replay": their statements load nothing. Only while their gate is open.
+test("a file with function values is eligible only while their gate is open, with the export name of each form", LIMIT, async (t) => {
+  const g = "const g = (x: bigint): bigint => x;\n";
+  const { found, close } = await targets([
+    "export const f = (x: bigint): bigint => x;", "const f = function h(x: bigint): bigint { return x; };\nexport {};",
+    "const f = (x: bigint): bigint => x;\nexport { f as k };", `${F}${g}export {};`,
+    "export default function f(x: bigint): bigint { return x; }",
+  ]);
+  t.after(close);
+  const eligible = (functionValues: boolean) => Promise.all(found.map((target) => eligibility(target, { start: DIRECT, functionValues })));
+  assert.deepEqual(await eligible(true), [{ exportName: "f" }, { exportName: "f", addedExport: "f" }, { exportName: "k" },
+    { exportName: "f", addedExport: "f" }, { exportName: "default" }]);
+  const closed = await eligible(false);
+  assert.deepEqual(closed.map((one) => ("reason" in one ? one.reason : one.exportName)),
+    [...Array(4).fill("the file has more than functions and types"), "default"]);
+});

@@ -59,6 +59,7 @@ const REFUSED: Record<string, [source: string, reasonCode: string, message: RegE
   'this': ['export const f = function (this: void, x: bigint): bigint { return x; };', 'UNSUPPORTED_SYNTAX', /this|parameter/i],
   'its own name as a value': ['export const f = function g(x: bigint): boolean { return g === g; };', 'UNSUPPORTED_SYNTAX', /g is not a parameter or local variable/],
   'a call of its own name': ['export const f = function g(x: bigint): bigint { return g(x); };', 'UNSUPPORTED_CALL', /g cannot be called: it is not a function declaration/],
+  'a call of its own name that a function of the file has too': ['function g(x: bigint): bigint { return x; }\nexport const f = function g(x: bigint): bigint { return g(x); };', 'UNSUPPORTED_CALL', /g cannot be called/],
   'recursion': ['export const f = (x: bigint): bigint => f(x);', 'UNSUPPORTED_CALL', /cycle|recurs/],
   'an arrow inside the body': ['export const f = (x: bigint): bigint => { const g = (): bigint => x; return x; };', 'UNSUPPORTED_SYNTAX', /ArrowFunction/],
 };
@@ -134,5 +135,61 @@ for (const [name, source] of Object.entries(BOTH)) {
   test(`a default export with another function under its name is refused: ${name}`, LIMIT, async (t) => {
     const got = await found(t, source);
     assert.ok(got.rejections.some(([, text]) => /exports/.test(text!)), JSON.stringify(got.rejections));
+  });
+}
+
+// Only a function value of the accepted form leaves its file closed.
+const NOT_CLOSED: Record<string, string> = {
+  'async': 'const h = async (): Promise<bigint> => 1n;',
+  'a generator': 'const h = function* (): Generator<bigint> { yield 1n; };',
+  'type parameters': 'const h = <T,>(x: T): T => x;',
+  'a written type': 'const h: () => bigint = () => 1n;',
+  'a wrapped function': 'const h = Object.freeze((): bigint => 1n);',
+  'a function behind a cast': 'const h = ((): bigint => 1n) as () => bigint;',
+};
+for (const [name, line] of Object.entries(NOT_CLOSED)) {
+  test(`a file with another const is not closed: ${name}`, LIMIT, async (t) => {
+    const got = await found(t, BY_F, ['g'], { 'src/g.ts': `${line}\n${G}` });
+    assert.ok(got.rejections.some(([, text]) => /runs other code/.test(text!)), JSON.stringify(got.rejections));
+  });
+}
+
+test('the own name of a function expression: assigned, and in a clause', LIMIT, async (t) => {
+  const assigned = await found(t, `export const f = function g(x: bigint): bigint { return x; };
+(f as any) = 1n;`);
+  assert.ok(assigned.rejections.some(([, text]) => /f is assigned at/.test(text!)), JSON.stringify(assigned.rejections));
+});
+
+const DEFAULT = 'export default function g(x: bigint): bigint { return x + 1n; }\n';
+const call = (line: string, name = 'n') => `${line}\nexport function f(x: bigint): bigint { return ${name}(x); }`;
+const BY_DEFAULT: Record<string, [main: string, files: Record<string, string>]> = {
+  'a default import': [call("import n from './g.js';"), { 'src/g.ts': DEFAULT }],
+  'with named imports': [call("import n, { K } from './g.js';"), { 'src/g.ts': `${DEFAULT}export const K = 1n;` }],
+  'the name default': [call("import { default as n } from './g.js';"), { 'src/g.ts': DEFAULT }],
+  'a re-export of the default': [call("import { h as n } from './b.js';"), { 'src/g.ts': DEFAULT, 'src/b.ts': "export { default as h } from './g.js';" }],
+  'an export list as default': [call("import n from './g.js';"), { 'src/g.ts': 'function g(x: bigint): bigint { return x; }\nexport { g as default };' }],
+  'a function value as default': [call("import n from './g.js';"), { 'src/g.ts': `${G}export { g as default };` }],
+};
+for (const [name, [main, files]] of Object.entries(BY_DEFAULT)) {
+  test(`a callee through a default import is accepted: ${name}`, LIMIT, async (t) => {
+    const got = await found(t, main, ['g'], files);
+    // The rule of the import is in the claim of a run (verify.test.ts).
+    assert.deepEqual(got.rejections, []);
+  });
+}
+
+const NOT_BY_DEFAULT: Record<string, [main: string, files: Record<string, string>]> = {
+  'export default of a name': [call("import n from './g.js';"), { 'src/g.ts': 'function g(x: bigint): bigint { return x; }\nexport default g;' }],
+  'a default export of an arrow': [call("import n from './g.js';"), { 'src/g.ts': 'export default (x: bigint): bigint => x;' }],
+  'a type import': [call("import type n from './g.js';"), { 'src/g.ts': DEFAULT }],
+  'a reassigned default': [call("import n from './g.js';"), { 'src/g.ts': `${DEFAULT}(g as any) = 1n;` }],
+  'a reassigned default behind a list': [call("import n from './g.js';"),
+    { 'src/g.ts': 'function g(x: bigint): bigint { return x; }\nexport { g as default };\n(g as any) = 1n;' }],
+};
+for (const [name, [main, files]] of Object.entries(NOT_BY_DEFAULT)) {
+  test(`a callee through a default import is refused: ${name}`, LIMIT, async (t) => {
+    const got = await checked(t, main, { g: NONE, f: NONE }, files, OPEN).then(
+      (check) => [check.reasonCode, ...check.rejections.map((one) => one.message)], (error: Error) => [error.message]);
+    assert.ok(got.some((one) => one !== null), JSON.stringify(got));
   });
 }

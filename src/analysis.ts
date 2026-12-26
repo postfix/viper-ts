@@ -30,7 +30,6 @@ import { capabilitiesOf, capabilityOf, isType, openCapabilities, type Capability
 import { checkClauses, namedConstants, parseClauses, readContracts, type ParsedClause, type TargetContract, type Clause } from "./frontend/contracts.ts";
 import { openProject, ProjectError, type OpenProject, type ProjectTarget } from "./frontend/project.ts";
 import { readChecked } from "./frontend/snapshot.ts";
-import { isValue } from "./frontend/functions.ts";
 import { checkEffects } from "./frontend/effects.ts";
 import { checkFunction, UNWRITTEN, type CalleeEntry, type CalleeSignature, type FunctionCheck, type LoopCheck } from "./frontend/subset.ts";
 import { sha256 } from "./hash.ts";
@@ -280,7 +279,7 @@ interface Resolved { found?: ProjectTarget; refused?: ProjectError; calls: Call[
 // What the callers of a target need of it. `ir` is there when it was lowered, which depends on the input alone.
 // `math`: the target, or a function that it calls, uses `Math`. `reads`: it, or a function that it calls, reads
 // a module constant. `files`: those of the target and of what it calls.
-interface Judged { signature?: Omit<CalleeSignature, "target">; ir?: FunctionIr; claim?: Claim; digest?: string; math?: boolean; reads?: boolean; value?: boolean; files?: ReadonlySet<string> }
+interface Judged { signature?: Omit<CalleeSignature, "target">; ir?: FunctionIr; claim?: Claim; digest?: string; math?: boolean; reads?: boolean; held?: boolean; files?: ReadonlySet<string> }
 
 // The capabilities whose gate is judged before everything that a loop or a call can bring.
 const LOOPS_AND_CALLS: readonly CapabilityId[] = ["control.loop", "call.closed"];
@@ -760,34 +759,48 @@ async function checkTargetSource(run: TargetRun): Promise<Ended | Checked> {
     return { ended: rejected(target, "INVALID_CONTRACT", clauseCheck.rejections.map(({ clause, message }) =>
       ({ message, span: clause?.span ?? null }))) };
   }
-  const used = [...new Set([...check.rules, ...clauseCheck.rules])];
-  const needs = capabilitiesOf(used, [...check.places.keys()].filter(isType));
+  // The way to a callee can need rules of its own: a function value, a default import.
+  const ofCalls = calls.flatMap(({ node: at, callee }) => ("rules" in callee ? callee.rules! : []).map((rule) => ({ rule, at })));
+  const used = [...new Set([...check.rules, ...clauseCheck.rules, ...ofCalls.map(({ rule }) => rule)])];
+  let needs = capabilitiesOf(used, [...check.places.keys()].filter(isType));
   const closed = needs.capabilities.filter((id) => !open.has(id));
   if (closed.length > 0) {
     const reason = closed.some((id) => needs.byType.has(id)) ? "UNSUPPORTED_TYPE" : "UNSUPPORTED_SYNTAX";
     // §8 asks for the span: the first type, statement or expression of the function that needs the capability,
     // or else the clause that does.
     const spanOf = (id: CapabilityId) => {
-      const own = [...check.places].find(([of]) => capabilityOf(of) === id)?.[1];
+      const call = ofCalls.find(({ rule }) => capabilityOf(rule) === id)?.at;
+      const own = [...check.places].find(([of]) => capabilityOf(of) === id)?.[1]
+        ?? (call && { start: call.getStart(node.getSourceFile()), end: call.end });
       return own
         ? position(own)
         : [...clauseCheck.places].find(([rule]) => capabilityOf(rule) === id)![1];
     };
     return { ended: rejected(target, reason, closed.map((id) => ({ message: closedMessage(id), span: spanOf(id) }))) };
   }
-  // Design "Value at the time of the call": a target whose calls read a constant, in no file that a file of an
-  // import cycle can call before the constant's file has run. Also for each caller of a function that reads one.
-  const reads = [...check.constants?.values() ?? []].some((one) => !("problem" in one)) ||
-    [...clauseCheck.constants.values()].some((named) => named.size > 0) || calls.some((call) => judged[call.index]!.reads ||
-      // A function value is read by its caller, as a constant is (design "When the value exists").
-      judged[call.index]!.value);
-  // A function value is read by its caller (design "When the value exists").
-  judged[index]!.value = isValue(found.node);
+  // Design "Value at the time of the call": a target whose calls read a constant or a function value, in no file
+  // that a file of an import cycle can call before the file of what is read has run. Also for each caller of a
+  // function that reads one.
+  const named_ = [...check.constants?.values() ?? [], ...[...clauseCheck.constants.values()].flatMap((one) => [...one.values()])];
+  const reads = named_.some((one) => !("problem" in one)) || calls.some((call) => judged[call.index]!.reads) ||
+    ofCalls.some(({ rule }) => rule === "function-value");
+  // Whether the claim rests on a function value beside its own rules: then it names the rule.
+  let held = named_.some((one) => !("problem" in one) && one.held === true) || calls.some((call) => judged[call.index]!.held);
   judged[index]!.files = new Set([node.getSourceFile().fileName, ...calls.flatMap((call) => [...judged[call.index]!.files ?? []])]);
   if (reads) {
     judged[index]!.reads = true;
-    const early = await project.analyze(() => found.calledEarly([...judged[index]!.files!], open.has("function.value")));
-    if (early !== undefined) return { ended: rejected(target, "UNSUPPORTED_SYNTAX", [{ message: early, span: null }]) };
+    const early = (functionValues: boolean) => project.analyze(() => found.calledEarly([...judged[index]!.files!], functionValues));
+    let problem = await early(false);
+    if (problem !== undefined && open.has("function.value")) {
+      held = true;
+      problem = await early(true);
+    }
+    if (problem !== undefined) return { ended: rejected(target, "UNSUPPORTED_SYNTAX", [{ message: problem, span: null }]) };
+  }
+  if (held || used.includes("function-value")) judged[index]!.held = true;
+  if (held && !used.includes("function-value")) {
+    used.push("function-value");
+    needs = capabilitiesOf(used, [...check.places.keys()].filter(isType));
   }
   // Design "A changed Math": the project is searched for each target that uses `Math`, itself or in a callee.
   const math = needs.capabilities.includes("scalar.math") || calls.some((call) => judged[call.index]!.math);
@@ -858,7 +871,7 @@ async function lowerTarget(run: TargetRun, { found, target, check, parsed, used,
     kind: contract.ensures.length > 0 ? "functional" : "safety-only",
     // A target without a loop or a call keeps the profile of M3, and so its receipt is that of M3. One with a
     // string has m5 (doc/viper-ts-strings-design.md, "Values in files").
-    profile: needs.capabilities.some((id) => id === "scalar.string" || id === "scalar.tagged" || id === "function.inferred-result" || id === "scalar.math" || id === "module.constant") ? "m5" : check.loops.length > 0 || ir.callees.length > 0 ? "m4" : "m3",
+    profile: needs.capabilities.some((id) => id === "scalar.string" || id === "scalar.tagged" || id === "function.inferred-result" || id === "scalar.math" || id === "module.constant" || id === "function.value") ? "m5" : check.loops.length > 0 || ir.callees.length > 0 ? "m4" : "m3",
     // The rules and their capabilities.
     features,
     inputDomain: check.parameters,
@@ -1035,7 +1048,8 @@ async function proveTarget(
       model,
       witness: search.input,
       userInputs,
-      modules: () => project.modulesOf(found),
+      modules: () => project.modulesOf(found, (options.openCapabilities ?? openCapabilities()).has("function.value")),
+      functionValues: (options.openCapabilities ?? openCapabilities()).has("function.value"),
       ...(replayWitness && { recorded: replayWitness }),
       folder: replayFolder,
       analysisLimitMs: project.analysisLeftMs(),

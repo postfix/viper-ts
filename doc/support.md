@@ -4,7 +4,7 @@ Viper-TS checks that a TypeScript function meets a contract that you write. It p
 
 To install it, see [README.md](../README.md) and [toolchain.md](toolchain.md). It runs on Linux x64 only. The toolchain is pinned but not qualified yet.
 
-There are eleven capabilities: `scalar.bool`, `scalar.bigint`, `scalar.number`, `scalar.string`, `scalar.tagged`, `heap.record`, `control.loop`, `call.closed`, `function.inferred-result`, `scalar.math` and `module.constant`. A capability is open when each of its rules is qualified; `semantics/qualification.json` has the gate of each. What this document says about loops holds when `control.loop` is open, and what it says about calls when `call.closed` is open. What it says about strings holds when `scalar.string` is open, and about values that can be `null` or `undefined` when `scalar.tagged` is open. `scalar.string`, `scalar.tagged`, `function.inferred-result`, `scalar.math` and `module.constant` are closed in this version. A target that needs a closed capability ends with `UNSUPPORTED` and a message such as `the capability scalar.number is closed: its rules are not qualified, see semantics/qualification.json`. No setting opens a capability.
+There are twelve capabilities: `scalar.bool`, `scalar.bigint`, `scalar.number`, `scalar.string`, `scalar.tagged`, `heap.record`, `control.loop`, `call.closed`, `function.inferred-result`, `scalar.math`, `module.constant` and `function.value`. A capability is open when each of its rules is qualified; `semantics/qualification.json` has the gate of each. What this document says about loops holds when `control.loop` is open, and what it says about calls when `call.closed` is open. What it says about strings holds when `scalar.string` is open, and about values that can be `null` or `undefined` when `scalar.tagged` is open. `scalar.string`, `scalar.tagged`, `function.inferred-result`, `scalar.math`, `module.constant` and `function.value` are closed in this version. A target that needs a closed capability ends with `UNSUPPORTED` and a message such as `the capability scalar.number is closed: its rules are not qualified, see semantics/qualification.json`. No setting opens a capability.
 
 ## Example
 
@@ -335,7 +335,7 @@ A function can call another one of the project when both are in the same `contra
 - **Arguments** have exactly the types and the number of the parameters. A record argument is a variable: write `const c = { value: 1n }; g(c);`, not `g({ value: 1n })`. A result is never a record.
 - **The called function** is a function declaration in the same file, or in another `.ts` or `.mts` file that a named import brings in: `import { count } from "./count.js"`. The path starts with `./` or `../` and names the file, not a folder. Named re-exports (`export { count as tally } from "./count.js"`) are followed.
 - **The files between** the caller and the function must be read by Node as by the compiler. The call is refused with `UNSUPPORTED_CALL` when, for example, such a file is reached through a link, hides a type error with `@ts-ignore`, is CommonJS, or shares its JavaScript file with another source, or when another file with the name of the JavaScript file has other content. The message names the file.
-- **Refused with `UNSUPPORTED_CALL`:** recursion, also through other functions; functions that are not in `contracts.json`; functions of packages and of files outside the project folder; a default import; `export *`; a path that only `paths` or `rootDirs` resolves; `declare function`; overloads; a module constant that holds a function.
+- **Refused with `UNSUPPORTED_CALL`:** recursion, also through other functions; functions that are not in `contracts.json`; functions of packages and of files outside the project folder; a default import (while `function.value` is closed); `export *`; a path that only `paths` or `rootDirs` resolves; `declare function`; overloads; a module constant that holds a function.
 - **Refused with `UNSUPPORTED_SYNTAX`:** methods (`a.m()`), `import * as m` with `m.g()`, a function in a local variable or a parameter, or as an argument, `g?.()`, `new`, and tagged templates.
 - **A clause cannot call a function.** Only `old(...)` is allowed: `INVALID_CONTRACT`.
 
@@ -435,7 +435,7 @@ A proof is about the files and settings that were read in that run. It does not 
 | `!x` or `x && y` on a `bigint` or `number` | For `bigint`: `x === 0n`, `x !== 0n && y !== 0n`. For `number`, where NaN counts as false: `x === 0 \|\| x !== x` for `!x`, and `x !== 0 && x === x` for a truthy `x`. |
 | `**`, bitwise operators, unary `+`, `%` on numbers, `Math`, `Number.isNaN`, `Object.is` | Write it with `*`, or see "Numbers". |
 | Optional, default and rest parameters | Required parameters. |
-| `async`, generators, type parameters, `export default`, `declare`, `this`, `arguments`, `await` as a name | A plain named function. |
+| `async`, generators, type parameters, `export default` (while `function.value` is closed), `declare`, `this`, `arguments`, `await` as a name | A plain named function. |
 | `.js`, `.jsx`, `.tsx`, `.cts`, `.d.ts` files | A `.ts` or `.mts` source file. |
 | Files outside the project folder, also reached through `paths`, `extends` or a link | Keep them inside the folder of `tsconfig.json`, or approve their folder in `externalRoots`. Otherwise the run ends with `INPUT_ERROR`, see "Project settings". |
 
@@ -558,6 +558,12 @@ A body, a clause and an invariant may name a module constant, of the file of the
 - **Names:** a parameter or a local variable of the same name wins. In a clause `result` and `old` never name a constant.
 
 The claim of a target lists its constants with their values, so another value is another claim. A reader of a bundle holds each name to its place in the saved source; the value is what `reproduce` checks, which reads the source again. And the receipt has the assumption `module-resolution`, see "Calls". Replay runs such files: a `const` statement with literals runs nothing.
+
+### Function values and default exports
+
+This holds when `function.value` is open. `function.value` is closed in this version.
+
+A target or a callee can also be a function that a `const` at the top level holds, an arrow function or a function expression with its types written on the parameters and the result, and a function declaration with `export default`. A caller can call a default export through a default import. A callee that a `const` holds is read by its caller, as a module constant is: the files have to be closed, and the assumption `module-resolution` applies.
 
 ### Result types that are not written
 

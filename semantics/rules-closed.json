@@ -2,5 +2,9 @@
 { "id": "function-value", "syntax": null, "ecmascript": "sec-function-definitions",
   "capability": "function.value", "representation": null,
   "signatures": [],
+  "viper": null, "helper": null },
+{ "id": "default-import", "syntax": null, "ecmascript": "sec-imports",
+  "capability": "function.value", "representation": null,
+  "signatures": [],
   "viper": null, "helper": null }
 ] }

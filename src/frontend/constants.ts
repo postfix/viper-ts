@@ -8,7 +8,7 @@ import {
 import type { Checker } from 'typescript/async';
 import type { SourcePosition } from '../evidence/receipt.ts';
 import { ruleFor } from '../lower/lower.ts';
-import { declaresOnly, functionValue } from './functions.ts';
+import { closedValue, declaresOnly } from './functions.ts';
 import { isGlobalUndefined } from './global-undefined.ts';
 import { numberLiteralProblem, numberLiteralValue } from './number-literal.ts';
 import { MAX_STRING_LITERAL, stringLiteralProblem, stringLiteralValue } from './string-literal.ts';
@@ -24,6 +24,8 @@ export interface Constant {
   type: ConstantType;
   value: bigint | boolean | number | string | null | undefined;
   negated: boolean;
+  /** Its files count as closed only because a function value runs nothing. */
+  held?: boolean;
 }
 /** Of an identifier that names a variable of a module: the constant, or why it is none. */
 export type ConstantUse = Constant | { problem: string };
@@ -133,9 +135,10 @@ function isLiteral(node: Node): boolean {
  * A `const` statement whose every declaration has a name and a literal or a function: it runs nothing, so replay
  * can load it.
  */
-export function constantStatement(statement: Node): boolean {
+export function constantStatement(statement: Node, functionValues = false): boolean {
   return statement.kind === SyntaxKind.VariableStatement && declaresOnly(statement as VariableStatement,
-    ({ name, initializer }) => name.kind === SyntaxKind.Identifier && initializer !== undefined && isLiteral(initializer));
+    (declarator) => (functionValues && closedValue(declarator)) || (declarator.name.kind === SyntaxKind.Identifier
+      && declarator.initializer !== undefined && isLiteral(declarator.initializer)));
 }
 
 const declaredOnly = (node: Node) => [...(node as VariableStatement).modifiers ?? []].some(({ kind }) => kind === SyntaxKind.DeclareKeyword);
@@ -168,8 +171,8 @@ export async function statementOfClosed(
       // `await using` has the bit of `const` too.
       if ((declarationList.flags & NodeFlags.BlockScoped) !== NodeFlags.Const) return 'runs';
       for (const declarator of declarationList.declarations) {
-        // To create a function runs nothing (function values design "Closed files").
-        if (functionValues && functionValue(declarator)) continue;
+        // Function values design "Closed files".
+        if (functionValues && closedValue(declarator)) continue;
         const { name, initializer } = declarator;
         if (name.kind !== SyntaxKind.Identifier || !initializer || !await literalOf(initializer, checker, false)) return 'runs';
       }

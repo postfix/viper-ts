@@ -45,12 +45,22 @@ export const nameOf = (fn: FunctionNode): Identifier => (isValue(fn) ? declarato
 /** The statement of the file that makes the function, which also has its `export`. */
 export const statementOf = (fn: FunctionNode): Node => (isValue(fn) ? declaratorOf(fn).parent.parent : fn);
 
-/** Whether the statement is a `const` whose every declarator holds a function or passes `other`. */
-export function declaresOnly(statement: VariableStatement, other: (declarator: VariableDeclaration) => boolean): boolean {
+/**
+ * Whether a declarator leaves its file closed (design "Closed files"): a function value of the accepted form,
+ * with nothing that wraps or computes it.
+ */
+export function closedValue(declarator: VariableDeclaration): boolean {
+  const value = functionValue(declarator);
+  return value !== undefined && !declarator.type && !declarator.exclamationToken && !value.typeParameters
+    && !(value as FunctionExpression).asteriskToken && !value.modifiers?.length;
+}
+
+/** Whether the statement is a `const`, not `declare`, whose every declarator passes `passes`. */
+export function declaresOnly(statement: VariableStatement, passes: (declarator: VariableDeclaration) => boolean): boolean {
   const { declarationList } = statement;
   return (declarationList.flags & NodeFlags.BlockScoped) === NodeFlags.Const
     && !statement.modifiers?.some(({ kind }) => kind === SyntaxKind.DeclareKeyword)
-    && declarationList.declarations.every((declarator) => functionValue(declarator) !== undefined || other(declarator));
+    && declarationList.declarations.every(passes);
 }
 
 /** Whether a function declaration is the default export of its file. */

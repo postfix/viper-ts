@@ -2477,6 +2477,40 @@ for (const [name, [files, targets]] of Object.entries(HELD_CYCLES)) {
   });
 }
 
+// Design "Gate and rules": the receipt of a target shows what of function values its claim rests on.
+const rulesOfFirst = async (t: TestContext, files: Record<string, string>, more: [file: string, symbol: string][] = []) => {
+  const s = setup(t, { files, targets: [["src/a.ts", "f"] as const, ...more].map(([file, symbol]) => ({ file, symbol, ensures: [] })) });
+  const [first] = (await run(s.options)).receipt!.targets;
+  assert.equal(first!.status, "PROVED", JSON.stringify(first));
+  const rules = first!.claim!.features.filter((feature) => feature === "function-value" || feature === "default-import");
+  return [rules, first!.claim!.profile];
+};
+
+test("the claim of a caller of a function value or through a default import names the rule", LIMIT, async (t) => {
+  assert.deepEqual(await rulesOfFirst(t, { "src/a.ts": CALLS_HELD, "src/g.ts": HELD }, [["src/g.ts", "g"]]), [["function-value"], "m5"]);
+  assert.deepEqual(await rulesOfFirst(t, { "src/a.ts": "import n from './g.js';\nexport function f(): bigint { return n(); }\n",
+    "src/g.ts": "export default function g(): bigint { return 5n; }\n" }, [["src/g.ts", "g"]]),
+    [["default-import", "function-value"], "m5"]);
+});
+
+test("the claim of a target that reads a constant beside function values names the rule", LIMIT, async (t) => {
+  const reader = "import { N } from './k.js';\nexport function f(): bigint { return N; }\n";
+  assert.deepEqual(await rulesOfFirst(t, { "src/a.ts": reader, "src/k.ts": `${K}${HELD}` }), [["function-value"], "m5"]);
+  assert.deepEqual(await rulesOfFirst(t, { "src/a.ts": reader, "src/k.ts": K }), [[], "m5"]);
+  // Also a caller of the reader, and a cycle that only function values make quiet.
+  assert.deepEqual(await rulesOfFirst(t, { "src/a.ts": "import { g } from './g.js';\nexport function f(): bigint { return g(); }\n",
+    "src/g.ts": "import { N } from './k.js';\nexport function g(): bigint { return N; }\n", "src/k.ts": `${K}${HELD}` }, [["src/g.ts", "g"]]),
+    [["function-value"], "m5"]);
+  assert.deepEqual(await rulesOfFirst(t, { "src/a.ts": `import './e.js';\n${reader}`, "src/k.ts": K,
+    "src/e.ts": "import { f } from './a.js';\nexport const h = (): bigint => f();\n" }), [["function-value"], "m5"]);
+});
+// The own name of a function expression hides a constant of that name in the clauses too: it is refused there.
+test("a clause cannot use the own name of a function expression, also when a constant has it", LIMIT, async (t) => {
+  const s = setup(t, { files: { "src/a.ts": "const K = 5n;\nexport const f = function K(): bigint { return 5n; };\n" },
+    targets: [{ file: "src/a.ts", symbol: "f", ensures: ["result === K"] }] });
+  const [first] = (await run(s.options)).receipt!.targets;
+  assert.deepEqual([first!.reasonCode, first!.diagnostics[0]!.message], ["INVALID_CONTRACT", "ensures[0]: K is not allowed here"]);
+});
 
 }); // describe("verify")
 

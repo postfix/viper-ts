@@ -31,14 +31,14 @@ import { constantStatement } from "../frontend/constants.ts";
 type Eligibility = { exportName: string; addedExport?: string } | { reason: string; always?: true };
 
 // Declarations that run nothing when the file is loaded.
-function loadsNothing(statement: Node): boolean {
+function loadsNothing(statement: Node, functionValues = false): boolean {
   switch (statement.kind) {
     case SyntaxKind.FunctionDeclaration:
     case SyntaxKind.TypeAliasDeclaration:
     case SyntaxKind.InterfaceDeclaration:
       return true;
     case SyntaxKind.VariableStatement:
-      return constantStatement(statement);
+      return constantStatement(statement, functionValues);
     case SyntaxKind.ImportDeclaration:
       return (statement as ImportDeclaration).importClause?.phaseModifier === SyntaxKind.TypeKeyword;
     case SyntaxKind.ExportDeclaration:
@@ -64,13 +64,15 @@ function imports(root: Node): boolean {
 // Whether a statement brings in or passes on functions of another file by name: the one kind of import that a
 // file may have when the other files are replayed with it (M4 design "Replay across files"). `path` says whether
 // its specifier is allowed.
-function named(statement: Node, path: (specifier: string) => boolean): boolean {
+function named(statement: Node, path: (specifier: string) => boolean, functionValues: boolean): boolean {
   const allowed = ({ moduleSpecifier, attributes }: ImportDeclaration | ExportDeclaration) =>
     moduleSpecifier !== undefined && !attributes && path((moduleSpecifier as StringLiteral).text);
   if (statement.kind === SyntaxKind.ImportDeclaration) {
     const { importClause } = statement as ImportDeclaration;
-    return importClause !== undefined && !importClause.name && importClause.phaseModifier === undefined &&
-      importClause.namedBindings?.kind === SyntaxKind.NamedImports && allowed(statement as ImportDeclaration);
+    // A default import, alone or with named ones, only while function values are open: its callee needs them.
+    return importClause !== undefined && importClause.phaseModifier === undefined &&
+      (importClause.name ? functionValues && importClause.namedBindings?.kind !== SyntaxKind.NamespaceImport
+        : importClause.namedBindings?.kind === SyntaxKind.NamedImports) && allowed(statement as ImportDeclaration);
   }
   return statement.kind === SyntaxKind.ExportDeclaration &&
     (statement as ExportDeclaration).exportClause?.kind === SyntaxKind.NamedExports && allowed(statement as ExportDeclaration);
@@ -84,9 +86,10 @@ const importsFiles = ({ statements }: SourceFile) => statements.some((statement)
 
 // Whether an import or a re-export asks the other file for the name.
 function asksFor(statement: Node, name: string): boolean {
-  const { elements } = (statement.kind === SyntaxKind.ImportDeclaration
-    ? (statement as ImportDeclaration).importClause!.namedBindings
-    : (statement as ExportDeclaration).exportClause) as NamedImports | NamedExports;
+  const clause = statement.kind === SyntaxKind.ImportDeclaration ? (statement as ImportDeclaration).importClause! : undefined;
+  if (clause?.name && name === "default") return true;
+  const elements = ((clause ? clause.namedBindings : (statement as ExportDeclaration).exportClause) as
+    NamedImports | NamedExports | undefined)?.elements ?? [];
   return elements.some((element) => (element.propertyName ?? element.name).text === name);
 }
 
@@ -133,7 +136,7 @@ const FOLDER = "/viper-ts-replay";
 // refuses to load a file that imports a name which is not exported, and with the added export it would load.
 async function addedByCompiler(
   files: readonly { path: string | undefined; javascript: string; paths: ReadonlySet<string>; target: ReadonlySet<string> }[],
-  addedExport: string | undefined, { analysisLimitMs, compiler, start }: CheckOptions,
+  addedExport: string | undefined, { analysisLimitMs, compiler, start, functionValues = false }: CheckOptions,
 ): Promise<Extract<Eligibility, { reason: string }> | undefined> {
   // Without type annotations a number literal stands nearer to the start than in the source, so the text
   // gets padding against the compiler's crash. Behind it, a shebang line would be a syntax error.
@@ -156,15 +159,15 @@ async function addedByCompiler(
       if ((await program.getSyntacticDiagnostics(path)).length > 0) return { reason: "the compiled JavaScript cannot be read" };
       const own = files[i]!;
       if (addedExport !== undefined && file.statements.some((statement) =>
-        named(statement, (specifier) => own.target.has(specifier)) && asksFor(statement, addedExport))) {
+        named(statement, (specifier) => own.target.has(specifier), functionValues) && asksFor(statement, addedExport))) {
         const who = own.path === undefined ? "its own file imports that name from itself" : `${own.path} imports that name from its file`;
         return { reason: `${addedExport} is not exported, and ${who}, which Node refuses`, always: true };
       }
-      const linked = (statement: Node) => named(statement, (specifier) => files[i]!.paths.has(specifier));
+      const linked = (statement: Node) => named(statement, (specifier) => files[i]!.paths.has(specifier), functionValues);
       const rest = file.statements.filter((statement) => !linked(statement));
       if (rest.some(imports)) return { reason: "the compiled JavaScript contains an import" };
       const other = rest.some((statement) => statement.kind !== SyntaxKind.FunctionDeclaration &&
-        !(statement.kind === SyntaxKind.ExportDeclaration && loadsNothing(statement)) && !constantStatement(statement));
+        !(statement.kind === SyntaxKind.ExportDeclaration && loadsNothing(statement)) && !constantStatement(statement, functionValues));
       if (other) return { reason: "the compiled JavaScript runs code when it is loaded" };
     }
     return undefined;
@@ -176,6 +179,8 @@ export interface CheckOptions {
   start: CompilerStart;
   // What is left of the analysis time of the run.
   analysisLimitMs?: number;
+  // Whether the gate of function values is open.
+  functionValues?: boolean;
   // Only tests pass another compiler.
   compiler?: string;
 }
@@ -196,10 +201,10 @@ export async function eligibility(
   { node, javascript, symbol, runsAsScript, exportsValue }: Pick<ProjectTarget, "node" | "javascript" | "symbol" | "runsAsScript" | "exportsValue">,
   options: CheckOptions & { modules?: ReplayModules },
 ): Promise<Eligibility> {
-  const { modules } = options;
+  const { modules, functionValues = false } = options;
   const { statements, text } = node.getSourceFile();
   if (text.length > MAX_FILE_LENGTH) return { reason: TOO_LONG };
-  if (!statements.every((statement) => loadsNothing(statement) || (modules !== undefined && named(statement, relative)))) {
+  if (!statements.every((statement) => loadsNothing(statement, functionValues) || (modules !== undefined && named(statement, relative, functionValues)))) {
     return { reason: "the file has more than functions and types" };
   }
   // An import declaration was judged above; every other statement is searched.
