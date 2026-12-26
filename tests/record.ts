@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { checkContainerEngine, checkTools, hostConfigPath, loadHostConfig, loadLockFile, requireTools, toolchainUsed } from "../src/toolchain.ts";
 import { testedHash } from "./unit/helpers/content.ts";
 import { inputs, linkedOf, passedLinks, REQUIRED_RUNS, writeQualification, type Reference, type Run } from "./unit/helpers/qualification.ts";
-import { readTraceability, unpassed } from "./unit/helpers/traceability.ts";
+import { readTraceability, unpassed, unpassedInRun } from "./unit/helpers/traceability.ts";
 
 const root = fileURLToPath(new URL("..", import.meta.url));
 if (process.argv[2] === undefined) throw new Error("usage: node tests/record.ts <folder for the logs>");
@@ -67,6 +67,14 @@ for (const command of REQUIRED_RUNS) {
   runs.push({ command, ...counts });
   passed.push(...passedTests);
   failed.push(...failedTests);
+  const suite = command.match(/^npm run test:(unit|backend|corpus|replay)$/)?.[1] as "unit" | "backend" | "corpus" | "replay" | undefined;
+  if (suite !== undefined) {
+    const missing = unpassedInRun(suite, traced, passedTests, counts.skippedTests, failedTests);
+    if (missing.length > 0) {
+      const names = missing.map(({ file, test }) => `${file}: ${test}`).join("\n");
+      throw new Error(`these tests of semantics/traceability.json did not pass, failed or were skipped:\n${names}`);
+    }
+  }
   console.log(`${counts.tests} tests, ${counts.passed} passed, ${counts.failed} failed, ${counts.skipped} skipped`);
 }
 
