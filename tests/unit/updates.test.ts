@@ -73,8 +73,8 @@ const REFUSED: [body: string, span: string, message: string][] = [
   ['while (x-- > 0n) { } return x;', 'x--', asValue('--')],
   ['for (; q; x = x++) { } return x;', 'x++', asValue('++')],
   // A compound assignment that is not supported: the message names it, wherever it stands.
-  // TypeScript itself refuses `>>>=` on a bigint: subset.test.ts has it on a number.
-  ...['**=', '<<=', '>>=', '&=', '|=', '^='].map((token): [string, string, string] =>
+  // `<<=`, `>>=` and `&=` with a mask are in operators-bigint.test.ts.
+  ...['**=', '|=', '^='].map((token): [string, string, string] =>
     [`x ${token} 1n; return x;`, `x ${token} 1n;`, unsupported(token)]),
   ['q ??= q; return x;', 'q ??= q;', unsupported('??=')],
   ['for (; q; x **= 2n) { } return x;', 'x **= 2n', unsupported('**=')],
