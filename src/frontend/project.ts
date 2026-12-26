@@ -440,7 +440,7 @@ function fits(pattern: string, text: string): boolean {
     : text.length >= before.length + after.length && text.startsWith(before) && text.endsWith(after);
 }
 
-// What an import can name that loads no code. A query behind it does not count.
+// What an import can name that loads no code.
 const ASSET = /\.(json|css|s[ac]ss|less|svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf|eot|mp3|mp4|webm|ogg|wav|html|txt|md)$/;
 
 // The specifiers that loading the file can follow: of imports and re-exports that are not for types only, and
@@ -1480,39 +1480,25 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
       }
     }
     // Whether an import that leads to no file of the graph loads nothing of the project: an asset, a module of
-    // Node, or a package outside it, which is not searched.
-    const outsideProject = (own: Project, text: string, to: string | undefined) => {
-      if (ASSET.test(text.replace(/\?.*$/s, "")) || text.startsWith("node:") || (to !== undefined && installed(to))) return true;
-      if (NO_PACKAGE_NAME.test(text)) return false;
+    // Node, or a package outside it, which is not searched. `resolved` is the file that the compiler takes for it.
+    const outsideProject = (own: Project, text: string, resolved: string | undefined) => {
+      // The query and the fragment are no ending, and a name of `imports`, which begins with #, is no asset.
+      if (!text.startsWith("#") && ASSET.test(text.replace(/(?<=.)[?#].*$/s, ""))) return true;
+      if (text.startsWith("node:") || (resolved !== undefined && installed(resolved))) return true;
+      // A file of the project folder that is no source, such as the types of a linked package of a workspace.
+      if (NO_PACKAGE_NAME.test(text) || (resolved !== undefined && !outside(snapshot.root, resolved))) return false;
       const paths = Object.keys(own.program.getCompilerOptions().paths ?? {});
       return !ownNames.has(text.split("/").slice(0, text.startsWith("@") ? 2 : 1).join("/")) &&
         ![...ambient, ...paths].some((pattern) => fits(pattern, text));
     };
-    // A file without import or export is no module to the compiler, so it is found by the path.
-    const scriptsBehind = (from: string, text: string) => {
-      if (!/^\.\.?\//.test(text)) return [];
-      const plain = resolve(dirname(from), text);
-      const endings = [".ts", ".tsx", ".js", ".jsx"];
-      const named = /\.jsx?$/.test(plain) ? endings.map((ending) => plain.replace(/\.jsx?$/, ending))
-        : /\.[cm]js$/.test(plain) ? [plain.replace(/js$/, "ts"), plain]
-        : /\.([cm]?ts|tsx)$/.test(plain) ? [plain]
-        : [plain, join(plain, "index")].flatMap((stem) => endings.map((ending) => stem + ending));
-      return named.filter((name) => found.has(name));
-    };
     for (const [name, file] of found) {
-      const specifiers = loadedSpecifiers(file.source);
-      const symbols = specifiers.length > 0 ? await file.own.checker.getSymbolAtLocation(specifiers) : [];
-      for (const [i, specifier] of specifiers.entries()) {
+      // Where an import leads is what the module resolution of the compiler says, and nothing else: a
+      // `declare module` types a name without saying what Node loads for it.
+      for (const specifier of loadedSpecifiers(file.source)) {
         const { text } = specifier;
-        const to = symbols[i]?.declarations[0]?.path;
-        const target = to === undefined ? undefined : await file.own.program.getSourceFile(to);
-        const behind = target && found.has(target.fileName) ? [target.fileName]
-          : to === undefined ? scriptsBehind(name, text) : [];
-        for (const next of behind) file.edges.set(next, [...file.edges.get(next) ?? [], text]);
-        if (behind.length > 0 || outsideProject(file.own, text, to)) continue;
-        // Also a package whose types are a `declare module` of the project, when its code is in node_modules.
         const resolved = (await file.own.program.getResolvedModuleFromModuleSpecifier(specifier, name))?.resolvedFileName;
-        if (resolved === undefined || !installed(resolved)) file.unread.push(text);
+        if (resolved !== undefined && found.has(resolved)) file.edges.set(resolved, [...file.edges.get(resolved) ?? [], text]);
+        else if (!outsideProject(file.own, text, resolved)) file.unread.push(text);
       }
     }
     snapshot.check();

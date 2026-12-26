@@ -2423,6 +2423,10 @@ const CALLEE = {
 };
 const options = (more: object) => JSON.stringify({ compilerOptions: { strict: true, target: "es2022", module: "es2022", moduleResolution: "bundler",
   rootDir: "src", outDir: "out", types: [], ...more }, include: ["src"] });
+// The same where the compiler resolves as a bundler does: a .ts file without import is then no module, and its
+// `declare module` declares one.
+const bundled = (imports: string) => ({ "out/e.js": "", "package.json": `{"type":"module","imports":{${imports}}}`,
+  "src/a.ts": `import '#e';\n${READER}` });
 // The reader imports "#e", which package.json maps to JavaScript without types.
 const aliased = (imports: string) => ({ "out/e.js": "", "tsconfig.json": options({ module: "nodenext", moduleResolution: "nodenext" }),
   "package.json": `{"type":"module","imports":{${imports}}}`, "src/a.ts": `import '#e';\n${READER}` });
@@ -2465,7 +2469,26 @@ const CYCLES: Record<string, [files: Record<string, string>, refusedFor: string 
     "src/a.ts": `import 'me/e';\n${READER}`, "src/e.d.ts": "export {};\n" }, "src/a.ts"],
   "an alias of paths to a declaration file": [{ "tsconfig.json": options({ paths: { "@/*": ["./src/*"] } }),
     "src/a.ts": `import '@/e';\n${READER}`, "src/e.d.ts": "export {};\n" }, "src/a.ts"],
+  // A `declare module` in a file that the compiler compiles is not what Node loads.
+  "an alias that a declare module in a .ts file types": [{ ...bundled('"#e":"./out/e.js"'), "src/amb.ts": "declare module '#e';\n" }, "src/a.ts"],
+  "such a declare module with a body": [{ ...bundled('"#e":"./out/e.js"'), "out/e.js": "export const q = 1;\n",
+    "src/amb.ts": "declare module '#e' { export const q: number; }\n",
+    "src/a.ts": `import { q } from '#e';\nexport const z = q;\n${READER}` }, "src/a.ts"],
+  "such a declare module of a pattern": [{ ...bundled('"#x/*":"./out/*.js"'), "src/amb.ts": "declare module '#x/*';\n",
+    "src/a.ts": `import '#x/e';\n${READER}` }, "src/a.ts"],
+  "a linked package of the workspace with a declaration file beside its JavaScript": [{ "src/a.ts": `import 'w';\n${READER}`,
+    "packages/w/package.json": '{"name":"w","type":"module","exports":{"types":"./i.d.ts","default":"./i.js"}}',
+    "packages/w/i.d.ts": "export {};\n", "packages/w/i.js": "" }, "src/a.ts"],
+  "a name of imports that ends like an asset": [{ ...aliased('"#e.css":"./out/e.js"'), "src/amb.d.ts": "declare module '*.css';\n",
+    "src/a.ts": `import '#e.css';\n${READER}` }, "src/a.ts"],
+  "JavaScript with a query that ends like an asset": [{ "src/a.ts": `import './e.js?q=x.css';\n${READER}`,
+    "src/amb.d.ts": "declare module '*.css';\n" }, "src/a.ts"],
+  "JavaScript with a fragment that ends like an asset": [{ "src/a.ts": `import './e.js#x.css';\n${READER}`,
+    "src/amb.d.ts": "declare module '*.css';\n" }, "src/a.ts"],
   // What loads no code of the project.
+  "a script file that paths leads to": [{ "tsconfig.json": options({ paths: { "@/*": ["./src/*"] } }), "src/a.ts": `import '@/x.js';\n${READER}`,
+    "src/x.ts": "(globalThis as { ready?: boolean }).ready = true;\n" }, null],
+  "an asset with a fragment": [{ "src/a.ts": `import './l.css#top';\n${READER}`, "src/amb.d.ts": "declare module '*.css#top';\n" }, null],
   "a package that only declare module types": [{ "src/a.ts": `import 'pkg';\n${READER}`, "src/amb.d.ts": "declare module 'pkg';\n",
     "node_modules/pkg/package.json": '{"name":"pkg","type":"module","exports":"./i.js"}', "node_modules/pkg/i.js": "",
     "node_modules/@types/pkg/index.d.ts": "interface Unused { x: bigint }\n" }, null],
@@ -2486,6 +2509,11 @@ for (const [name, [files, refused]] of Object.entries(CYCLES)) {
   test(`a constant and an import cycle: ${name}`, LIMIT, async (t) => {
     const callee = "src/g.ts" in files ? [{ file: "src/g.ts", symbol: "g", ensures: [] }] : [];
     const s = setup(t, { files: { "src/k.ts": K, ...files }, targets: [{ file: "src/a.ts", symbol: "f", ensures: [] }, ...callee] });
+    if ("packages/w/i.js" in files) {
+      const modules = join(dirname(s.options.projectFile), "node_modules");
+      mkdirSync(modules, { recursive: true });
+      symlinkSync("../packages/w", join(modules, "w"));
+    }
     const { receipt } = await run(s.options);
     const [first, second] = receipt!.targets;
     const said = first!.diagnostics.map(({ message }) => message).join();
