@@ -8,6 +8,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { passedLinks } from "./helpers/qualification.ts";
+import { unpassedInRun } from "./helpers/traceability.ts";
 import { HANG_MS } from "./helpers/hang.ts";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
@@ -26,6 +27,15 @@ test("the reporter gives the counts and the names of the tests that passed, fail
     // A test that is still to do shows nothing, whether it fails or not.
     failedTests: [{ file: "tests/unit/fixtures/record/sample.ts", test: "fails" }],
   });
+});
+
+test("a run checks only its linked tests and reports its missing test", () => {
+  const links = [
+    { file: "tests/unit/a.test.ts", test: "proves" },
+    { file: "tests/backend/b.test.ts", test: "proves" },
+  ];
+  assert.deepEqual(unpassedInRun("unit", links, [], [], []), [links[0]]);
+  assert.deepEqual(unpassedInRun("backend", links, [links[1]!], [], []), []);
 });
 
 test("a linked test counts only when it ran and passed", () => {

@@ -4,7 +4,7 @@ Viper-TS checks that a TypeScript function meets a contract that you write. It p
 
 To install it, see [README.md](../README.md) and [toolchain.md](toolchain.md). It runs on Linux x64 only. The toolchain is pinned but not qualified yet.
 
-There are nineteen capabilities: `scalar.bool`, `scalar.bigint`, `scalar.number`, `scalar.string`, `scalar.tagged`, `heap.record`, `control.loop`, `call.closed`, `function.inferred-result`, `scalar.math`, `module.constant`, `function.value`, `scalar.number-bits`, `scalar.number-shift`, `scalar.bigint-bits`, `scalar.number-remainder`, `scalar.bigint-power`, `scalar.builtins` and `heap.array`. A capability is open when each of its rules is qualified; `semantics/qualification.json` has the gate of each. What this document says about loops holds when `control.loop` is open, and what it says about calls when `call.closed` is open. What it says about strings holds when `scalar.string` is open, and about values that can be `null` or `undefined` when `scalar.tagged` is open. `scalar.string`, `scalar.tagged`, `function.inferred-result`, `scalar.math`, `module.constant`, `function.value`, `scalar.number-bits`, `scalar.number-shift`, `scalar.bigint-bits`, `scalar.number-remainder`, `scalar.bigint-power`, `scalar.builtins` and `heap.array` are closed in this version. A target that needs a closed capability ends with `UNSUPPORTED` and a message such as `the capability scalar.number is closed: its rules are not qualified, see semantics/qualification.json`. No setting opens a capability.
+There are nineteen capabilities: `scalar.bool`, `scalar.bigint`, `scalar.number`, `scalar.string`, `scalar.tagged`, `heap.record`, `control.loop`, `call.closed`, `function.inferred-result`, `scalar.math`, `module.constant`, `function.value`, `scalar.number-bits`, `scalar.number-shift`, `scalar.bigint-bits`, `scalar.number-remainder`, `scalar.bigint-power`, `scalar.builtins` and `heap.array`. A capability is open when each of its rules is qualified; `semantics/qualification.json` has the gate of each. What this document says about loops holds when `control.loop` is open, and what it says about calls when `call.closed` is open. What it says about strings holds when `scalar.string` is open, and about values that can be `null` or `undefined` when `scalar.tagged` is open. `scalar.bool`, `scalar.bigint`, `scalar.number`, `scalar.string`, `scalar.tagged`, `heap.record`, `control.loop`, `call.closed`, `function.inferred-result`, `scalar.math`, `module.constant`, `function.value`, `scalar.number-bits`, `scalar.number-shift`, `scalar.bigint-bits`, `scalar.number-remainder`, `scalar.bigint-power`, `scalar.builtins` and `heap.array` are closed in this version. A target that needs a closed capability ends with `UNSUPPORTED` and a message such as `the capability scalar.number is closed: its rules are not qualified, see semantics/qualification.json`. No setting opens a capability.
 
 ## Example
 
@@ -234,7 +234,7 @@ List every field of a parameter that the function reads or writes. `write` inclu
 - **New objects** need no effect: `const c = { value: 1n };`. They can be used only inside the function.
 - **`readonly` does not mean that a field stays the same.** Another parameter can refer to the same object.
 - **Field types.** Other fields, such as a string, may be in the type if the function does not use them. Optional fields, classes, `extends` and `Readonly<T>` are refused.
-- **Fields that can be null or undefined.** A field of type `T | null`, `T | undefined` or `T | null | undefined`, where `T` is `bigint`, `boolean`, `number`, `string` or a union of string literals, is read, written, compared with `===` and `!==`, and used as `T` where the program can prove that it holds a value. Such a field needs `scalar.tagged`, and for a string also `scalar.string`; `scalar.tagged` and `scalar.string` are closed in this version. One field name has one such type in all record types of a function. Such a field costs more proof time: a loop that writes 8 of them on two records took 39 s, against 6 s with `bigint` fields.
+- **Fields that can be null or undefined.** A field of type `T | null`, `T | undefined` or `T | null | undefined`, where `T` is `bigint`, `boolean`, `number`, `string` or a union of string literals, is read, written, compared with `===` and `!==`, and used as `T` where the program can prove that it holds a value. Such a field needs `scalar.tagged`, and for a string also `scalar.string`. One field name has one such type in all record types of a function. Such a field costs more proof time: a loop that writes 8 of them on two records took 39 s, against 6 s with `bigint` fields.
 
 **What is assumed about each record.** It is an ordinary object, each used field is its own plain property with the declared type, written fields are writable, and nothing else changes it during the call. Nothing is assumed about the other fields of its type. TypeScript does not check this. It accepts, for example, `Object.freeze({ value: 1n })`, an object or class with a getter, a `Proxy`, `Object.create(other)`, and data from `JSON.parse`. A proof says nothing about calls with these, and a check of the object's fields does not make them safe.
 
@@ -390,7 +390,7 @@ To report `VIOLATION`, Viper-TS compiles the function and runs it in a container
 - a container program and the pinned image are set up;
 - the path of the temporary folder (`TMPDIR`) has no comma; with one, `check-env` reports `test_run_failed`;
 - a target that its file does not export is run too: the module then gets the line `export { name };` behind the compiled JavaScript, and the receipt names it in `replay.executionIdentity.addedExport`. For such a target, the file exports no other value under that name (a type is fine), and no loaded file imports or re-exports the name from the target's file, which Node would refuse to load;
-- its file holds only functions, type declarations, `import type`, named imports and `export { ... }`, also with `from`, and no `import(...)` or `import.meta`;
+- its file holds only functions, type declarations, `import type`, named imports and `export { ... }`, also with `from`, and `const` statements with literal initializers, in the source and in the compiled JavaScript, and no `import(...)` or `import.meta`;
 - each import that is left in the compiled file has a relative path that names a file of the project, under the path that the source has, and that file meets the same rules, at most 100 files in all. A path that `rewriteRelativeImportExtensions` changes, a file of a package and a file behind a link do not fit;
 - each file is at most 1,048,576 UTF-16 units long.
 
@@ -444,7 +444,7 @@ A proof is about the files and settings that were read in that run. It does not 
 | `.js`, `.jsx`, `.tsx`, `.cts`, `.d.ts` files | A `.ts` or `.mts` source file. |
 | Files outside the project folder, also reached through `paths`, `extends` or a link | Keep them inside the folder of `tsconfig.json`, or approve their folder in `externalRoots`. Otherwise the run ends with `INPUT_ERROR`, see "Project settings". |
 
-Strings and tagged values (unions with `null` or `undefined`) need the capabilities `scalar.string` and `scalar.tagged`. `scalar.string` and `scalar.tagged` are closed in this version, so a target that uses them ends with `UNSUPPORTED`, also for `===` and `!==` on them (R-SEM-03).
+Strings and tagged values (unions with `null` or `undefined`) need the capabilities `scalar.string` and `scalar.tagged`. Both are open in this version.
 
 Viper-TS also does not protect against untyped callers, supports only one TypeScript version, and has no server, plugin or result cache.
 
@@ -514,13 +514,9 @@ When the system refuses Java a thread, a process or memory, as at a limit of tas
 
 ### Strings: concatenation
 
-This holds when `scalar.string` is open. `scalar.string` is closed in this version.
-
 `a + b` and `a += b` on two strings are proved as the concatenation of their code units. A side that can be `null` or `undefined` by its type is proved only where the proof shows that it is a string there, by a guard or a precondition. Otherwise the target is `NOT_PROVED`: JavaScript would convert the value to the text `"null"` or `"undefined"`, which Viper-TS does not model. JavaScript throws `RangeError` for a string longer than the engine allows; a proof does not cover that, and the receipt says so.
 
 ### The length of a string
-
-This holds when `scalar.string` is open. `scalar.string` is closed in this version.
 
 `.length` is a `number`. The solver keeps the length as an integer, and Viper-TS converts it to a `number` where the number is needed. `===`, `!==`, `<`, `<=`, `>` and `>=` between two lengths, or between a length and a whole number written as a constant (`s.length > 0`, `a.length === b.length`), need no conversion and are proved fast.
 
@@ -537,8 +533,6 @@ So write a bound or an order of lengths with `.length` itself in the clause (`s.
 
 ### `Math`
 
-This holds when `scalar.math` is open. `scalar.math` is closed in this version, where every use of `Math` is refused.
-
 `Math.abs`, `max`, `min`, `floor`, `ceil`, `trunc`, `sign`, `round` and `sqrt` take `number` values, and `Math.PI`, `E`, `LN2`, `LN10`, `LOG2E`, `LOG10E`, `SQRT2` and `SQRT1_2` are numbers, in bodies, clauses and invariants. A claim about the value of `Math.sqrt` of an unknown number may not end, and then the whole target has no proof result.
 
 The receipt of a target that uses `Math`, itself or through a call, has the assumption `intrinsic.math`: "`Math` and the functions that the target takes from it are those of ECMAScript whenever the target runs. If other code replaces one of them, the proof does not hold. The TypeScript source files that the compiler loads for the project, without those in `node_modules`, were searched for uses of `Math` and of the global object by name or by type. Not searched: JavaScript files, packages, files that the compiler does not load, code made from text (`eval`, `Function`), values of type `any` or `unknown`, the global object where its type does not say so, such as `this` in a function or the target of an event, and the program that loads the project."
@@ -553,8 +547,6 @@ The search refuses the target with `Math may be changed at <file>:<line>` at any
 - **The names** above, as properties of another object or keys of a destructuring that the project does not declare, are judged by the declared type: `rect.top` (a `number`) and `el.parent` (an element) are accepted. They refuse the target where the object or the property is `any`, `unknown` or a type that is not known, or the property can be the global object or `Math`. In an assignment pattern (`({ top } = rect)`) only the outermost level with `=` is judged so; a deeper one refuses.
 
 ### Module constants
-
-This holds when `module.constant` is open. `module.constant` is closed in this version, where a target that names a constant ends with `UNSUPPORTED`.
 
 A body, a clause and an invariant may name a module constant, of the file of the function or imported:
 
