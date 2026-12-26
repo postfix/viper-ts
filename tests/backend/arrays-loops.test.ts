@@ -46,6 +46,19 @@ const CASES: Record<string, Case> = {
     source: one(OTHER.replace('n = c[i]!; c = b;', 'c = b; n = c[i]!;'), 'a: bigint[], b: bigint[]'), effects: both,
     invariants: [['i >= 0']], rejected: ['index_bounds'],
   },
+  // Invariants that read elements, at a constant and at the counter.
+  invariantRead: {
+    source: one(KEPT), requires: ['a.length >= 1'], effects: read,
+    invariants: [['i >= 0', 'a[0] === old(a[0])', 'i >= a.length || a[i] === old(a[i])']],
+  },
+  invariantWrong: {
+    source: one(KEPT), requires: ['a.length >= 1'], effects: read, invariants: [['i >= 0', 'a[0] !== old(a[0])']],
+    rejected: ['invariant_entry'],
+  },
+  invariantPast: {
+    source: one(KEPT), requires: ['a.length >= 1'], effects: read, invariants: [['i >= 0', 'a[1.5] === a[1.5]']],
+    rejected: ['contract_index'],
+  },
 };
 
 const source = (cases: [string, Case][]) => cases.map(([name, { source }]) => `export function ${name}${source}`).join('\n');
