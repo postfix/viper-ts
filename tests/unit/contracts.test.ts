@@ -366,7 +366,7 @@ test('a ** below a comparison of a value that can be null is refused', LIMIT, as
   for (const text of ['n === a ** b', 'a ** 2n !== n', '(a > 0n ? a ** b : null) === n', 'n === (b > 0n ? (a > 0n ? n : a ** 0n) : null)']) {
     const found = await check([], [text], POWERS);
     assert.equal(found.rejections[0]?.message,
-      'ensures[0]: a division, a power or a use of such a value as its base type is not supported where a value can be null or undefined', text);
+      'ensures[0]: a division, a read of an element or a use of such a value as its base type, including a power, is not supported where a value can be null or undefined', text);
   }
 });
 

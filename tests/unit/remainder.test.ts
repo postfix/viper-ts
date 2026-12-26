@@ -6,6 +6,7 @@ import { clauseEnvironment, evaluate } from '../../src/evaluate.ts';
 import type { Expression } from '../../src/lower/ir.ts';
 import { rules } from '../../src/lower/lower.ts';
 import { emitProgram } from '../../src/silver/emit.ts';
+import { textProblem } from '../../src/silver/text.ts';
 import { lower } from './fixtures/lowered.ts';
 import { checked } from './helpers/loops.ts';
 import { ensuresOf } from './helpers/vpr.ts';
@@ -15,6 +16,14 @@ const literal = (value: number): Expression => ({ kind: 'literal', type: 'number
 const NONE = clauseEnvironment([]);
 const LIMIT = { timeout: 600_000 };
 const VALUES = [0, -0, 1, -1, 3, -3, 5.5, -6, 2 ** 53, 2 ** 64 + 4096, 5000, 5e-324, 1e308, 0.1, NaN, Infinity, -Infinity];
+
+test('only the unchanged bodyless number remainder helper is accepted', LIMIT, async () => {
+  const [fn] = await lower('export function f(a: number, b: number): number { return a % b; }', [{ symbol: 'f' }]);
+  const { text } = emitProgram(fn!);
+  assert.ok(text.includes('==> js_rem_nan(result)'));
+  assert.equal(textProblem(text, fn!), undefined);
+  assert.equal(textProblem(text.replace('==> js_rem_nan(result)', '==> false'), fn!), 'js_num_rem has no body');
+});
 
 test('a clause computes % on numbers as Node does', () => {
   for (const a of VALUES) {

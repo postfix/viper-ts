@@ -7,8 +7,10 @@ import { readFileSync } from 'node:fs';
 import type { FunctionIr, Statement } from '../lower/ir.ts';
 import { initialiser, viperName } from './emit.ts';
 
-// The only functions without a body that a program holds are those of this text, unchanged.
+// The trusted bodyless functions may appear only as the pinned prelude text.
 const INDEX_PRELUDE = readFileSync(new URL('../../semantics/index.vpr', import.meta.url), 'utf8');
+const REMAINDER = readFileSync(new URL('../../semantics/remainder.vpr', import.meta.url), 'utf8');
+const REMAINDER_AXIOM = REMAINDER.slice(REMAINDER.indexOf('\nfunction js_num_rem(') + 1).trimEnd();
 
 // Silicon takes the postcondition of a function or method without a body as given, and `assume` and `inhale`
 // state what nothing proves (M6 design "What the emitter may write"). A callee stands as a method without one.
@@ -19,6 +21,7 @@ function assumedProblem(text: string, fn: FunctionIr): string | undefined {
   for (const declaration of rest.split(/^(?=(?:function|method|domain|field|define|predicate) )/m)) {
     const found = /^(function|method) (\w+)/.exec(declaration);
     if (!found) continue;
+    if (declaration.trimEnd() === REMAINDER_AXIOM) continue;
     const init = found[1] === 'method' ? /^js_init_array_(bigint|boolean|number|string)_([0-9]|[12][0-9]|3[0-2])$/.exec(found[2]!) : null;
     // The initialiser of an array stands only as the emitter writes it, without a body.
     if (init) {
