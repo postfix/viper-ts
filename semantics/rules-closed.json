@@ -933,6 +933,44 @@
    "signatures": [],
    "viper": null,
    "helper": null
+  },
+  {
+   "id": "forall",
+   "syntax": "forall",
+   "ecmascript": "sec-property-accessors",
+   "capability": "contract.quantifier",
+   "representation": null,
+   "signatures": [
+    {
+     "operands": [
+      "number",
+      "number",
+      "boolean"
+     ],
+     "result": "boolean"
+    }
+   ],
+   "viper": null,
+   "helper": null
+  },
+  {
+   "id": "exists",
+   "syntax": "exists",
+   "ecmascript": "sec-property-accessors",
+   "capability": "contract.quantifier",
+   "representation": null,
+   "signatures": [
+    {
+     "operands": [
+      "number",
+      "number",
+      "boolean"
+     ],
+     "result": "boolean"
+    }
+   ],
+   "viper": null,
+   "helper": null
   }
  ]
 }

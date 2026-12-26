@@ -28,6 +28,7 @@ function expression(e: Expression): string {
     case 'field': return `${object(e.object)}.${e.field}:${e.state}:${e.type}`;
     case 'allocate': return `{${e.fields.map(({ name, value }) => `${name}: ${expression(value)}`).join(', ')}}`;
     case 'call': return `call${e.callee}(${e.arguments.map(expression).join(', ')}):${e.type}`;
+    case 'quantifier': return `(${e.quantifier} ${e.ranges.map((r) => `${r.variable.name} ${expression(r.start)} ${expression(r.end)}`).join(' ')} ${expression(e.body)})`;
   }
 }
 const object = (v: Variable) => `${v.kind[0]}${v.index}_${v.name}`;

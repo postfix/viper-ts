@@ -109,6 +109,7 @@ A search in 58 open-source projects gave 306 functions to `verify`, in the versi
 | Powers of `bigint` | `**` and `**=` on `bigint`; in the code and in clauses. `scalar.bigint-power` is closed in this version |
 | Bit operators on `bigint` | `~`, `&` with a mask `2^k - 1`, `<<` and `>>`, and their compound forms; in the code. `scalar.bigint-bits` is closed in this version |
 | Arrays | Reference identity and indexed permissions; being built. `heap.array` is closed in this version |
+| `forall` and `exists` in contracts | Claims about all or some elements of an array; being built. `contract.quantifier` is closed in this version |
 
 The base capabilities `scalar.bool`, `scalar.bigint`, `scalar.number`, `heap.record`, `control.loop` and `call.closed` are closed in this version.
 

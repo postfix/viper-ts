@@ -13,7 +13,7 @@ import {
 import { statementOf, type FunctionNode } from "../frontend/functions.ts";
 import { serverFS, type FileSystemCallbacks } from "typescript/fs";
 import { clientOptions, type CompilerStart } from "../confine.ts";
-import { argumentsOf, clauseValue, isDivisionByZero, isNegativeExponent, OutOfWork, resultOf, Work } from "../evaluate.ts";
+import { argumentsOf, clauseValue, falseAt, isDivisionByZero, isNegativeExponent, OutOfWork, resultOf, Work } from "../evaluate.ts";
 import { PADDING } from "../frontend/precheck.ts";
 import { watched, type ProjectTarget } from "../frontend/project.ts";
 import { sha256 } from "../hash.ts";
@@ -287,6 +287,8 @@ export interface ReplayReport {
   record?: { schemaVersion: 2; executionIdentity: ExecutionIdentity; runs: ReplayRun[] };
   // Why replay is unavailable or failed, for the target's diagnostics.
   problem?: string;
+  // Which key or range made the broken clause of a violation false, when a quantifier did.
+  falseAt?: string;
   // Set when the replay was due and the container program failed, not the project's code.
   confinementFailure?: string;
 }
@@ -416,7 +418,7 @@ const RESULT_BUDGET = 500_000;
 
 // `violates` is null when nothing was found broken, which `pastLimit` limits. `effect` is the access that no
 // effect allows.
-interface Judged { violates: string | null; effect?: Access; pastLimit?: true }
+interface Judged { violates: string | null; effect?: Access; pastLimit?: true; falseAt?: string }
 
 // Whether a line says enough to judge what one input did, and to compare it with its trace: everything about
 // its objects, and a returned value of the result type that a receipt can hold.
@@ -428,8 +430,9 @@ export function judgeable(fn: FunctionIr, input: Input, outcome: Outcome): boole
   return (returned.type === baseOf(fn.returnType) || fn.returnNullable?.includes(returned.type as Nullish) === true) && String(("value" in returned ? returned.value : "")).length <= MAX_RETURNED_TEXT;
 }
 
-// What one input did, or undefined when it cannot be judged.
-async function judge(fn: FunctionIr, input: Input, outcome: Outcome, work: Work): Promise<Judged | undefined> {
+// What one input did, or undefined when it cannot be judged. `explain` asks why a clause is false, which only the
+// report of the first violation says.
+async function judge(fn: FunctionIr, input: Input, outcome: Outcome, work: Work, explain: boolean): Promise<Judged | undefined> {
   if (!judgeable(fn, input, outcome)) return undefined;
   if ("threw" in outcome) {
     // Node's message of a negative exponent names no operator: the violation counts only where the trace of the
@@ -450,7 +453,10 @@ async function judge(fn: FunctionIr, input: Input, outcome: Outcome, work: Work)
       const result = resultOf(returned as Value);
       for (const clause of fn.ensures) {
         await setImmediate();
-        if (clauseValue(clause, values, work, result) === false) return { violates: clause.id };
+        if (clauseValue(clause, values, work, result) !== false) continue;
+        // With a budget of its own: finding why can take much more work than the clause did.
+        const at = explain ? falseAt(clause, values, new Work(), result) : undefined;
+        return { violates: clause.id, ...(at && { falseAt: at }) };
       }
     } catch (error) {
       if (!(error instanceof OutOfWork)) throw error;
@@ -535,11 +541,12 @@ export async function replayTarget(options: ReplayOptions): Promise<ReplayReport
 
   let unjudged = 0;
   const runs: ReplayRun[] = [];
-  let first: { run: ReplayRun; effect?: Access } | undefined;
+  let first: { run: ReplayRun; effect?: Access; falseAt?: string } | undefined;
   for (const [i, input] of inputs.entries()) {
     await setImmediate();
     const outcome = ran.outcomes[i];
-    const judged = outcome ? await judge(fn, input, outcome, new Work(options.resultBudget ?? RESULT_BUDGET)) : undefined;
+    const judged = outcome
+      ? await judge(fn, input, outcome, new Work(options.resultBudget ?? RESULT_BUDGET), first === undefined) : undefined;
     if (judged?.pastLimit && !notes.includes(UNJUDGED)) notes.push(UNJUDGED);
     if (judged === undefined || (judged.pastLimit && judged.violates === null)) unjudged += 1;
     const one: ReplayRun = {
@@ -547,13 +554,13 @@ export async function replayTarget(options: ReplayOptions): Promise<ReplayReport
       ...(judged?.pastLimit && { pastLimit: true }),
     };
     runs.push(one);
-    if (one.violates !== null) first ??= { run: one, effect: judged!.effect };
+    if (one.violates !== null) first ??= { run: one, effect: judged!.effect, falseAt: judged!.falseAt };
   }
   const record = { schemaVersion: 2 as const, executionIdentity: identity, runs };
 
   // A violation in a complete result counts, whatever happened to the other inputs.
   if (first) {
-    const { run: { input, returned, threw, heap, accesses, violates }, effect } = first;
+    const { run: { input, returned, threw, heap, accesses, violates }, effect, falseAt: at } = first;
     const replay: Replay = {
       status: "violation_found",
       witness: input,
@@ -566,7 +573,7 @@ export async function replayTarget(options: ReplayOptions): Promise<ReplayReport
       ...(effect && { effect }),
       executionIdentity: identity,
     };
-    return noted({ replay, inputs, outcomes, record });
+    return noted({ replay, inputs, outcomes, record, ...(at && { falseAt: at }) });
   }
   if (ran.failure !== null || unjudged > 0 || unchecked) {
     const why = ran.failure ?? (unjudged > 0 ? "a result that cannot be judged" : "inputs that were not checked");

@@ -81,6 +81,8 @@ function prepared(root: Expression): Prepared {
       case "conditional":
         return { ...node, condition: inner(node.condition), whenTrue: inner(node.whenTrue), whenFalse: inner(node.whenFalse) };
       case "array-literal": return { ...node, elements: node.elements.map(inner) };
+      case "quantifier": return { ...node, body: inner(node.body),
+        ranges: node.ranges.map(({ variable, start, end }) => ({ variable, start: inner(start), end: inner(end) })) };
       case "allocate": return { ...node, fields: node.fields.map(({ name, value }) => ({ name, value: inner(value) })) };
       case "call": {
         const at = sites.push({ callee: node.callee, span: node.span, level }) - 1;

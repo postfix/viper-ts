@@ -40,7 +40,9 @@ test('the table names every helper that has a precondition', () => {
   const partial = readdirSync(directory).filter((name) => name.endsWith('.vpr')).flatMap((name) =>
     [...readFileSync(new URL(name, directory), 'utf8').matchAll(/^function (\w+)\(.*\n {2}requires /gm)].map((found) => found[1]!));
   // js_bigint_two_to has a precondition, but only js_bigint_shl calls it after checking its branch.
-  assert.deepEqual(Object.keys(CALLS).sort(), partial.filter((name) => name !== 'js_bigint_two_to').sort());
+  // Quantifier range emission and tagged-context refusal are exercised in the quantifier tests.
+  assert.ok(partial.includes('js_ix_bound'));
+  assert.deepEqual(Object.keys(CALLS).sort(), partial.filter((name) => name !== 'js_bigint_two_to' && name !== 'js_ix_bound').sort());
 });
 
 test('a clause calls each helper where no tag stands over it', LIMIT, async () => {

@@ -28,6 +28,8 @@ export function resolvedExpression(e: Expression, assigned: ReadonlySet<number> 
   const of = (part: Expression) => resolvedExpression(part, assigned);
   const named = ({ kind, name, index }: Variable) => {
     if (kind === "local") return `${name}#${index}`;
+    // No parameter or local that the clause can see has its name.
+    if (kind === "bound") return `${name}@${index}`;
     return kind === "result" ? "result" : kind === "parameter" && assigned.has(index) ? `entry:${name}` : name;
   };
   switch (e.kind) {
@@ -41,6 +43,8 @@ export function resolvedExpression(e: Expression, assigned: ReadonlySet<number> 
     case "element": return `(element ${of(e.array)} ${of(e.index)}):${e.type}`;
     case "variable": return `${named(e.variable)}:${e.type}`;
     case "unary": return `(${e.operator} ${of(e.operand)})`;
+    case "quantifier": return `(${e.quantifier} ${e.ranges.map(({ variable, start, end }) =>
+      `(${named(variable)} ${of(start)} ${of(end)})`).join(" ")} ${of(e.body)})`;
     case "binary": return `(${e.operator} ${of(e.left)} ${of(e.right)})`;
     case "conditional": return `(if ${of(e.condition)} ${of(e.whenTrue)} ${of(e.whenFalse)})`;
     // The object is named as anywhere else, in brackets: its name alone can stand for two.

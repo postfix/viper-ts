@@ -97,6 +97,8 @@ export interface ProjectTarget {
   // What each of the names means for a clause at `at`, a node of the function's file, when it is a variable of a
   // module: the constant, or why it is none. Inside analyze().
   constantsNamed(names: readonly string[], at: Node, functionValues?: boolean): Promise<ReadonlyMap<string, ConstantUse>>;
+  /** Those of the names that a variable or a function has at this node. */
+  valuesNamed(names: readonly string[], at: Node): Promise<string[]>;
   /**
    * Why a file of an import cycle can call a function of one of these files before the file of a constant has
    * run (design "Value at the time of the call"), or nothing.
@@ -1720,7 +1722,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
   // What the names of one function, and of its clauses, mean when they are variables of modules.
   function constantsFor(
     own: Project, source: SourceFile, fn: FunctionNode, printsSeparatedLiterals: boolean,
-  ): Pick<ProjectTarget, "constants" | "constantsNamed"> {
+  ): Pick<ProjectTarget, "constants" | "constantsNamed" | "valuesNamed"> {
     const closed = new Map<string, ReturnType<typeof closedProblem>>();
     const judged = new Map<string, Promise<ConstantUse | undefined>>();
 
@@ -1822,6 +1824,13 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
           const symbol = symbols[i];
           const one = symbol && symbol.flags & (SymbolFlags.Variable | SymbolFlags.Alias) ? await use(symbol, id.text, functionValues) : undefined;
           if (one) found.set(id.pos, one);
+        }
+        return found;
+      },
+      async valuesNamed(names, at) {
+        const found: string[] = [];
+        for (const name of names) {
+          if (await own.checker.resolveName(name, SymbolFlags.Value | SymbolFlags.Alias, at)) found.push(name);
         }
         return found;
       },

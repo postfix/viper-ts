@@ -102,7 +102,7 @@ export interface ClaimCallee {
 
 export type ObligationKind =
   | "postcondition" | "frame" | "permission_return" | "read_effect" | "write_effect" | "source_division" | "contract_division" | "source_exponent" | "contract_exponent" | "narrowing"
-  | "index_bounds" | "contract_index" | "element_frame" | "element_return" | "translation_check"
+  | "index_bounds" | "contract_index" | "contract_range" | "element_frame" | "element_return" | "translation_check"
   | "invariant_entry" | "invariant_kept" | "loop_permission_entry" | "loop_permission_kept" | "loop_frame_entry"
   | "loop_frame_kept" | "loop_index_entry" | "loop_index_kept" | "call_effect" | "call_requires" | "call_transfer"
   | "declared_type" | "declared_type_entry" | "declared_type_kept"
@@ -265,6 +265,9 @@ const ELEMENTS = "[]";
 // Added to trusted-tools for a target with an array (M6 design "Receipt and `reproduce`"), behind that of math.vpr.
 const TRUSTED_ARRAYS = "The same holds for the meaning of semantics/array.vpr, semantics/element.vpr and semantics/index.vpr, with the facts that relate array keys to numbers, and for the methods js_init_array_*, which give a new array its length and one permission for each element";
 
+// Added to trusted-tools for a target with a quantifier, its own or in a callee, behind that of the arrays.
+const TRUSTED_QUANTIFIERS = "The same holds for the meaning of semantics/quantifier.vpr and of forall and exists as the quantifier design states them";
+
 // The texts of a target with a record parameter (M3 design "Assumptions"). A target without one keeps all
 // its texts, because a stored receipt is compared with the texts of the running version.
 const TYPED_RECORD_CALLERS = "for each parameter, every caller passes a value that inputDomain describes: a value of the listed type, or an object with the listed fields. Other fields of a declared record type are neither checked nor assumed, so two parameters count as possibly one object also when their types exclude it. The compiler does not check this for all callers";
@@ -344,7 +347,7 @@ const BIT_FEATURES: ReadonlySet<string> = new Set(["scalar.number-bits", "scalar
 
 export interface Closure {
   loops: readonly string[]; more?: number; imports: boolean; constants?: boolean; called?: boolean; math?: boolean;
-  bits?: boolean; remainder?: boolean; number?: boolean; object?: boolean;
+  bits?: boolean; remainder?: boolean; number?: boolean; object?: boolean; quantifiers?: boolean;
 }
 const MAX_LOOPS_NAMED = 100;
 
@@ -363,6 +366,7 @@ export function closureOf(index: number, member: (index: number) => ClosureMembe
   let called: boolean = false;
   let bits: boolean = false;
   let remainder: boolean = false;
+  let quantifiers: boolean = false;
   const seen = new Set<number>();
   const own = member(index)?.file;
   const walk = (at: number) => {
@@ -385,6 +389,7 @@ export function closureOf(index: number, member: (index: number) => ClosureMembe
       remainder ||= feature === "scalar.number-remainder";
       number ||= feature.startsWith("number-");
       object ||= feature.startsWith("object-is-");
+      quantifiers ||= feature === "contract.quantifier";
     }
     const invariants = found.claim?.invariants ?? [];
     const named = invariants.slice(0, MAX_LOOPS_NAMED - loops.length);
@@ -394,7 +399,8 @@ export function closureOf(index: number, member: (index: number) => ClosureMembe
   };
   walk(index);
   return { loops, more, imports, ...(constants ? { constants } : {}), ...(called ? { called } : {}), ...(math ? { math } : {}),
-    ...(bits ? { bits } : {}), ...(remainder ? { remainder } : {}), ...(number ? { number } : {}), ...(object ? { object } : {}) };
+    ...(bits ? { bits } : {}), ...(remainder ? { remainder } : {}), ...(number ? { number } : {}), ...(object ? { object } : {}),
+    ...(quantifiers ? { quantifiers } : {}) };
 }
 
 // The contract of a function, as the claim of a caller links it.
@@ -437,6 +443,8 @@ export function assumptionsOf(
   ];
   if (closure.number || closure.object) trusted.push(TRUSTED_BUILTINS);
   if (arrays) trusted.push(TRUSTED_ARRAYS);
+  // Keep the quantified semantics after the array assumptions, as the Silver prelude depends on both.
+  if (closure.quantifiers) trusted.push(TRUSTED_QUANTIFIERS);
   // What no other code may change, beside the records.
   const interference = arrays
     ? { ...NO_INTERFERENCE, text: `no other code changes the ${records ? "records or arrays" : "arrays"}, their property descriptors or their prototypes during the call` }
@@ -712,7 +720,7 @@ function checkEvidence(
 }
 
 export const KINDS: readonly ObligationKind[] = [
-  "postcondition", "frame", "permission_return", "read_effect", "write_effect", "source_division", "contract_division", "source_exponent", "contract_exponent", "narrowing", "index_bounds", "contract_index",
+  "postcondition", "frame", "permission_return", "read_effect", "write_effect", "source_division", "contract_division", "source_exponent", "contract_exponent", "narrowing", "index_bounds", "contract_index", "contract_range",
   "invariant_entry", "invariant_kept", "loop_permission_entry", "loop_permission_kept", "loop_frame_entry",
   "loop_frame_kept", "loop_index_entry", "loop_index_kept", "call_effect", "call_requires", "call_transfer", "declared_type", "declared_type_entry",
   "declared_type_kept", "element_frame", "element_return", "translation_check",
@@ -1218,9 +1226,11 @@ function checkTarget(result: TargetResult, index: number, receipt: Receipt, dige
   const domain = claim.inputDomain.flatMap((parameter) => (parameter.type === "record" ? parameter.fields : [parameter]));
   const strings = domain.some(({ type }) => type === "string");
   const tagged = claim.inputDomain.some((parameter) => "nullable" in parameter && parameter.nullable !== undefined);
-  if (hasArrays(claim) !== (claim.profile === "m6")) return "a target with an array, and no other, has profile m6";
+  const profile = profileOf(claim.features, false);
+  if ((profile === "m6") !== (claim.profile === "m6")) return "a target with an array or quantified contract, and no other, has profile m6";
+  const needsM6 = profile === "m6";
   if ((strings && !hasStrings(claim)) || (tagged && !claim.features.includes("scalar.tagged")) ||
-    (profileOf(claim.features, false) === "m5" && !hasArrays(claim)) !== (claim.profile === "m5")) {
+    (!needsM6 && (profile === "m5") !== (claim.profile === "m5"))) {
     return "a target with a string, a tagged value or another form of M5, and no other, has profile m5";
   }
   if (claim.profile !== "m4" && claim.profile !== "m5" && claim.profile !== "m6" && (hasLoopOrCall(claim) || result.trace !== undefined)) {
@@ -1285,7 +1295,7 @@ function checkTarget(result: TargetResult, index: number, receipt: Receipt, dige
     if (clauseId === undefined) continue;
     // A clause of an invariant has its two obligations and those of its divisions and powers.
     const known = kind === "invariant_entry" || kind === "invariant_kept" ? invariantClauses.has(clauseId)
-      : clauses.has(clauseId) || ((kind === "contract_division" || kind === "contract_exponent" || kind === "contract_index" || kind === "well_formed" || kind === "narrowing") && invariantClauses.has(clauseId));
+      : clauses.has(clauseId) || ((kind === "contract_division" || kind === "contract_exponent" || kind === "contract_index" || kind === "contract_range" || kind === "well_formed" || kind === "narrowing") && invariantClauses.has(clauseId));
     if (!known) return "an obligation names an unknown clause";
   }
   const wrongAdded = addedProblem(result, receipt.schemaVersion, [...clauses, ...invariantClauses]);

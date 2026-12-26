@@ -62,7 +62,8 @@
               "scalar.number-bits",
               "scalar.number-shift", "scalar.bigint-bits", "scalar.number-remainder", "scalar.bigint-power",
               "scalar.builtins",
-              "heap.array"
+              "heap.array",
+              "contract.quantifier"
             ]
           },
           "representation": {
@@ -74,8 +75,8 @@
               "number",
               "string",
               "record",
-              "tagged"
-              ,"array"
+              "tagged",
+              "array"
             ]
           },
           "signatures": {

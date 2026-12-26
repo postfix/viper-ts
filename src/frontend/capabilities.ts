@@ -8,7 +8,7 @@ import type { Type } from '../lower/ir.ts';
 import type { Parameter } from './subset.ts';
 import { baseOf, elementOf, isArray, isTagged } from '../values.ts';
 
-export type CapabilityId = 'scalar.bool' | 'scalar.bigint' | 'scalar.number' | 'scalar.string' | 'scalar.tagged' | 'heap.record' | 'control.loop' | 'call.closed' | 'function.inferred-result' | 'scalar.math' | 'module.constant' | 'function.value' | 'scalar.number-bits' | 'scalar.number-shift' | 'scalar.bigint-bits' | 'scalar.number-remainder' | 'scalar.bigint-power' | 'scalar.builtins' | 'heap.array';
+export type CapabilityId = 'scalar.bool' | 'scalar.bigint' | 'scalar.number' | 'scalar.string' | 'scalar.tagged' | 'heap.record' | 'control.loop' | 'call.closed' | 'function.inferred-result' | 'scalar.math' | 'module.constant' | 'function.value' | 'scalar.number-bits' | 'scalar.number-shift' | 'scalar.bigint-bits' | 'scalar.number-remainder' | 'scalar.bigint-power' | 'scalar.builtins' | 'heap.array' | 'contract.quantifier';
 
 const OF_TYPE: Record<Type, CapabilityId> = {
   boolean: 'scalar.bool', bigint: 'scalar.bigint', number: 'scalar.number', string: 'scalar.string',
@@ -77,10 +77,12 @@ const M5_CAPABILITIES: ReadonlySet<string> = new Set([
   'scalar.bigint-power',
   'scalar.builtins',
 ]);
+const M6_CAPABILITIES: ReadonlySet<string> = new Set(['heap.array', 'contract.quantifier']);
 
 /** The profile of a claim. A target of m3 has neither what m5 brings nor a loop or a call. */
-export const profileOf = (features: readonly string[], loopOrCall: boolean): 'm3' | 'm4' | 'm5' =>
-  (features.some((feature) => M5_CAPABILITIES.has(feature)) ? 'm5' : loopOrCall ? 'm4' : 'm3');
+export const profileOf = (features: readonly string[], loopOrCall: boolean): 'm3' | 'm4' | 'm5' | 'm6' =>
+  (features.some((feature) => M6_CAPABILITIES.has(feature)) ? 'm6'
+    : features.some((feature) => M5_CAPABILITIES.has(feature)) ? 'm5' : loopOrCall ? 'm4' : 'm3');
 
 // The type that a parameter, a field or a result of a claim has.
 const typeOf = ({ type, nullable }: { type: string; nullable?: readonly string[] | undefined }) =>

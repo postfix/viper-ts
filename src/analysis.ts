@@ -22,10 +22,10 @@ import { MAX_CONTENT_MARKS, MAX_FILE_MARKS, MAX_TOTAL_BYTES } from "./evidence/b
 import { fitBundle } from "./evidence/fit.ts";
 import type { ReplayRequest } from "./evidence/container.ts";
 import { replayTarget, type ReplayReport } from "./evidence/replay.ts";
-import { canonicalInput, type Input, MAX_ELEMENTS } from "./evidence/input.ts";
+import { canonicalInput, fromFile, type Input, MAX_ELEMENTS } from "./evidence/input.ts";
 import { traceTarget, type TraceReport } from "./evidence/trace.ts";
 import { checkWitnesses, findInput, readWitnesses, satisfiesInTurns } from "./evidence/witness.ts";
-import { OutOfWork } from "./evaluate.ts";
+import { emptyPreconditions, OutOfWork } from "./evaluate.ts";
 import { callsOf, runOrder, type CalleeName } from "./frontend/calls.ts";
 import { capabilitiesOf, capabilityOf, closedMessage, inputTypes, isType, openCapabilities, type CapabilityId } from "./frontend/capabilities.ts";
 import { profileOf } from "./frontend/capabilities.ts";
@@ -38,6 +38,7 @@ import { sha256 } from "./hash.ts";
 import { structureOf } from "./json.ts";
 import type { Expression, FunctionIr, Statement } from "./lower/ir.ts";
 import { lowerFunction, rules as enabledRules, type Callee } from "./lower/lower.ts";
+import { indexTermsOf } from "./lower/quantifiers.ts";
 import { emitPrecondition, emitProgram, modelParameters, ProgramLimitError, type Program } from "./silver/emit.ts";
 import { MapBuilder } from "./silver/map.ts";
 import { resolvedClause, type ResolvedContract } from "./evidence/contract.ts";
@@ -546,6 +547,7 @@ function neededByExpression(e: Expression, callees: FunctionIr["callees"]): Need
     case "conditional": return all(e.condition, e.whenTrue, e.whenFalse);
     case "field": return [{ kind: "read_effect", sourceSpan: e.span }];
     case "element": return [...all(e.array, e.index), { kind: "read_effect", sourceSpan: e.span }, { kind: "index_bounds", sourceSpan: e.span }];
+    case "quantifier": throw new TypeError("a quantifier in a body");
     case "allocate": return e.fields.flatMap(({ value }) => neededByExpression(value, callees));
     case "array-literal": return e.elements.flatMap((value) => neededByExpression(value, callees));
     case "call": {
@@ -642,8 +644,15 @@ export function addedOf(ir: FunctionIr, members: number): Needed[] {
   ];
 }
 
-// The bigint divisions and remainders, which throw on a zero divisor, and the bigint powers, which throw on a
-// negative exponent; dividing numbers never does. Not by the
+// The number variable of an index term, which has to be shown to be a key. An index term is a literal, a.length, a
+// variable, or one of these plus or minus a literal; only a clause has a quantifier.
+function numberVariable(term: Expression, clauseId?: string): Division[] {
+  const variable = term.kind === "binary" ? term.left : term;
+  return clauseId === undefined || variable.kind !== "variable" || variable.variable.kind === "bound"
+    ? [] : [{ kind: "contract_range", clauseId, sourceSpan: variable.span }];
+}
+
+// The bigint divisions and remainders, which throw on a zero divisor; dividing numbers never does. Not by the
 // emitter's own test, so that a fault there does not hide a missing obligation.
 function dividing(e: Expression, clauseId?: string): Division[] {
   const all = (...operands: Expression[]) => operands.flatMap((operand) => dividing(operand, clauseId));
@@ -656,18 +665,22 @@ function dividing(e: Expression, clauseId?: string): Division[] {
     case "array-length":
     case "length": return all(e.operand);
     // In the body the bound of an access is needed by the statement, see neededByExpression.
+    // A read at a bound name is a plain read under its guard, with no obligation of its own.
     case "element": return [...all(e.array, e.index),
-      ...(clauseId === undefined ? [] : [{ kind: "contract_index" as const, clauseId, sourceSpan: e.span }])];
+      ...(clauseId === undefined || (e.index.kind === "variable" && e.index.variable.kind === "bound")
+        ? [] : [{ kind: "contract_index" as const, clauseId, sourceSpan: e.span }])];
+    case "quantifier": return [...indexTermsOf(e).flatMap((term) => numberVariable(term, clauseId)),
+      ...all(...e.ranges.flatMap(({ start, end }) => [start, end]), e.body)];
     case "narrow": {
       const found = { kind: "narrowing" as const, ...(clauseId !== undefined && { clauseId }), sourceSpan: e.span };
       return [...all(e.operand), found];
     }
     case "binary": {
-      const inside = all(e.left, e.right);
-      if (e.type !== "bigint" || (e.operator !== "/" && e.operator !== "%" && e.operator !== "**")) return inside;
-      const [source, contract] = e.operator === "**"
-        ? ["source_exponent", "contract_exponent"] as const : ["source_division", "contract_division"] as const;
-      const found = clauseId === undefined ? { kind: source } : { kind: contract, clauseId };
+        const inside = [...indexTermsOf(e).flatMap((term) => numberVariable(term, clauseId)), ...all(e.left, e.right)];
+        if (e.type !== "bigint" || (e.operator !== "/" && e.operator !== "%" && e.operator !== "**")) return inside;
+        const [source, contract] = e.operator === "**"
+          ? ["source_exponent", "contract_exponent"] as const : ["source_division", "contract_division"] as const;
+        const found = clauseId === undefined ? { kind: source } : { kind: contract, clauseId };
       return [...inside, { ...found, sourceSpan: e.span }];
     }
     case "conditional": return all(e.condition, e.whenTrue, e.whenFalse);
@@ -910,7 +923,7 @@ async function lowerTarget(run: TargetRun, { found, target, check, parsed, used,
     kind: contract.ensures.length > 0 ? "functional" : "safety-only",
     // A target without a loop or a call keeps the profile of M3, and so its receipt is that of M3. One with a
     // string has m5 (doc/viper-ts-strings-design.md, "Values in files").
-    profile: needs.capabilities.includes("heap.array") ? "m6" : profileOf(needs.capabilities, check.loops.length > 0 || ir.callees.length > 0),
+    profile: profileOf(needs.capabilities, check.loops.length > 0 || ir.callees.length > 0),
     // The rules and their capabilities.
     features,
     inputDomain: check.parameters,
@@ -930,14 +943,15 @@ async function lowerTarget(run: TargetRun, { found, target, check, parsed, used,
   if (judged[index]!.math) ir.math = true;
   Object.assign(judged[index]!, { ir, claim });
 
+  const emit = options.emit ?? { program: emitProgram, precondition: emitPrecondition };
   let program: ReturnType<typeof emitProgram>;
   try {
-    program = emitProgram(ir);
+    program = emit.program(ir);
   } catch (error) {
     if (!(error instanceof ProgramLimitError)) throw error;
     return { ended: rejected(target, "UNSUPPORTED_SYNTAX", [{ message: error.message, span: null }]) };
   }
-  const precondition = emitPrecondition(ir);
+  const precondition = emit.precondition(ir);
   // The precondition program is counted also when it does not run, which depends on the search.
   const programs = program.text.length + precondition.text.length;
   const budget = options.maxRunProgramBytes ?? MAX_RUN_PROGRAM_BYTES;
@@ -1009,7 +1023,8 @@ async function proveTarget(
   const save = (name: string, bytes: Uint8Array) => files.set(`targets/${index}/${name}`, bytes);
   const runner = options.runner ?? runRunner;
   // Writes a program and runs it. The files of the run are evidence also when it gives nothing.
-  const prove = async (name: string, resultName: string, logName: string, { text, members }: Program) => {
+  const prove = async (name: string, resultName: string, logName: string,
+    { text, members, preconditionClauses, quantifiedPermissionSites }: Program) => {
     const programPath = join(folder, name);
     await writeFile(programPath, text);
     save(name, Buffer.from(text));
@@ -1018,7 +1033,8 @@ async function proveTarget(
     if (run.start) invocations.add(tool, { ...run.start, inputSha256: sha256(Buffer.from(text)) });
     save(logName, run.log);
     if (run.resultBytes !== null) save(resultName, run.resultBytes);
-    return { run, members };
+    return { run, members, ...(preconditionClauses && { preconditionClauses }),
+      ...(quantifiedPermissionSites && { quantifiedPermissionSites }) };
   };
 
   const model = modelParameters(ir);
@@ -1073,6 +1089,11 @@ async function proveTarget(
   };
   // What the search left untried is said, also when no main proof runs.
   const problems: Diagnostic[] = search.problem ? [searchNote(search.problem)] : [];
+  const { witness } = search.nonVacuity;
+  // A proof about a quantified precondition that is met only by empty ranges says little, so that is shown.
+  if (witness && emptyPreconditions(ir.requires, fromFile(witness))) {
+    problems.push({ message: "the entry witness makes each quantified precondition empty", span: null });
+  }
   if (!search.proveMain) {
     const rejected = decide(facts);
     return { ...ended(rejected), diagnostics: [...rejected.diagnostics, ...problems] };
@@ -1082,6 +1103,7 @@ async function proveTarget(
   const proof = readMainProof(main, obligations, options.receiptVersion);
   let replay: Replay = { status: "not_needed" };
   let confinementFailure: string | undefined;
+  let falseAt: string | undefined;
   if (proof.replayDue) {
     const available = await container();
     const replayFolder = join(folder, "replay");
@@ -1105,6 +1127,7 @@ async function proveTarget(
         : BROKEN.has(available.reason) && (!available.local || recorded?.toolFailed) && { broken: true }),
     });
     replay = report.replay;
+    falseAt = report.falseAt;
     if (report.start) invocations.add("container", report.start);
     if (report.record) save("replay.json", recordBytes(report.record));
     if (report.problem !== undefined) {
@@ -1116,6 +1139,9 @@ async function proveTarget(
     if (looped) trace = await traceOf(ir, report, usable(recorded?.traceInput));
   }
   const decision = decide({ ...facts, main, replay, ...(trace && { trace }), ...(confinementFailure !== undefined && { confinementFailure }) });
+  if (decision.reasonCode === "POSTCONDITION_VIOLATED" && falseAt && replay.status === "violation_found") {
+    problems.push({ message: falseAt, span: ir.ensures.find(({ id }) => id === replay.clauseId)!.span });
+  }
   const { run } = main;
   return {
     ...ended(decision),

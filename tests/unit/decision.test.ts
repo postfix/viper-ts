@@ -79,6 +79,22 @@ const is = (got: { status: Status; reasonCode: ReasonCode | null }, status: Stat
   assert.deepEqual([got.status, got.reasonCode], [status, reasonCode]);
 const states = (got: { obligations: { state: string }[] }) => got.obligations.map((o) => o.state);
 
+test("only a mapped quantified call-requires site accepts an insufficient-permission error", () => {
+  const call: UnjudgedObligation = {
+    id: "call_requires:0", kind: "call_requires", callee: { index: 0, id: "requires[0]" }, sourceSpan: SPAN,
+    silverSpan: silver(9), origin: "contract", sourceSha256: "a".repeat(64),
+  };
+  const failed = error("assert.failed", 9, { reason: "insufficient.permission" });
+  const site = { id: call.id, kind: "call_requires" as const, silverSpan: call.silverSpan };
+  const quantified = readMainProof({ ...main("verification_failure", [failed]), quantifiedPermissionSites: [site] }, [call]);
+  assert.equal(quantified.failure, null);
+  assert.deepEqual(states(quantified), ["REJECTED"]);
+
+  const plain = readMainProof(main("verification_failure", [failed]), [call]);
+  assert.notEqual(plain.failure, null);
+  assert.deepEqual(states(plain), ["UNKNOWN"]);
+});
+
 test("row 7: PROVED needs a complete success", () => {
   const got = decide(facts());
   is(got, "PROVED", null);
@@ -274,6 +290,37 @@ test("row 4: rejected obligations", () => {
   for (const status of ["no_violation_found", "unavailable", "failed"] as const) {
     is(decide(facts({ main: main("verification_failure", [rejected]), replay: { status } })), "NOT_PROVED", "OBLIGATION_REJECTED");
   }
+});
+
+test("a quantified invariant permission failure keeps the paired well-formedness classification", () => {
+  const invariant: UnjudgedObligation = {
+    id: "invariant_entry:0", kind: "invariant_entry", clauseId: "invariants[0].clauses[0]",
+    sourceSpan: SPAN, silverSpan: silver(9), origin: "contract", sourceSha256: "a".repeat(64),
+  };
+  const wellFormed: UnjudgedObligation = {
+    id: "well_formed:0", kind: "well_formed", clauseId: invariant.clauseId,
+    sourceSpan: SPAN, silverSpan: silver(9), origin: "contract", sourceSha256: "a".repeat(64),
+  };
+  const permission = error("invariant.not.established", 9, { reason: "insufficient.permission" });
+  const undefinedRead = error("not.wellformed", 9, { reason: "insufficient.permission" });
+  const permissionSite = { id: invariant.id, kind: "invariant_entry" as const, silverSpan: invariant.silverSpan };
+  const got = decide(facts({
+    obligations: [POST, SRC, invariant, wellFormed],
+    main: { ...main("verification_failure", [permission, undefinedRead]), quantifiedPermissionSites: [permissionSite] },
+  }));
+  is(got, "NOT_PROVED", "CONTRACT_NOT_WELL_DEFINED");
+  assert.deepEqual(got.obligations.filter(({ kind }) => kind === "invariant_entry" || kind === "well_formed")
+    .map(({ kind, state }) => [kind, state]), [["invariant_entry", "UNKNOWN"], ["well_formed", "REJECTED"]]);
+
+  const unrelated: UnjudgedObligation = {
+    ...invariant, id: "invariant_kept:0", kind: "invariant_kept", silverSpan: silver(10),
+  };
+  const mixed = decide(facts({
+    obligations: [POST, SRC, invariant, wellFormed, unrelated],
+    main: { ...main("verification_failure", [permission, undefinedRead,
+      error("invariant.not.preserved", 10, { reason: "assertion.false" })]), quantifiedPermissionSites: [permissionSite] },
+  }));
+  is(mixed, "NOT_PROVED", "OBLIGATION_REJECTED");
 });
 
 // M1 design "How a status is chosen": the two reasons with which Z3 says that it stopped looking.
@@ -563,6 +610,30 @@ test("an error must have the whole position of an obligation", () => {
 test("a precondition program without members says nothing", () => {
   const got = readPrecondition({ run: run("success", [], []), members: [] });
   assert.equal(got.kind, "tool_error");
+});
+
+test("only an insufficient-permission error inside a mapped quantified requires defers to the main proof", () => {
+  const quantifiedRequires = [{
+    member: "m_f",
+    silverSpan: { startLine: 10, startColumn: 3, endLine: 10, endColumn: 50 },
+  }];
+  const notWellFormed = (extra: Partial<RunnerError> = {}) => error("not.wellformed", 10, {
+    reason: "insufficient.permission", start: { line: 10, column: 15 }, end: { line: 10, column: 28 }, ...extra,
+  });
+  const read = (errors: RunnerError[]) => readPrecondition({
+    ...pre("verification_failure", errors), preconditionClauses: quantifiedRequires,
+  });
+
+  assert.equal(read([notWellFormed()]).kind, "not_shown");
+  for (const wrong of [
+    notWellFormed({ member: "m_other" }),
+    notWellFormed({ start: { line: 10, column: 2 } }),
+    notWellFormed({ reason: "assertion.false" }),
+    error("assignment.failed", 10, { reason: "insufficient.permission" }),
+  ]) {
+    assert.equal(read([wrong]).kind, "tool_error");
+  }
+  assert.equal(read([notWellFormed(), error("assignment.failed", 20)]).kind, "tool_error");
 });
 
 test("a run target whose status does not fit its reason code is an internal error", () => {
@@ -970,4 +1041,16 @@ test("a rejected contract_index ends as CONTRACT_NOT_WELL_DEFINED, and each elem
   const failed = main("verification_failure", [error("application.precondition", 6)]);
   is(decide(facts({ ...all, main: failed })), "NOT_PROVED", "CONTRACT_NOT_WELL_DEFINED");
   is(decide(facts({ ...all, divisions: [] })), "TOOL_ERROR", "RESULT_INCONSISTENT");
+});
+
+test("a rejected contract_range ends as CONTRACT_NOT_WELL_DEFINED, and a lost one is noticed", () => {
+  const RANGE: UnjudgedObligation = {
+    id: "contract_range:0", kind: "contract_range", clauseId: "ensures[0]", sourceSpan: SPAN, silverSpan: silver(6), origin: "contract",
+    sourceSha256: "a".repeat(64),
+  };
+  const all = { obligations: [POST, RANGE], needed: [], divisions: [needed(RANGE)] };
+  const failed = main("verification_failure", [error("application.precondition", 6)]);
+  is(decide(facts({ ...all, main: failed })), "NOT_PROVED", "CONTRACT_NOT_WELL_DEFINED");
+  is(decide(facts({ ...all, divisions: [] })), "TOOL_ERROR", "RESULT_INCONSISTENT");
+  is(decide(facts({ ...all, obligations: [POST] })), "TOOL_ERROR", "RESULT_INCONSISTENT");
 });

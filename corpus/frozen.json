@@ -2249,6 +2249,106 @@
    "id": "manifest",
    "sha256": "6c17812f349ff23fac85f8503f3fbd3cdad1f70ed71e6524f74ab680d3b6066d",
    "reason": "merged M6 array cases with existing operator and built-in corpus"
+  },
+  {
+   "id": "manifest",
+   "sha256": "d8aa7a2f95d663cc35c18c94b3c85161fdb64231977c53a2d0f83974bc08599c",
+   "reason": "Add verified scalar quantifier contract cases"
+  },
+  {
+   "id": "true-empty-range",
+   "sha256": "9b8cea1f509d6c213842d84a9bf710cc3c6e76440873208e12b71bf3c65d92bd",
+   "reason": "Add verified scalar quantifier contract cases"
+  },
+  {
+   "id": "false-empty-exists",
+   "sha256": "158dd64390636868bd1ae9bbe5eff16b068cb78dd07888941906d7b76d2a9d4a",
+   "reason": "Add verified scalar quantifier contract cases"
+  },
+  {
+   "id": "false-past-end-requires",
+   "sha256": "88b2dcde262f66e703483b26aa6bb4ceeaf8231c69bb9b8306785798b5cac377",
+   "reason": "Add verified scalar quantifier contract cases"
+  },
+  {
+   "id": "false-past-end-witness",
+   "sha256": "29d18106216d305bb5624afbe939c4c7803320c7c4c70059e940dc820fcffa68",
+   "reason": "Add verified scalar quantifier contract cases"
+  },
+  {
+   "id": "false-quantified-past-end",
+   "sha256": "900ccf266979a7536d7e18951a6266cf3b417df8fece0a5e1e9620d57e51a403",
+   "reason": "Add verified scalar quantifier contract cases"
+  },
+  {
+   "id": "true-nonempty-range",
+   "sha256": "bec1665c6550bd2c2ff27798cbd5db1555044a72926416a541c395e167f13e54",
+   "reason": "Add verified scalar quantifier contract cases"
+  },
+  {
+   "id": "true-nonempty-exists",
+   "sha256": "523395c81de60a1252e9c6873d63d87941babb13611e58580cd7f300e9c33ae0",
+   "reason": "Add verified scalar quantifier contract cases"
+  },
+  {
+   "id": "false-forall-first-element",
+   "sha256": "b520a9f148b7f5d8e3ca7562e6288668bc0b688af1e1dbea68875436abbfd894",
+   "reason": "Add verified scalar quantifier contract cases"
+  },
+  {
+   "id": "manifest",
+   "sha256": "ef785fb15350a51088544cc7af1b06bdf03c6142f1a9542280524edf2f9453e2",
+   "reason": "Record independent reviews of scalar quantifier cases"
+  },
+  {
+   "id": "manifest",
+   "sha256": "82e442f7530ba14346d876673209769c576d10c37440f17ad7733f51750a8d49",
+   "reason": "Add five probed loop quantifier cases"
+  },
+  {
+   "id": "true-fill",
+   "sha256": "ac80a8755bc5f53ef18f136ea93bb435698ed01e8bc481d7df0f359c77439d8f",
+   "reason": "Add five probed loop quantifier cases"
+  },
+  {
+   "id": "false-fill",
+   "sha256": "b43d4febea2bd9d31ec5ca0c7b4c483d1ae55564ee70cafd98c8911fb4cac486",
+   "reason": "Add five probed loop quantifier cases"
+  },
+  {
+   "id": "false-search",
+   "sha256": "572e6e479ea8a15752bc6a41f8b1797772c49ee192fd7564ae9aefeba23f5ed0",
+   "reason": "Add five probed loop quantifier cases"
+  },
+  {
+   "id": "true-max",
+   "sha256": "da081c143ff744915731ab338a97c92549f2973d760a308cdbd0447980360b64",
+   "reason": "Add five probed loop quantifier cases"
+  },
+  {
+   "id": "false-max",
+   "sha256": "8aba5d95a76ab5be3c4e30ff0f5a5ce9f0d9937bc4027c0f4590fe3394e5501c",
+   "reason": "Add five probed loop quantifier cases"
+  },
+  {
+   "id": "manifest",
+   "sha256": "c3bd68735c323be6291f9deb6fcf1e0f0dc83ab9bf873bb2de3e54e059e6a495",
+   "reason": "Add probed true-search case with index-integrality lemma"
+  },
+  {
+   "id": "true-search",
+   "sha256": "a5e330e7486ae6bb30d438a064e083be49f2c946e42a8d7fc440c74c49114895",
+   "reason": "Add probed true-search case with index-integrality lemma"
+  },
+  {
+   "id": "manifest",
+   "sha256": "48417a844df3497584dc518b7979128f1bcbf37cb0557cc11d4f12588d9af650",
+   "reason": "Record independent reviews of six scalar loop quantifier cases"
+  },
+  {
+   "id": "manifest",
+   "sha256": "cf12ef9105b0dc6a34c519a43e3ec41917765216106ae78bd620de2321771c9b",
+   "reason": "Preserve integrated quantifier corpus formatting"
   }
  ]
 }

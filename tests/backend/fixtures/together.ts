@@ -19,7 +19,7 @@ const remainder = readFileSync(new URL('../../../semantics/remainder.vpr', impor
 const axiomAt = remainder.indexOf('// Number::remainder.');
 const shifts = readFileSync(new URL('../../../semantics/bigint-shift.vpr', import.meta.url), 'utf8');
 const builtins = readFileSync(new URL('../../../semantics/builtins.vpr', import.meta.url), 'utf8');
-const arrays = ['array', 'index'].map((name) => readFileSync(new URL(`../../../semantics/${name}.vpr`, import.meta.url), 'utf8'));
+const arrays = ['array', 'index', 'quantifier'].map((name) => readFileSync(new URL(`../../../semantics/${name}.vpr`, import.meta.url), 'utf8'));
 const elements = readFileSync(new URL('../../../semantics/element.vpr', import.meta.url), 'utf8');
 const domainOf = (file: string) => file.slice(0, file.indexOf('\nfunction ') + 1);
 const functionsOf = (text: string) => [...text.matchAll(/^function (\w+)\([^]*?^}\n/gm)].map((found) => [found[1]!, found[0]] as const);

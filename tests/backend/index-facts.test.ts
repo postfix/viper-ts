@@ -29,6 +29,7 @@ const FACTS: Record<string, [string, string]> = {
   length: ['(bvule k top)', `(and (fp.eq (whole (of k)) (of k)) (fp.geq (of k) zero) (fp.leq (of k) (of top))
     (= (ix (of k)) k) (= (fp.lt zero (of k)) (bvult #x0000000000000000 k)))`],
   whole: ['(and (fp.eq (whole x) x) (fp.geq x zero) (fp.leq x (of top)))', '(rep x)'],
+  repWhole: ['(rep x)', '(fp.eq (whole x) x)'],
   wholeZero: ['(fp.eq x zero)', '(= (ix x) #x0000000000000000)'],
   compare: ['(and (rep x) (bvule k top))', '(and (= (fp.lt x (of k)) (bvult (ix x) k)) (= (fp.leq x (of k)) (bvule (ix x) k)))'],
 };
@@ -70,6 +71,7 @@ function js_ix_whole(x: JSNumber): Bool
   ensures result
   ensures js_num_eq(js_math_trunc(x), x) && js_num_geq(x, js_num(js_bits64(0))) && js_num_leq(x, js_num(js_bits64(4751297606873776128))) ==> js_ix_rep(x)
   ensures js_num_eq(x, js_num(js_bits64(0))) ==> js_to_index(x) == 0
+  ensures js_ix_rep(x) ==> js_num_eq(js_math_trunc(x), x)
 function js_ix_compare(x: JSNumber, n: Int): Bool
   ensures result
   ensures js_ix_rep(x) && 0 <= n && n <= 4294967295 ==> js_num_lt(x, js_of_index(n)) == (js_to_index(x) < n) && js_num_leq(x, js_of_index(n)) == (js_to_index(x) <= n)

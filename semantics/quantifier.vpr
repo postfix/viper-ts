@@ -1,0 +1,5 @@
+function js_ix_bound(x: JSNumber): Int
+  requires js_ix_rep(x)
+{
+  js_to_index(x)
+}

@@ -32,6 +32,7 @@ function mustBeSkipped(e: Expression): boolean {
     // A literal is only the whole value of a variable, never an operand.
     case 'allocate':
     case 'array-literal': throw new TypeError('a literal inside an expression');
+    case 'quantifier': throw new TypeError('a quantifier in a body');
     case 'call': return true;
   }
 }
@@ -127,6 +128,7 @@ export function inTemporaries(body: Statement[]): { body: Statement[]; temporari
       case 'call':
         operation = { ...e, arguments: e.arguments.map((argument) => value(argument, out)) };
         break;
+      case 'quantifier': throw new TypeError('a quantifier in a body');
     }
     const { variable, read } = temporary(operation);
     out.push(assign(variable, operation));

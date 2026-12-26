@@ -78,6 +78,10 @@
   {
    "id": "heap.array",
    "gate": "closed"
+  },
+  {
+   "id": "contract.quantifier",
+   "gate": "closed"
   }
  ],
  "evidence": {

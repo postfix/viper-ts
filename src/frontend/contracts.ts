@@ -5,11 +5,12 @@ import {
   type ParenthesizedExpression, type PropertyAccessExpression, type SourceFile,
 } from 'typescript/ast';
 import { serverFS, type FileSystemCallbacks } from 'typescript/fs';
-import { ruleOn } from '../lower/lower.ts';
+import { quantifierOf, ruleOn } from '../lower/lower.ts';
 import { JsonInputError, loadSchema, parseProjectJson } from '../json.ts';
 import type { Nullish, ValueType } from '../values.ts';
 import { constantRules, type Constant, type ConstantUse } from './constants.ts';
 import { covers } from './effects.ts';
+import { quantifiers } from './quantifiers.ts';
 import { PADDING } from './precheck.ts';
 import { clientOptions, type CompilerStart } from '../confine.ts';
 import { watched, type ProjectTarget } from './project.ts';
@@ -201,6 +202,8 @@ interface Names {
   element(root: string, insideOld: boolean): string | undefined;
   /** What a name that `type` does not have means, when it is a variable of a module. */
   constant(name: string): ConstantUse | undefined;
+  /** Whether a function or a variable of a module has the name of a form that the clause calls. */
+  taken(name: string): boolean;
 }
 
 /** The content rules. Every rejection is INVALID_CONTRACT for the target. checkEffects comes first. */
@@ -235,9 +238,10 @@ export function checkClauses(
   // With such a parameter the two words are ambiguous, so no clause is read.
   const reserved = ['result', 'old'].find((name) => types.has(name));
   if (reserved) return { rejections: [{ clause: null, message: `a parameter cannot be named ${reserved}` }], rules: [], places, constants: read };
-  const check = (clause: Clause, scope: Omit<Names, 'constant'>) => {
+  const check = (clause: Clause, scope: Omit<Names, 'constant' | 'taken'>) => {
     const names: Names = {
       ...scope,
+      taken: (name) => moduleNames?.get(clause)?.has(`${name}()`) === true,
       constant(name) {
         const found = moduleNames?.get(clause)?.get(name);
         if (found && !('problem' in found)) read.set(clause, (read.get(clause) ?? new Map()).set(name, found));
@@ -274,7 +278,7 @@ export function checkClauses(
       continue;
     }
     const scope = new Map(found.scope.filter((name) => !name.hidden).map((name) => [name.name, name]));
-    const names: Omit<Names, 'constant'> = {
+    const names: Omit<Names, 'constant' | 'taken'> = {
       // In `old`, only a parameter, with its value and fields at entry. Otherwise the present value.
       type: (name, insideOld) => {
         const local = scope.get(name);
@@ -300,6 +304,12 @@ export function checkClauses(
 
   function checkClause(expression: Expression, names: Names, reject: (message: string) => void): void {
     const checks = { count: 0 };
+    const forms = quantifiers(expression, {
+      type: (name) => names.type(name, false),
+      result: names.result ? staticType(returnType, returnNullable) : undefined,
+      constant: (name) => names.constant(name),
+      taken: (name) => names.taken(name),
+    }, reject);
     const context = (insideOld: boolean): ExpressionContext => ({
       used,
       checks,
@@ -326,6 +336,8 @@ export function checkClauses(
       rejectType: (_, message) => reject(message),
       identifier(node: Identifier) {
         const { text } = node;
+        const bound = forms.identifier(node, checks);
+        if (bound) return bound.type;
         if (text === 'result') {
           if (names.result && !insideOld) return staticType(returnType, returnNullable);
           reject('result is not allowed here');
@@ -373,6 +385,8 @@ export function checkClauses(
       call(node: CallExpression, depth: number) {
         const { expression: callee, arguments: args } = node;
         const [argument] = args;
+        const form = quantifierOf(callee);
+        if (form) return forms.call(context(insideOld), node, form, depth);
         if (!names.old || insideOld || callee.kind !== SyntaxKind.Identifier || (callee as Identifier).text !== 'old' ||
           args.length !== 1) {
           reject('the only call is old(expression), in ensures or an invariant and not inside old');
@@ -388,13 +402,55 @@ export function checkClauses(
   }
 }
 
+// The names that a clause uses, and the forms that it calls. A bound name is not looked up in its condition, and
+// `forall` and `exists` not where they are called.
+function namesOf(expression: Expression): { names: Set<string>; forms: Set<string> } {
+  const names = new Set<string>();
+  const forms = new Set<string>();
+  type Binder = { name: string; wasBound: boolean };
+  type ScopeChange = { scope: 'enter' | 'leave'; binder: Binder };
+  // Without recursion or copying each outer binder into every nested scope.
+  const bound = new Set<string>();
+  const todo: (Node | ScopeChange)[] = [expression];
+  for (let next = todo.pop(); next; next = todo.pop()) {
+    if ('scope' in next) {
+      if (next.scope === 'enter') bound.add(next.binder.name);
+      else if (!next.binder.wasBound) bound.delete(next.binder.name);
+      continue;
+    }
+    const node = next;
+    if (node.kind === SyntaxKind.Identifier) {
+      const { text } = node as Identifier;
+      if (!bound.has(text)) names.add(text);
+      continue;
+    }
+    if (node.kind === SyntaxKind.CallExpression) {
+      const { expression: callee, arguments: args } = node as CallExpression;
+      const form = quantifierOf(callee);
+      const [first, start, end, condition] = args;
+      if (form) {
+        forms.add(form);
+        if (args.length === 4 && first!.kind === SyntaxKind.Identifier) {
+          const binder = { name: (first as Identifier).text, wasBound: bound.has((first as Identifier).text) };
+          todo.push(first!, start!, end!, { scope: 'leave', binder }, condition!, { scope: 'enter', binder });
+        } else for (const argument of args) todo.push(argument);
+        continue;
+      }
+    }
+    node.forEachChild((child) => { todo.push(child); });
+  }
+  names.delete('result');
+  names.delete('old');
+  return { names, forms };
+}
+
 /**
  * What the names of each clause mean when they are variables of modules (design "Module constants", "Names"): the
  * names as the compiler resolves them at the function, or at the loop for an invariant. `result` and `old` never
  * name a constant. Call inside OpenProject.analyze().
  */
 export async function namedConstants(
-  target: Pick<ProjectTarget, 'node' | 'constantsNamed'>, contract: Pick<TargetContract, 'requires' | 'ensures' | 'invariants'>,
+  target: Pick<ProjectTarget, 'node' | 'constantsNamed' | 'valuesNamed'>, contract: Pick<TargetContract, 'requires' | 'ensures' | 'invariants'>,
   parsed: Map<Clause, ParsedClause>, loops: readonly LoopCheck[], functionValues = false,
 ): Promise<Map<Clause, ReadonlyMap<string, ConstantUse>>> {
   const found = new Map<Clause, ReadonlyMap<string, ConstantUse>>();
@@ -402,16 +458,13 @@ export async function namedConstants(
     for (const clause of clauses) {
       const one = parsed.get(clause)!;
       if ('problem' in one) continue;
-      const names = new Set<string>();
-      // Without recursion, as expressions nest freely.
-      const todo: Node[] = [one.expression];
-      for (let node = todo.pop(); node; node = todo.pop()) {
-        if (node.kind === SyntaxKind.Identifier) names.add((node as Identifier).text);
-        node.forEachChild((child) => { todo.push(child); });
+      const { names, forms } = namesOf(one.expression);
+      const uses = new Map(names.size > 0 ? await target.constantsNamed([...names], at, functionValues) : []);
+      // Under a key that is no name: what a clause cannot use as a form because something else has its name.
+      for (const name of forms.size > 0 ? await target.valuesNamed([...forms], at) : []) {
+        uses.set(`${name}()`, { problem: `${name} names a function or a variable` });
       }
-      names.delete('result');
-      names.delete('old');
-      if (names.size > 0) found.set(clause, await target.constantsNamed([...names], at, functionValues));
+      if (uses.size > 0) found.set(clause, uses);
     }
   };
   await read([...contract.requires, ...contract.ensures], target.node);

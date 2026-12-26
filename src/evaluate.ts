@@ -3,6 +3,8 @@
 // An expression over numbers always has a value.
 import type { HeapObject, Input, InputObject } from "./evidence/input.ts";
 import type { BinaryOperator, Clause, Expression, Variable } from "./lower/ir.ts";
+import { integralConstant } from "./lower/lengths.ts";
+import { quantifiersOf, type Quantified } from "./lower/quantifiers.ts";
 import { baseOf, isArray, isTagged, numberOf, stringOf, type ScalarType, type Value } from "./values.ts";
 
 // An object of an input: its fields at entry, and those that "current" means, which are the same in requires
@@ -218,6 +220,8 @@ export interface Environment {
   allocate?(fields: ReadonlyMap<string, Concrete>): RecordObject;
   /** Told why an expression has no value. Left out, the expression is undefined. */
   noValue?(why: "division-by-zero" | "negative-exponent" | "too-large" | "no-value"): never;
+  /** Inside a quantifier: its keys, by the index of the bound variable. */
+  keys?: readonly bigint[];
 }
 
 // A clause reads only parameters and the result: `inputs` are the arguments in parameter order, `result` the
@@ -284,6 +288,12 @@ export function evaluate(expression: Expression, environment: Environment, work:
     }
     case "binary": {
       const { operator } = expression;
+      // With a bound name both sides are integers, as they are in the proof.
+      if (ORDER[operator] && (isBound(expression.left) || isBound(expression.right))) {
+        const one = integer(expression.left, environment, work);
+        const other = integer(expression.right, environment, work);
+        return one === undefined || other === undefined ? undefined : ORDER[operator](one, other);
+      }
       const left = value(expression.left);
       if (left === undefined) return undefined;
       // The right side is read only when JavaScript would read it.
@@ -310,6 +320,7 @@ export function evaluate(expression: Expression, environment: Environment, work:
       if (!fitsType(read, expression.type)) throw new Error(`No ${expression.type} field ${expression.field} in a clause`);
       return sized(typeof read === "bigint" ? bounded(read) : read);
     }
+    case "quantifier": return quantified(expression, environment, work);
     case "array-literal": {
       // A clause cannot create an object.
       if (!environment.allocate) throw new TypeError("A clause creates an object");
@@ -340,6 +351,144 @@ export function evaluate(expression: Expression, environment: Environment, work:
       }
       return environment.call(expression.callee, args);
     }
+  }
+}
+
+const ORDER: Partial<Record<BinaryOperator, (a: bigint, b: bigint) => boolean>> = {
+  "===": (a, b) => a === b, "!==": (a, b) => a !== b,
+  "<": (a, b) => a < b, "<=": (a, b) => a <= b, ">": (a, b) => a > b, ">=": (a, b) => a >= b,
+};
+
+const isBound = (e: Expression) => e.kind === "variable" && e.variable.kind === "bound";
+
+// The largest array index that a number variable can stand for.
+const LARGEST = 4_294_967_295;
+
+// The value of a range bound, or of a side that a bound name is compared with. It is computed with BigInt. A
+// number variable must be a whole number from 0 to LARGEST, as the proof needs of it.
+function integer(e: Expression, environment: Environment, work: Work): bigint | undefined {
+  work.charge(1);
+  const constant = integralConstant(e);
+  if (constant !== undefined) return constant;
+  if (e.kind === "binary") {
+    const left = integer(e.left, environment, work);
+    const right = integer(e.right, environment, work);
+    if (left === undefined || right === undefined) return undefined;
+    return e.operator === "+" ? left + right : left - right;
+  }
+  if (e.kind === "variable" && e.variable.kind === "bound") return environment.keys![e.variable.index];
+  const value = evaluate(e, environment, work) as number | undefined;
+  if (value === undefined) return undefined;
+  if (e.kind === "variable" && !(Number.isInteger(value) && value >= 0 && value <= LARGEST)) {
+    environment.noValue?.("no-value");
+    return undefined;
+  }
+  return BigInt(value);
+}
+
+// Gives `tuple` each choice of keys of the ranges, in ascending order, as `environment.keys`. False when a bound
+// has no value.
+// Each key costs a unit of work, so that every walk over a range ends, also one that evaluates nothing for a key.
+// A `tuple` that returns true ends the walk.
+function eachKey({ ranges }: Quantified, environment: Environment, work: Work, tuple: (inner: Environment) => boolean | void): boolean {
+  const keys: bigint[] = [];
+  const inner: Environment = {
+    ...environment,
+    keys,
+    variable: (v) => (v.kind === "bound" ? Number(keys[v.index]) : environment.variable(v)),
+  };
+  let known = true;
+  // True to end the walk.
+  const walk = (depth: number): boolean => {
+    const range = ranges[depth];
+    if (!range) return tuple(inner) === true;
+    const start = integer(range.start, inner, work);
+    const end = integer(range.end, inner, work);
+    if (start === undefined || end === undefined) {
+      known = false;
+      return false;
+    }
+    for (let key = start; key < end; key++) {
+      work.charge(1);
+      keys[depth] = key;
+      if (walk(depth + 1)) return true;
+    }
+    return false;
+  };
+  walk(0);
+  return known;
+}
+
+// Every key is evaluated: with no value for one of them the quantifier has none, whatever the others give.
+// `failing` gets the keys at which the condition of a forall is false first.
+function quantified(e: Quantified, environment: Environment, work: Work, failing?: (keys: readonly bigint[]) => void): boolean | undefined {
+  const all = e.quantifier === "forall";
+  let holds = all;
+  let known = true;
+  const bounded = eachKey(e, environment, work, (inner) => {
+    const found = evaluate(e.body, inner, work);
+    if (found === undefined) known = false;
+    else if (found !== all) {
+      if (all && holds) failing?.(inner.keys!);
+      holds = !all;
+    }
+  });
+  return bounded && known ? holds : undefined;
+}
+
+// Why a part of a clause is false, when a quantifier is why. Only for a part that is false.
+function causeOf(e: Expression, environment: Environment, work: Work): string | undefined {
+  if (e.kind === "quantifier") {
+    const names = e.ranges.map(({ variable }) => variable.name);
+    if (e.quantifier === "forall") {
+      let keys: readonly bigint[] = [];
+      quantified(e, environment, work, (found) => { keys = [...found]; });
+      return `for ${names.map((name, i) => `${name} = ${keys[i]}`).join(", ")}`;
+    }
+    const [first, second] = names;
+    const [start, end] = [e.ranges[0]!.start, e.ranges[0]!.end].map((bound) => integer(bound, environment, work));
+    return `for every ${first} from ${start} to below ${end}${second ? ` and every ${second} in its range` : ""}`;
+  }
+  const cause = (part: Expression) => causeOf(part, environment, work);
+  const holds = (part: Expression) => evaluate(part, environment, work);
+  if (e.kind === "conditional") return cause(holds(e.condition) ? e.whenTrue : e.whenFalse);
+  if (e.kind !== "binary") return undefined;
+  if (e.operator === "&&") return cause(holds(e.left) === false ? e.left : e.right);
+  if (e.operator === "||") return cause(e.left) ?? cause(e.right);
+  return undefined;
+}
+
+/**
+ * `ensures[0] is false for i = 3`, for a clause that is false because of a quantifier. Nothing when `work` runs out:
+ * the reason is found by evaluating parts again, which can be much more work than the clause itself.
+ */
+export function falseAt({ id, expression }: Clause, values: readonly Operand[], work: Work, result?: Concrete): string | undefined {
+  if (quantifiersOf(expression).length === 0) return undefined;
+  const environment = clauseEnvironment(values, result);
+  try {
+    if (evaluate(expression, environment, work) !== false) return undefined;
+    const cause = causeOf(expression, environment, work);
+    return cause && `${id} is false ${cause}`;
+  } catch (error) {
+    if (error instanceof OutOfWork) return undefined;
+    throw error;
+  }
+}
+
+/** Whether some precondition has a quantifier and on this input every range of every one of them is empty. */
+export function emptyPreconditions(requires: readonly Clause[], input: Input, work: Work = new Work()): boolean {
+  const found = requires.flatMap(({ expression }) => quantifiersOf(expression));
+  if (found.length === 0) return false;
+  try {
+    const environment = clauseEnvironment(argumentsOf(input, undefined, work), undefined);
+    return found.every((one) => {
+      let keys = false;
+      return eachKey(one, environment, work, () => (keys = true)) && !keys;
+    });
+  } catch (error) {
+    // Past the limit of work nothing is said.
+    if (error instanceof OutOfWork) return false;
+    throw error;
   }
 }
 

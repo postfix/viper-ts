@@ -8,12 +8,12 @@ import type { FileInput } from "./evidence/input.ts";
 import {
   effectObligationsFit, exitCode, explainObligation, ADDED_KINDS, sharedPosition,
   type Claim, type Diagnostic, type NonVacuity, type Obligation, type ReasonCode, type Replay, type SourcePosition,
-  type Status, type OlderVersion,
+  type Status, type OlderVersion, type ViperPosition,
 } from "./evidence/receipt.ts";
 import type { TraceReport } from "./evidence/trace.ts";
 import type { InvariantEntry } from "./frontend/contracts.ts";
 import type { LoopCheck } from "./frontend/subset.ts";
-import { judgeProof, preconditionErrors } from "./silver/obligations.ts";
+import { judgeProof, preconditionErrors, type QuantifiedPermissionSite } from "./silver/obligations.ts";
 import { withoutFolders } from "./terminal.ts";
 import { stableStringify } from "./json.ts";
 import { isNullish, VALUE_TYPES, type Value, type ValueType } from "./values.ts";
@@ -91,7 +91,12 @@ export function runDecision(targets: readonly Outcomes[]): Outcomes {
 }
 
 // One run of a Viper program, with every method and function that the program has.
-export interface ProgramRun { run: RunnerRun; members: string[] }
+export interface ProgramRun {
+  run: RunnerRun;
+  members: string[];
+  preconditionClauses?: { member: string; silverSpan: ViperPosition }[];
+  quantifiedPermissionSites?: QuantifiedPermissionSite[];
+}
 
 export interface ToolFailure { reasonCode: "RUNNER_FAILED" | "RESULT_INCONSISTENT" | "CONFINEMENT_FAILED"; message: string }
 
@@ -136,7 +141,7 @@ export function readPrecondition(program: ProgramRun): Precondition {
   if (outcome === "timeout" || outcome === "out_of_memory") return { kind: "limit", limit: outcome };
   if (outcome === "success") return { kind: "impossible" };
   const { errors } = result!;
-  const [other] = preconditionErrors(errors);
+  const [other] = preconditionErrors(errors, program.preconditionClauses);
   if (other !== undefined) return { kind: "tool_error", ...inconsistent(`Unexpected error in the precondition program: ${other.kind}`) };
   return { kind: "not_shown", counterexamples: counterexamplesOf(errors) };
 }
@@ -160,7 +165,7 @@ export function readMainProof(program: ProgramRun, obligations: readonly Unjudge
   const own = ({ member }: RunnerError) => member === null || program.members.includes(member);
   const read = receiptVersion === 2 ? errors.map(({ reasonUnknown: _, ...error }): RunnerError => error) : errors;
   const judged = judgeProof(obligations.map((obligation): Obligation => ({ ...obligation, state: "NOT_RUN" })),
-    { outcome, result: result && { ...result, errors: read.filter(own) } });
+    { outcome, result: result && { ...result, errors: read.filter(own) } }, program.quantifiedPermissionSites);
   const stray = read.find((error) => !own(error) || judged.unmatched.includes(error));
   const failure = unfit ?? (stray ? inconsistent(`The error ${stray.kind} belongs to no obligation`) : null);
   const failed = judged.obligations.some(({ state, gaveUp }) => state === "REJECTED" || gaveUp);
@@ -413,7 +418,7 @@ export function decide(facts: Facts): Decision {
   const refused = obligations.filter(({ kind, state }) => state === "REJECTED" && kind !== "precondition_admission");
   if (refused.length > 0) {
     const ofClause = ({ kind, clauseId }: Obligation) =>
-      kind === "contract_division" || kind === "contract_exponent" || kind === "contract_index" || kind === "well_formed" || (kind === "narrowing" && clauseId !== undefined);
+      kind === "contract_division" || kind === "contract_exponent" || kind === "contract_index" || kind === "contract_range" || kind === "well_formed" || (kind === "narrowing" && clauseId !== undefined);
     if (refused.every(ofClause)) return end("CONTRACT_NOT_WELL_DEFINED");
     // A fact of the translation that Silicon did not find can be why another obligation fails, so it is always said.
     const ours = refused.filter(({ kind }) => kind === "translation_check").map(({ sourceSpan }) => ({
@@ -452,7 +457,7 @@ export function decide(facts: Facts): Decision {
   const closure = closureProblem(facts, obligations);
   if (closure !== undefined) return disagree(closure);
   const divided = obligations.filter(({ kind }) => kind === "source_division" || kind === "contract_division" ||
-    kind === "source_exponent" || kind === "contract_exponent" || kind === "contract_index" || kind === "narrowing");
+    kind === "source_exponent" || kind === "contract_exponent" || kind === "contract_index" || kind === "contract_range" || kind === "narrowing");
   if (!isDeepStrictEqual(sorted(divided), sorted(facts.divisions))) {
     return disagree("The obligations are not one for each division and remainder of the body and the clauses");
   }

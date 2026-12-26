@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 2,
+  "targets": [
+    {
+      "file": "src.ts",
+      "symbol": "f",
+      "requires": [
+        "a.length > 0"
+      ],
+      "ensures": [
+        "forall(k, 0, a.length, a[k] <= result)",
+        "exists(k, 0, a.length, a[k] === result)"
+      ],
+      "effects": [
+        {
+          "root": "a",
+          "elements": true,
+          "mode": "read"
+        }
+      ],
+      "invariants": [
+        {
+          "loop": {
+            "startByte": 73,
+            "endByte": 138
+          },
+          "clauses": [
+            "i >= 1",
+            "i <= a.length",
+            "forall(k, 0, i, a[k] <= m)",
+            "exists(k, 0, i, a[k] === m)"
+          ]
+        }
+      ]
+    }
+  ]
+}

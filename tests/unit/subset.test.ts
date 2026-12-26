@@ -460,6 +460,7 @@ test('with one gate closed at a time, a function is read unless it needs that ca
     'scalar.number-remainder': every,
     'scalar.bigint-power': every,
     'heap.array': every,
+    'contract.quantifier': every,
   };
   assert.deepEqual(Object.keys(without).sort(), [...ALL_CAPABILITIES].sort());
   for (const [closed, names] of Object.entries(without)) {

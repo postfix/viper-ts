@@ -83,6 +83,7 @@ function useOf(fn: FunctionIr, loop: Loop): Use {
       case 'element': return [e.array, e.index].forEach(expression);
       case 'binary': return [e.left, e.right].forEach(expression);
       case 'conditional': return [e.condition, e.whenTrue, e.whenFalse].forEach(expression);
+      case 'quantifier': return [...e.ranges.flatMap(({ start, end }) => [start, end]), e.body].forEach(expression);
       case 'field':
         touched.add(e.field);
         return;
@@ -296,6 +297,7 @@ function clauseReads(loop: Loop): Map<string, Set<Variable>> {
       case 'element': return [e.array, e.index].forEach(expression);
       case 'binary': return [e.left, e.right].forEach(expression);
       case 'conditional': return [e.condition, e.whenTrue, e.whenFalse].forEach(expression);
+      case 'quantifier': return [...e.ranges.flatMap(({ start, end }) => [start, end]), e.body].forEach(expression);
       case 'field':
         if (e.object.kind !== 'parameter') reads.set(e.field, (reads.get(e.field) ?? new Set()).add(e.object));
         return;
