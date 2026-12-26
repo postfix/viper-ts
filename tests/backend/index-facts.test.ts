@@ -41,24 +41,50 @@ for (const step of STEPS) {
   FACTS[`sub ${step} below zero`] = [`(and (rep x) (bvult (ix x) ${by}))`, `(fp.lt ${difference} zero)`];
 }
 
-test('each fact about array keys holds in the pinned Z3', LIMIT, () => {
-  const queries = Object.values(FACTS)
-    .map(([premise, conclusion]) => `(push)\n(assert ${premise})\n(assert (not ${conclusion}))\n(check-sat)\n(pop)\n`);
-  const answered = execFileSync(hostTools().z3Path, ['-smt2', '-in'],
-    { input: DEFINITIONS + queries.join(''), encoding: 'utf8', timeout: 800_000 }).trim().split('\n');
-  assert.deepEqual(Object.keys(FACTS).map((name, i) => [name, answered[i]]), Object.keys(FACTS).map((name) => [name, 'unsat']));
-  // A premise that nothing satisfies would make its query say nothing.
-  const premises = Object.values(FACTS).map(([premise]) => `(push)\n(assert ${premise})\n(check-sat)\n(pop)\n`);
-  const met = execFileSync(hostTools().z3Path, ['-smt2', '-in'],
-    { input: DEFINITIONS + premises.join(''), encoding: 'utf8', timeout: 800_000 }).trim().split('\n');
-  assert.deepEqual(met, premises.map(() => 'sat'));
-});
+// One run of Z3 for each fact, with no clock of its own: a busy computer makes it slower, never wrong.
+const answers = (queries: string) =>
+  execFileSync(hostTools().z3Path, ['-smt2', '-in'], { input: DEFINITIONS + queries, encoding: 'utf8' }).trim().split('\n');
+
+for (const [name, [premise, conclusion]] of Object.entries(FACTS)) {
+  test(`the fact about array keys holds in the pinned Z3: ${name}`, LIMIT, () => {
+    // The first query is the fact. The second says that something satisfies its premise: else the first says nothing.
+    assert.deepEqual(answers(`(push)\n(assert ${premise})\n(assert (not ${conclusion}))\n(check-sat)\n(pop)\n` +
+      `(push)\n(assert ${premise})\n(check-sat)\n(pop)\n`), ['unsat', 'sat']);
+  });
+}
+
+// The whole file, so that no premise or conclusion changes without the question that is asked about it. A change of
+// a fact is made here and in the file, and its query above is changed with it.
+const FILE = `domain JSIndex {
+  function js_of_index(k: Int): JSNumber
+  function js_to_index(x: JSNumber): Int
+}
+define js_ix_rep(x) (js_num_eq(x, js_of_index(js_to_index(x))) && 0 <= js_to_index(x) && js_to_index(x) <= 4294967295)
+function js_ix_literal(k: Int): Bool
+  ensures result
+  ensures 0 <= k && k <= 4294967295 ==> js_of_index(k) == js_num_u(js_bits64(k)) && js_to_index(js_of_index(k)) == k
+function js_ix_length(n: Int): Bool
+  ensures result
+  ensures 0 <= n && n <= 4294967295 ==> js_num_eq(js_math_trunc(js_of_index(n)), js_of_index(n)) && js_num_geq(js_of_index(n), js_num(js_bits64(0))) && js_num_leq(js_of_index(n), js_num(js_bits64(4751297606873776128))) && js_to_index(js_of_index(n)) == n && js_num_lt(js_num(js_bits64(0)), js_of_index(n)) == (0 < n)
+function js_ix_whole(x: JSNumber): Bool
+  ensures result
+  ensures js_num_eq(js_math_trunc(x), x) && js_num_geq(x, js_num(js_bits64(0))) && js_num_leq(x, js_num(js_bits64(4751297606873776128))) ==> js_ix_rep(x)
+  ensures js_num_eq(x, js_num(js_bits64(0))) ==> js_to_index(x) == 0
+function js_ix_compare(x: JSNumber, n: Int): Bool
+  ensures result
+  ensures js_ix_rep(x) && 0 <= n && n <= 4294967295 ==> js_num_lt(x, js_of_index(n)) == (js_to_index(x) < n) && js_num_leq(x, js_of_index(n)) == (js_to_index(x) <= n)
+function js_ix_add(x: JSNumber, k: Int): Bool
+  ensures result
+  ensures js_ix_rep(x) && 0 <= k && js_to_index(x) + k <= 4294967295 ==> js_ix_rep(js_num_add(x, js_of_index(k))) && js_to_index(js_num_add(x, js_of_index(k))) == js_to_index(x) + k
+function js_ix_sub(x: JSNumber, k: Int): Bool
+  ensures result
+  ensures js_ix_rep(x) && 0 <= k && k <= js_to_index(x) ==> js_ix_rep(js_num_sub(x, js_of_index(k))) && js_to_index(js_num_sub(x, js_of_index(k))) == js_to_index(x) - k
+  ensures js_ix_rep(x) && js_to_index(x) < k && k <= 4294967295 ==> js_num_lt(js_num_sub(x, js_of_index(k)), js_num(js_bits64(0)))
+`;
 
 test('the facts of the file are those that are asked, and Node has each at the ends of the range', () => {
   const text = readFileSync(new URL('../../semantics/index.vpr', import.meta.url), 'utf8');
-  assert.deepEqual([...text.matchAll(/^function (js_ix_\w+)/gm)].map((found) => found[1]),
-    ['literal', 'length', 'whole', 'compare', 'add', 'sub'].map((name) => `js_ix_${name}`));
-  assert.equal(text.match(/^ {2}ensures /gm)?.length, 14);
+  assert.equal(text, FILE);
   const rep = (x: number) => Number.isInteger(x) && x >= 0 && x <= MAX;
   for (const x of [0, -0, 1, 2 ** 31, MAX - 1, MAX]) {
     assert.ok(rep(x) && Math.trunc(x) === x && x >>> 0 === x + 0 && (0 < x) === (0 < x >>> 0), String(x));
