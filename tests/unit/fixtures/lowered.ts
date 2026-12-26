@@ -77,7 +77,7 @@ async function run(
           assert.deepEqual(check.rejections, [], contract.symbol);
           const returnType = check.returnType!;
           assert.deepEqual(checkEffects(contract, check.parameters, check.records), [], contract.symbol);
-          const clauses = checkClauses(contract, { parameters: check.parameters, returnType, ...(check.math && { math: true }) }, parsed);
+          const clauses = checkClauses(contract, { parameters: check.parameters, returnType, ...(check.returnNullable && { returnNullable: check.returnNullable }), ...(check.math && { math: true }) }, parsed);
           assert.deepEqual(clauses.rejections, []);
           const signature = {
             parameters: check.parameters, returnType, fields: check.fields,
