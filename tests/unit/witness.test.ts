@@ -292,7 +292,8 @@ test("limitReached is true when the 1,000th candidate is the first that fits", a
   const types = Array<ValueType>(10).fill("boolean");
   for (const [index, limitReached] of [[998, false], [999, true]] as const) {
     const wanted = every[index]!.map((position) => position === 0);
-    const requires = wanted.map((value, i) => bin("===", read(parameter(i, "boolean")), lit(value)));
+    // A disjunction, so that the search does not take the values out of the lists and tries the input at `index`.
+    const requires = wanted.map((value, i) => bin("||", bin("===", read(parameter(i, "boolean")), lit(value)), lit(false)));
     const got = await findInput(func(types, { requires }), [], [], runner("success").run);
     assert.deepEqual(got.nonVacuity, { method: "candidate", status: "witness_found", witness: wanted.map(bool), limitReached });
   }
