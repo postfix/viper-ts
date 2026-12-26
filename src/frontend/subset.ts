@@ -80,6 +80,8 @@ export interface FunctionCheck {
   constants?: ReadonlyMap<number, Constant>;
   /** By the position of its name, each local that is declared with a type that limits or widens its values. */
   localDomains?: ReadonlyMap<number, Declared>;
+  /** With arrays open, the element accesses of the body, when it has some: the clauses count to the same limit. */
+  elementAccesses?: number;
   /** The modeled fields of the target, in their order. */
   fields: Field[];
   /** The type of each record parameter, by its name. */
@@ -126,6 +128,19 @@ const MAX_LOOP_RECORDS = 256;
 // M6 design "Limits of one target": the array parameters and variables of one function.
 const MAX_ARRAYS = 16;
 const MAX_LITERAL_ELEMENTS = 32;
+export const MAX_ELEMENT_ACCESSES = 200;
+export const TOO_MANY_ACCESSES = `more than ${MAX_ELEMENT_ACCESSES} element accesses in the body and the clauses`;
+
+/** The element accesses that are written below `node`. */
+export function elementAccesses(node: Node): number {
+  let found = 0;
+  const waiting = [node];
+  for (let next = waiting.pop(); next; next = waiting.pop()) {
+    if (next.kind === SyntaxKind.ElementAccessExpression) found++;
+    next.forEachChild((child) => { waiting.push(child); });
+  }
+  return found;
+}
 // Design limit "Rejections listed for one target": a receipt could not hold hundreds of thousands.
 const MAX_REJECTIONS = 100;
 
@@ -1284,7 +1299,8 @@ async function checkStatement(walk: Walk, node: Statement, scope: Scope, depth: 
         else checkCall(walk, expression as CallExpression, scope, depth);
         return;
       }
-      const forms = 'the only supported expression statements are calls, assignments with = to a variable or a field, ' +
+      const targets = walk.arraysOpen ? 'to a variable, a field or an element of an array' : 'to a variable or a field';
+      const forms = `the only supported expression statements are calls, assignments with = ${targets}, ` +
         'and ++, --, +=, -=, *=, /=, %=, &&= and ||= on them';
       const update = updateOf(expression);
       if (update) return checkUpdate(walk, node, expression, update, scope, depth, forms);
@@ -1343,6 +1359,8 @@ export async function checkFunction(
     rules: [], parameters: [], returnType: null, fields: [], records: new Map(), places: new Map(), loops: [],
   });
   if (fn.end - start > MAX_FUNCTION_LENGTH) return overLimit(`the function is longer than ${MAX_FUNCTION_LENGTH} UTF-16 units`);
+  const accesses = extensions.arrays ? elementAccesses(fn) : 0;
+  if (accesses > MAX_ELEMENT_ACCESSES) return overLimit(TOO_MANY_ACCESSES);
   if (contract.effects.length > MAX_EFFECTS) return overLimit(`the contract has more than ${MAX_EFFECTS} effects`);
   const known: Known = new Map();
   const readTypes: ReadTypes = new Map();
@@ -1614,6 +1632,7 @@ export async function checkFunction(
     ({ reasonCode: reasonCode!, message: `${more} more rejections are not listed`, range: { start, end: fn.end } }));
   const [firstMath] = walk.maths.values();
   return {
+    ...(accesses > 0 && { elementAccesses: accesses }),
     reasonCode,
     rejections,
     rules: [...rulesUsed].sort(),

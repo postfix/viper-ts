@@ -143,3 +143,17 @@ test('a constant that the source gives as a length is written as a key', LIMIT, 
   assert.match(text, /\n  assert js_ix_literal\(3\)\n  t\d+ := /);
   assert.doesNotMatch(text, /js_ix_literal\((7|-1|4294967296)\)/);
 });
+
+test('a target has at most 200 element accesses in the body and the clauses', LIMIT, async (t) => {
+  const body = (n: number) => `export function f(a: bigint[]): bigint { let s = 0n; ${'s = a[0]!; '.repeat(n)}return s; }`;
+  const within = await checked(t, body(200), {}, {}, { arrays: true });
+  assert.equal(within.reasonCode, null, JSON.stringify(within.rejections));
+  const over = await checked(t, body(201), {}, {}, { arrays: true });
+  assert.equal(over.reasonCode, 'UNSUPPORTED_SYNTAX');
+  assert.match(over.rejections[0]!.message, /more than 200 element accesses/);
+});
+
+test('with arrays open, the message about statements names elements', LIMIT, async (t) => {
+  const found = await checked(t, 'export function f(a: bigint[]): bigint { a[0]; return 0n; }', {}, {}, { arrays: true });
+  assert.match(found.rejections[0]!.message, /to a variable, a field or an element of an array, and/);
+});

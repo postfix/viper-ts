@@ -15,7 +15,7 @@ import { clientOptions, type CompilerStart } from '../confine.ts';
 import { watched, type ProjectTarget } from './project.ts';
 import type { SourcePosition } from './snapshot.ts';
 import type { RecordType } from './records.ts';
-import {
+import { elementAccesses, MAX_ELEMENT_ACCESSES, TOO_MANY_ACCESSES,
   checkExpression, listed, staticType, objectName, only, type ExpressionContext, type ExpressionType, type LoopCheck, type Parameter,
 } from './subset.ts';
 
@@ -206,9 +206,11 @@ interface Names {
 /** The content rules. Every rejection is INVALID_CONTRACT for the target. checkEffects comes first. */
 export function checkClauses(
   contract: TargetContract,
-  { parameters, returnType, returnNullable, undefinedHidden, math, moduleNames }: {
+  { parameters, returnType, returnNullable, undefinedHidden, math, moduleNames, elementAccesses: inBody = 0 }: {
     parameters: Parameter[]; returnType: ValueType; returnNullable?: readonly Nullish[]; undefinedHidden?: boolean;
     math?: boolean;
+    /** Of checkFunction: those of the body. */
+    elementAccesses?: number;
     /** Of namedConstants: the constants that each clause names. Without it a constant is an unknown name. */
     moduleNames?: ReadonlyMap<Clause, ReadonlyMap<string, ConstantUse>>;
   },
@@ -222,6 +224,7 @@ export function checkClauses(
   const read = new Map<Clause, Map<string, Constant>>();
   const rejections: ClauseRejection[] = [];
   const used = new Set<string>();
+  let accesses = inBody;
   // The first clause that uses each rule.
   const places = new Map<string, SourcePosition>();
   // A record has the fields that its parameter lists; clauses compare records of any two types.
@@ -243,7 +246,12 @@ export function checkClauses(
     const reject = (message: string) => { rejections.push({ clause, message: `${clause.id}: ${message}` }); };
     const found = parsed.get(clause)!;
     if ('problem' in found) reject(found.problem);
-    else checkClause(found.expression, names, reject);
+    else {
+      const before = accesses;
+      accesses += elementAccesses(found.expression);
+      if (before <= MAX_ELEMENT_ACCESSES && accesses > MAX_ELEMENT_ACCESSES) reject(TOO_MANY_ACCESSES);
+      checkClause(found.expression, names, reject);
+    }
     for (const rule of used) if (!places.has(rule)) places.set(rule, clause.span);
   };
   const needsEffect = (root: string, field: string) => (covers(contract.effects, root, field) ? undefined

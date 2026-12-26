@@ -119,3 +119,11 @@ test('a trace makes the array with the values of the literal', LIMIT, async () =
   assert.deepEqual(traceFunction(fn!, { arguments: [{ type: 'bigint', value: '5' }], objects: [] }, new Work(1e9)),
     { end: 'returned', value: { type: 'bigint', value: '7' }, heap: [] });
 });
+
+test('the element accesses of the clauses count to the limit of the body', LIMIT, async () => {
+  const source = `export function f(a: bigint[]): bigint { let s = 0n; ${'s = a[0]!; '.repeat(199)}return s; }`;
+  const within = await lowerControl(source, [{ symbol: 'f', effects: ['r a.[]'], requires: ['a.length > 0'], ensures: ['result === a[0]'] }]);
+  assert.equal(within.length, 1);
+  await assert.rejects(lowerControl(source, [{ symbol: 'f', effects: ['r a.[]'], requires: ['a.length > 0 && a[0] === a[0]'] }]),
+    /more than 200 element accesses/);
+});
