@@ -731,7 +731,7 @@ function domainProblem({ profile, inputDomain }: Claim): string | null {
   let count = 0;
   for (const parameter of inputDomain) {
     if (parameter.type !== "record") continue;
-    if (profile !== "m3" && profile !== "m4" && profile !== "m5") return "a target with a record parameter has profile m3 or m4";
+    if (profile !== "m3" && profile !== "m4" && profile !== "m5") return "a target with a record parameter has profile m3, m4 or m5";
     if (++records > MAX_RECORD_PARAMETERS) return `inputDomain has more than ${MAX_RECORD_PARAMETERS} record parameters`;
     // reproduce reads all of them again for each recorded run of replay.
     count += parameter.fields.length;

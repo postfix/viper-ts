@@ -1128,11 +1128,11 @@ function returns(statements: Iterable<Statement>, depth = 0): boolean {
   });
 }
 
-/** The forms that are read only while their gate is open. */
+/** The forms that are read only when the caller asks for them. */
 export interface Extensions {
-  /** A result type that is not written. */
+  /** A result type that is not written. verify asks while its gate is open. */
   inferResult?: boolean;
-  /** Module constants. */
+  /** Module constants. verify always asks, so that the refusal of a closed gate names it. */
   constants?: boolean;
 }
 

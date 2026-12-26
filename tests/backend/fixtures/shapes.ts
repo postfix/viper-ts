@@ -1,4 +1,5 @@
-// Every form of semantics/rules.json inside every other, as the typed form that emit.ts writes.
+// Expression forms on bigint, boolean, number and record values, each inside every other, as the typed form
+// that emit.ts writes.
 // Silicon's position of an expression depends on the forms at its two ends, so this measures them.
 import type { BinaryOperator, Expression, FunctionIr, State, Type, ValueType, Variable } from '../../../src/lower/ir.ts';
 

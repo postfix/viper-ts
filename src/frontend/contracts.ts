@@ -206,7 +206,7 @@ export function checkClauses(
   { parameters, returnType, returnNullable, undefinedHidden, math, moduleNames }: {
     parameters: Parameter[]; returnType: ValueType; returnNullable?: readonly Nullish[]; undefinedHidden?: boolean;
     math?: boolean;
-    /** Of namedConstants: left out while the gate of constants is closed. */
+    /** Of namedConstants: the constants that each clause names. Without it a constant is an unknown name. */
     moduleNames?: ReadonlyMap<Clause, ReadonlyMap<string, ConstantUse>>;
   },
   parsed: Map<Clause, ParsedClause>,

@@ -100,7 +100,7 @@ test('literals that are no constants keep the message of an unknown name', LIMIT
   assert.deepEqual((await found(t, reads('', 'NaN', 'number'))).rejections, unsupported('NaN is not a parameter or local variable'));
 });
 
-test('while the gate is closed a constant is an unknown name', LIMIT, async (t) => {
+test('without the option for constants a constant is an unknown name', LIMIT, async (t) => {
   const got = await checked(t, reads('const N = 5n;'));
   assert.deepEqual(got.rejections.map((one) => one.message), ['N is not a parameter or local variable']);
 });
@@ -369,7 +369,7 @@ for (const [name, [source, ensures, files, message]] of Object.entries(CLAUSES))
   });
 }
 
-test('while the gate is closed a clause knows no constant', LIMIT, async (t) => {
+test('without the option for constants a clause knows no constant', LIMIT, async (t) => {
   const got = await judged(t, `const N = 5n;\n${ONE}`, { ensures: ['result < N'] }, {}, false);
   assert.deepEqual(got.said, ['ensures[0]: N is not allowed here']);
 });

@@ -268,7 +268,7 @@
         },
         {
           "file": "tests/unit/constants.test.ts",
-          "test": "while the gate is closed a constant is an unknown name"
+          "test": "without the option for constants a constant is an unknown name"
         },
         {
           "file": "tests/unit/constants.test.ts",
