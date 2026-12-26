@@ -1503,6 +1503,8 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     for (const file of todo) {
       const loading: (ImportDeclaration | ExportDeclaration)[] = [];
       for (const statement of file.statements) {
+        if (due()) await turn();
+        count();
         const kind = await statementOfClosed(statement, own.checker, functionValues);
         if (kind === "runs") return runs(file);
         if (kind === "loads") loading.push(statement as ImportDeclaration);
@@ -1964,6 +1966,8 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
   // The answers for a name in the file of a caller, by the symbol that the compiler gives it.
   const callees = new Map<string, CalleeName | { problem: string }>();
 
+  // What closedProblem says for the callees that a function value holds, by project, caller and roots.
+  const closedCalls = new Map<string, ReturnType<typeof closedProblem>>();
   async function callee(from: ProjectTarget, id: Identifier): Promise<CalleeName | { problem: string }> {
     const { own, name } = origins.get(from)!;
     const say = (why: string) => ({ problem: `${id.text} cannot be called: ${why}` });
@@ -2004,7 +2008,10 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
       // constant, with the same checks.
       if (value) {
         const roots = walked.way.length === 1 ? [caller] : walked.way.slice(1).map((passed) => passed.file);
-        const open = await closedProblem(own, caller, roots, true);
+        const walk = JSON.stringify([projects.indexOf(own), caller.fileName, roots.map((root) => root.fileName)]);
+        let closed = closedCalls.get(walk);
+        if (!closed) closedCalls.set(walk, closed = closedProblem(own, caller, roots, true));
+        const open = await closed;
         if (open) return say("why" in open ? open.why : `it comes through ${open.runs}, which runs other code`);
       }
       return {

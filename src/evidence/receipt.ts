@@ -333,8 +333,9 @@ export function closureOf(index: number, member: (index: number) => ClosureMembe
     // could call the function before that.
     constants ||= found.claim?.constants !== undefined;
     // A function value that is called is read like a constant (functions design "When the value exists"). The
-    // feature also stands for a callee that is a default export, which only makes the text more careful.
-    called ||= (found.claim?.callees?.length ?? 0) > 0 && found.claim?.features?.includes("function-value") === true;
+    // feature also stands for a callee that is a default export, which only makes the text more careful. A callee
+    // that has the feature counts too, so that a caller cannot leave the rule out.
+    called ||= (at !== index || (found.claim?.callees?.length ?? 0) > 0) && found.claim?.features?.includes("function-value") === true;
     imports ||= found.file !== own || constants || called;
     math ||= found.claim?.features?.includes("scalar.math") === true;
     const invariants = found.claim?.invariants ?? [];

@@ -2543,6 +2543,19 @@ test("the claim of a caller of a function value states what the check of early c
     [["src/a.ts", "f"], ["src/a.ts", "h"], ["src/a.ts", "g"]]), [true, true, false]);
   assert.deepEqual(await assumed({ "src/a.ts": CALLS_HELD, "src/g.ts": HELD }, [["src/a.ts", "f"], ["src/g.ts", "g"]]), [true, false]);
 });
+test("a caller cannot drop the rule of its function value callee and what rests on it", LIMIT, async (t) => {
+  const s = setup(t, { files: { "src/a.ts": CALLS_HELD, "src/g.ts": HELD }, targets: [{ file: "src/a.ts", symbol: "f", ensures: [] }, { file: "src/g.ts", symbol: "g", ensures: [] }] });
+  const { receipt } = await run(s.options);
+  assert.equal(validateReceipt(receipt), null);
+  const forged = structuredClone(receipt!);
+  const claim = forged.targets[0]!.claim!;
+  claim.features = claim.features.filter((one) => one !== "function-value" && one !== "function.value");
+  claim.profile = "m4";
+  const imports = claim.assumptions.find(({ id }) => id === "module-resolution")!;
+  imports.text = imports.text.slice(0, imports.text.indexOf(". Packages"));
+  assert.notEqual(validateReceipt(forged), null);
+});
+
 test("the refusal of an early call of a function value names it", LIMIT, async (t) => {
   const s = setup(t, { files: {
     "src/a.ts": "import type {} from './e.js';\nimport { g } from './g.js';\nexport function f(): bigint { return g(); }\n",

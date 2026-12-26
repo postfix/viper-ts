@@ -12,6 +12,7 @@ import { DIRECT } from '../../src/confine.ts';
 import { callsOf, runOrder } from '../../src/frontend/calls.ts';
 import { ProjectError, type OpenProject } from '../../src/frontend/project.ts';
 import { MAX_FUNCTION_LENGTH } from '../../src/frontend/subset.ts';
+import { searchWork } from '../../src/frontend/math.ts';
 import { folder, opened, tsconfig } from './helpers/project.ts';
 
 test('without calls the targets keep the order of the contract', () => {
@@ -669,6 +670,18 @@ test('an added export beside a file that imports the default of the target\'s fi
   const found = await project.modulesOf(target, true);
   assert.ok(!('reason' in found), JSON.stringify(found));
   assert.deepEqual(await eligibility(target, { start: DIRECT, functionValues: true, modules: found }), { exportName: 'f', addedExport: 'f' });
+});
+
+test('the files of two function values of one file are read once', LIMIT, async (t) => {
+  const many = Array.from({ length: 500 }, (_, i) => `export const g${i} = (): bigint => 1n;\n`).join('');
+  const root = folder(t, { 'package.json': '{"type":"module"}', 'tsconfig.json': tsconfig(),
+    'src/main.ts': "import { g0, g1 } from './g.js';\nexport function f(): bigint { return g0() + g1(); }\n", 'src/g.ts': many });
+  const project = await opened(t, root);
+  const target = await project.target('src/main.ts', 'f');
+  const before = searchWork.steps;
+  assert.equal((await callsOf(target, project)).length, 2);
+  const read = searchWork.steps - before;
+  assert.ok(read >= 500 && read < 900, `${read} statements read for two callees`);
 });
 
 test('a default import beside a namespace import is not replayed', LIMIT, async (t) => {
