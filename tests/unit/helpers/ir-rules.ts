@@ -32,6 +32,7 @@ export function loweredRules(fn: FunctionIr): Set<string> {
       case 'length': used.add('length-string'); return expression(e.operand);
       case 'array-length': used.add('array-length'); return expression(e.operand);
       case 'field': return void used.add(ruleOn('read-field', e.type));
+      case 'element': used.add(ruleOn('read-element', e.type)); return [e.array, e.index].forEach(expression);
       case 'unary': used.add(operation(e.operator, [e.operand])); return expression(e.operand);
       case 'binary': {
         const tagged = (e.operator === '===' || e.operator === '!==') && isTagged(e.left.type as 'bigint');

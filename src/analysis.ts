@@ -536,6 +536,7 @@ function neededByExpression(e: Expression, callees: FunctionIr["callees"]): Need
     case "binary": return all(e.left, e.right);
     case "conditional": return all(e.condition, e.whenTrue, e.whenFalse);
     case "field": return [{ kind: "read_effect", sourceSpan: e.span }];
+    case "element": return [...all(e.array, e.index), { kind: "read_effect", sourceSpan: e.span }, { kind: "index_bounds", sourceSpan: e.span }];
     case "allocate": return e.fields.flatMap(({ value }) => neededByExpression(value, callees));
     case "call": {
       const { fn } = callees[e.callee]!;
@@ -628,6 +629,7 @@ function dividing(e: Expression, clauseId?: string): Division[] {
     case "wrap":
     case "array-length":
     case "length": return all(e.operand);
+    case "element": return all(e.array, e.index);
     case "narrow": {
       const found = { kind: "narrowing" as const, ...(clauseId !== undefined && { clauseId }), sourceSpan: e.span };
       return [...all(e.operand), found];

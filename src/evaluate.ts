@@ -184,6 +184,7 @@ export function evaluate(expression: Expression, environment: Environment, work:
       return value(expression.operand);
     // No input holds an array yet, so no clause on one is evaluated.
     case "array-length":
+    case "element":
       throw new TypeError("no input holds an array");
     case "length": {
       const found = value(expression.operand);

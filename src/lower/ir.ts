@@ -53,6 +53,8 @@ export type Expression = Node & { type: Type } & (
   | { kind: 'length'; type: 'number'; operand: Expression }
   /** `.length` of an array. */
   | { kind: 'array-length'; type: 'number'; operand: Expression }
+  // `a[e]`, with or without `!`, which the lowering drops (M6 design D10).
+  | { kind: 'element'; type: ValueType; array: Expression; index: Expression }
   /** A tagged value used as its base type: an obligation proves that it holds a value. */
   | { kind: 'narrow'; type: ValueType; operand: Expression }
   | { kind: 'variable'; variable: Variable }

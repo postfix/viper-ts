@@ -7,7 +7,7 @@ import { libraryMaths, MATH_CONSTANTS, MATH_FUNCTIONS, mathIsHidden, refusedCall
 import {
   NodeFlags, SyntaxKind, type BinaryExpression, type Block, type CallExpression, type ConditionalExpression, type ExpressionStatement,
   type FunctionDeclaration, type Identifier, type IfStatement, type Node, type ObjectLiteralExpression, type ParenthesizedExpression,
-  type PrefixUnaryExpression, type StringLiteral, type PropertyAccessExpression, type PropertyAssignment, type ReturnStatement,
+  type ElementAccessExpression, type NonNullExpression, type PrefixUnaryExpression, type StringLiteral, type PropertyAccessExpression, type PropertyAssignment, type ReturnStatement,
   type ShorthandPropertyAssignment, type SourceFile, type Statement, type TypeNode, type VariableStatement,
   type ForStatement, type VariableDeclarationList, type WhileStatement,
 } from 'typescript/ast';
@@ -161,6 +161,8 @@ export interface ExpressionContext {
   /** Gets the ID of each rule used, with the node that uses it. A set of the IDs is enough for that. */
   used: { add(rule: string, node: Node): unknown };
   identifier(node: Identifier): ExpressionType | undefined;
+  /** `a[e]` of an element of the type. Not in a clause yet. */
+  element?(type: ValueType, node: Node): void;
   /** `a.f`, after the check of its form. */
   property(node: PropertyAccessExpression): ExpressionType | undefined;
   /** Both sides of `? :` need one record type: in a function body, not in a clause. */
@@ -329,6 +331,24 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
     return undefined;
   }
   // `syntax` is null for a conditional expression.
+  // `a[e]`: an element of an array of plain values, at a number.
+  const elementOfArray = ({ expression, argumentExpression, questionDotToken }: ElementAccessExpression) => {
+    if (questionDotToken) return refuse('a?.[e] is not supported');
+    if (!context.element) return refuse('an element of an array is not supported here');
+    only(context, node, [expression, argumentExpression]);
+    const array = checkExpression(context, expression, depth + 1);
+    const index = checkExpression(context, argumentExpression, depth + 1);
+    if (array === undefined || index === undefined) return undefined;
+    if (typeof array !== 'string' || !isArray(array)) return refuse('ElementAccessExpression is not supported');
+    if (kindOf(index) !== 'number') {
+      context.rejectType(argumentExpression, 'the index of an array is a number');
+      return undefined;
+    }
+    const type = elementOf(array);
+    context.element(type, node);
+    return type;
+  };
+
   const operation = (syntax: string | null | undefined, operands: Node[]) => {
     // The first rule with the syntax and the number of operands names the operator in a message. The number
     // tells unary `-` and binary `-` apart.
@@ -513,6 +533,19 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
         return undefined;
       }
       return propertyOf(node as PropertyAccessExpression);
+    case SyntaxKind.ElementAccessExpression:
+      if (depth >= MAX_DEPTH) {
+        context.reject(node, `more than ${MAX_DEPTH} nested levels`);
+        return undefined;
+      }
+      return elementOfArray(node as ElementAccessExpression);
+    case SyntaxKind.NonNullExpression: {
+      // `!` changes what TypeScript believes and not what is stored (M6 design D10): on an element only.
+      const { expression } = node as NonNullExpression;
+      if (expression.kind !== SyntaxKind.ElementAccessExpression) break;
+      only(context, node, [expression]);
+      return checkExpression(context, expression, depth);
+    }
     case SyntaxKind.PrefixUnaryExpression: {
       const { operator, operand } = node as PrefixUnaryExpression;
       only(context, node, [operand]);
@@ -607,11 +640,12 @@ function typeOf(walk: Walk, node: Node, scope: Scope, depth: number): Expression
     return type;
   };
   const call = (node: CallExpression, depth: number) => checkCall(walk, node, scope, depth);
+  const element = (type: ValueType, at: Node) => useOn(walk, 'read-element', type, at);
   const { reject, rejectType, used, printsSeparatedLiterals } = walk;
   const checks = { count: 0 };
   const globalUndefined = (node: Identifier) => !walk.otherUndefineds.has(node.pos);
   const math = (node: Identifier) => walk.maths.has(node.pos);
-  const context = { reject, rejectType, used, identifier, property, call, sameRecords: true, printsSeparatedLiterals, checks, globalUndefined, math,
+  const context = { reject, rejectType, used, identifier, property, element, call, sameRecords: true, printsSeparatedLiterals, checks, globalUndefined, math,
     differs: (name: string, node: Node) => { walk.differing.push({ name, node }); } };
   return checkExpression(context, node, depth);
 }

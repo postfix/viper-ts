@@ -38,6 +38,7 @@ export function resolvedExpression(e: Expression, assigned: ReadonlySet<number> 
     case "narrow": return `(${e.kind} ${of(e.operand)}):${e.type}`;
     case "length": return `(length ${of(e.operand)})`;
     case "array-length": return `(array-length ${of(e.operand)})`;
+    case "element": return `(element ${of(e.array)} ${of(e.index)}):${e.type}`;
     case "variable": return `${named(e.variable)}:${e.type}`;
     case "unary": return `(${e.operator} ${of(e.operand)})`;
     case "binary": return `(${e.operator} ${of(e.left)} ${of(e.right)})`;

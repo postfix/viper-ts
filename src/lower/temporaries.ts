@@ -4,7 +4,7 @@
 // arguments come first, and what stands before it in the source is read before it (M4 design "Order of
 // evaluation"). The condition of a loop is computed by the statements in its `test`.
 import type { Expression, Statement, Type, Variable } from './ir.ts';
-import { comparesLengths, isLength } from './lengths.ts';
+import { comparesLengths, integralConstant, isLength } from './lengths.ts';
 
 /** Whether JavaScript can throw on this operation itself. Dividing numbers never does. */
 export const throws = (e: Expression) =>
@@ -25,6 +25,8 @@ function mustBeSkipped(e: Expression): boolean {
     case 'binary': return throws(e) || mustBeSkipped(e.left) || mustBeSkipped(e.right);
     case 'conditional': return mustBeSkipped(e.condition) || mustBeSkipped(e.whenTrue) || mustBeSkipped(e.whenFalse);
     case 'field':
+    // It has its checks.
+    case 'element':
     // It has a check.
     case 'narrow': return true;
     // A literal is only the whole value of a variable, never an operand.
@@ -98,6 +100,14 @@ export function inTemporaries(body: Statement[]): { body: Statement[]; temporari
       case 'field':
         operation = e;
         break;
+      // The array, then the index, then the checks and the read. An index that is a constant stays as it is
+      // written, which says where the element is.
+      case 'element': {
+        const array = value(e.array, out);
+        const constant = e.index.kind === 'literal' || integralConstant(e.index) !== undefined;
+        operation = { ...e, array, index: constant ? e.index : value(e.index, out) };
+        break;
+      }
       // The values in source order, then the object. emit.ts sets the fields in that order.
       case 'allocate':
         operation = { ...e, fields: e.fields.map((field) => ({ name: field.name, value: value(field.value, out) })) };

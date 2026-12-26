@@ -9,13 +9,13 @@ import { readFileSync } from 'node:fs';
 import { MAX_FILE_BYTES } from '../evidence/bundle.ts';
 import type { SourcePosition, ViperPosition } from '../evidence/receipt.ts';
 import type { ModelParameter } from '../evidence/model.ts';
-import type { Effect, Expression, FunctionIr, Statement, Type, ValueType, Variable } from '../lower/ir.ts';
+import type { Effect, ElementEffect, Expression, FunctionIr, Statement, Type, ValueType, Variable } from '../lower/ir.ts';
 import { comparesLengths, integralConstant, isLength, lengthConstants } from '../lower/lengths.ts';
 import { loopLines, type Loop, type LoopLine } from '../lower/loops.ts';
 import { ruleFor, type Rule } from '../lower/lower.ts';
 import { inTemporaries, throws } from '../lower/temporaries.ts';
 import { SEMANTICS_FILES, type Mapped, type Origin, type Reason } from './map.ts';
-import { baseOf, isArray, isTagged, numberBits, stringOf, type Nullish, type ScalarType } from '../values.ts';
+import { baseOf, isArray, elementOf, type ArrayKind, isTagged, numberBits, stringOf, type Nullish, type ScalarType } from '../values.ts';
 const staticType = (type: string, nullable?: readonly Nullish[]) => (nullable ? `${type}?` : type) as ScalarType;
 import { listObligations, type Listed, type Site } from './obligations.ts';
 
@@ -144,6 +144,7 @@ function operandsOf(e: Operation, field: string): (Expression | string)[] {
     case 'unary':
     case 'length':
     case 'array-length': return [e.operand];
+    case 'element': return [e.array, e.index];
     case 'binary': return [e.left, e.right];
     case 'conditional': return [e.condition, e.whenTrue, e.whenFalse];
     case 'field': return [{ kind: 'variable', type: 'record', variable: e.object, span: e.span }, field];
@@ -185,6 +186,31 @@ function unlessSame(fn: FunctionIr, effect: Effect, others: Effect[]): string {
     : `(${others.map(({ parameter }) => `${root} != ${viperName(fn.parameters[parameter]!)}`).join(' && ')}) ==> `;
 }
 
+// The elements of all arrays of one type of value are in one field, and one set holds their locations (M6 design
+// "Permissions", D2).
+const elementField = (type: ValueType) => `js_el_${type}`;
+const locations = (type: ValueType) => `js_locs_${type}`;
+const typeOfElements = (array: Type) => elementOf(array as ArrayKind);
+const everyLocation = (type: ValueType) =>
+  `forall l: Ref :: {l.${elementField(type)}} l in ${locations(type)} ==> acc(l.${elementField(type)})`;
+
+// The element types that the target reads or has an effect on.
+function elementTypes(fn: FunctionIr): ValueType[] {
+  const types = new Set((fn.elementEffects ?? []).map(({ parameter }) => typeOfElements(fn.parameters[parameter]!.type)));
+  const walk = (node: unknown): void => {
+    if (typeof node !== 'object' || node === null) return;
+    const one = node as Expression;
+    if (one.kind === 'element') types.add(typeOfElements(one.array.type));
+    Object.values(node).forEach(walk);
+  };
+  walk(fn.body);
+  return [...types];
+}
+
+// The array parameters with elements of the type.
+const arraysOf = (fn: FunctionIr, type: ValueType) =>
+  fn.parameters.filter((parameter) => isArray(parameter.type) && typeOfElements(parameter.type) === type);
+
 // The name of the field that holds the tag of the field `name`, of a field that can be `null` or `undefined`.
 const tagField = (name: string) => name.replace('_', 't_');
 
@@ -218,6 +244,7 @@ function withArguments(e: Expression, args: Expression[]): Expression {
     case 'length':
     case 'array-length':
     case 'narrow': return { ...e, operand: put(e.operand) };
+    case 'element': return { ...e, array: put(e.array), index: put(e.index) };
     case 'binary': return { ...e, left: put(e.left), right: put(e.right) };
     case 'conditional':
       return { ...e, condition: put(e.condition), whenTrue: put(e.whenTrue), whenFalse: put(e.whenFalse) };
@@ -274,7 +301,8 @@ class Writer {
     this.fn = fn;
     this.target = fn;
     this.fields = fn.fields.map(({ name, type, nullable }) => (nullable ? `field ${tagField(this.fieldName(name))}: Int\n` : '')
-      + `field ${this.fieldName(name)}: ${this.type(type)}\n`).join('');
+      + `field ${this.fieldName(name)}: ${this.type(type)}\n`).join('')
+      + elementTypes(fn).map((type) => `field ${elementField(type)}: ${this.type(type)}\n`).join('');
   }
 
   // What is written from here on is there for this reason.
@@ -589,6 +617,11 @@ class Writer {
     object: Variable, field: string, access: 'read' | 'write', obligation: Omit<Site, 'silverSpan'>, indent: string,
   ): void {
     const { roots, made } = this.accessCondition(object, field, access);
+    this.accessCheck(roots, made, obligation, indent);
+  }
+
+  // `roots` are the parameters with the effect; `made` holds of an object that is none of the parameters.
+  private accessCheck(roots: string[], made: string, obligation: Omit<Site, 'silverSpan'>, indent: string): void {
     const none = made === 'true' ? made : `(${made})`;
     const condition = [...roots, none].join(' || ');
     this.write('assert (');
@@ -598,6 +631,46 @@ class Writer {
     const inner = roots.length === 0 && made !== 'true' ? 1 : 0;
     this.record({ ...obligation, start: start + inner, end: this.text.length - inner });
     this.write(`)\n${indent}`);
+  }
+
+  /**
+   * `target := a[e]`: the check of the effect, the facts about the key, the obligation that the index is inside the
+   * array, and the read of the slot (M6 design "Indexes" and "Effects").
+   */
+  element(target: Variable, { array, index, span }: Extract<Expression, { kind: 'element' }>, indent: string): void {
+    if (array.kind !== 'variable') throw new TypeError('an array is read through a variable');
+    this.usesArrays = true;
+    const name = viperName(array.variable);
+    const type = typeOfElements(array.type);
+    const roots = (this.fn.elementEffects ?? []).map(({ parameter }) => this.fn.parameters[parameter]!)
+      .filter((root) => typeOfElements(root.type) === type).map((root) => `${name} == ${viperName(root)}`);
+    const others = arraysOf(this.fn, type).map((parameter) => `${name} != ${viperName(parameter)}`);
+    this.accessCheck(roots, others.length === 0 ? 'true' : others.join(' && '), { kind: 'read_effect', sourceSpan: span }, indent);
+    const length = `js_length(${name})`;
+    const bounds = (condition: string) => {
+      this.write('assert ');
+      const start = this.text.length;
+      this.write(condition);
+      this.record({ kind: 'index_bounds', sourceSpan: span, start, end: this.text.length });
+      this.write(`\n${indent}`);
+    };
+    let key: string;
+    const constant = index.type === 'number' ? integralConstant(index) : undefined;
+    if (index.kind === 'literal' || constant !== undefined) {
+      // A constant says where the element is. One that is no array index is in no array.
+      const inside = constant !== undefined && constant >= 0n && constant <= MAX_ARRAY_LENGTH;
+      key = inside ? String(constant) : '0';
+      bounds(inside ? `${key} < ${length}` : 'false');
+    } else {
+      if (index.kind !== 'variable') throw new TypeError('an index is a temporary, a variable or a constant');
+      const at = viperName(index.variable);
+      key = `js_to_index(${at})`;
+      this.write(`assert js_ix_whole(${at}) && js_ix_compare(${at}, ${length})\n${indent}`);
+      // One obligation: Silicon would give the error of a conjunction at the part that fails.
+      bounds(`!(!js_num_eq(${at}, js_of_index(${key})) || 0 > ${key} || ${key} >= ${length})`);
+    }
+    this.from(span, 'assignment', 'source');
+    this.write(`${viperName(target)} := js_slot(${name}, ${key}).${elementField(type)}`);
   }
 
   /**
@@ -805,7 +878,7 @@ class Writer {
         this.write(`${indent}assert js_ix_literal(${n})\n`);
       }
       // Behind a check, the assignment or write has its own origin.
-      const access = s.kind === 'write' || (s.kind === 'assign' && s.value.kind === 'field');
+      const access = s.kind === 'write' || (s.kind === 'assign' && (s.value.kind === 'field' || s.value.kind === 'element'));
       if (access) this.from(s.span, 'access-check');
       else if (s.kind === 'assign') this.assigned(s.variable, s.value, s.span);
       else if (s.kind === 'return') this.from(s.span, 'return', 'source');
@@ -818,6 +891,7 @@ class Writer {
       } else if (s.kind === 'assign') {
         if (s.value.kind === 'allocate') this.allocate(s.variable, s.value, indent);
         else if (s.value.kind === 'call') this.call(s.variable, s.value, indent);
+        else if (s.value.kind === 'element') this.element(s.variable, s.value, indent);
         else if (s.value.kind === 'field') {
           this.check(s.value.object, s.value.field, 'read', { kind: 'read_effect', sourceSpan: s.value.span }, indent);
           this.assigned(s.variable, s.value, s.span);
@@ -931,7 +1005,8 @@ class Writer {
       headers.push({ name, line: lines.length + 1 });
       block(text, NARROWING.includes(text) ? 'semantics/tagged.vpr' : MATH.includes(text) ? 'semantics/math.vpr' : 'semantics/bigint.vpr');
     }
-    for (const _ of this.target.fields.flatMap(({ name }) => this.parts(name))) lines.push({ span: this.target.span, origin: 'generated', reason: 'field-declaration' });
+    const declared = [...this.target.fields.flatMap(({ name }) => this.parts(name)), ...elementTypes(this.target)];
+    for (const _ of declared) lines.push({ span: this.target.span, origin: 'generated', reason: 'field-declaration' });
 
     // The origin of a line is the one that holds where its text begins.
     const before = lines.length;
@@ -989,7 +1064,9 @@ function positions(text: string): (start: number, end: number) => ViperPosition 
 }
 
 const header = (out: Writer, name: string) =>
-  `method ${name}(${out.fn.parameters.flatMap((p) => out.declarations(p)).join(', ')})`;
+  `method ${name}(${[...out.fn.parameters.flatMap((p) => out.declarations(p)),
+    // A ghost parameter: the locations of the elements, which the caller has the permissions of.
+    ...elementTypes(out.fn).map((type) => `${locations(type)}: Set[Ref]`)].join(', ')})`;
 
 // What the method assumes: the records, one permission for each location, then the user's preconditions.
 // `bounded` says that the method is proved: it then states how long each string input can be. A header that
@@ -1013,6 +1090,14 @@ function requires(out: Writer, bounded: boolean): void {
     out.write(`\n  requires js_ix_length(${length}) && 0 <= ${length} && ${length} <= ${MAX_ARRAY_LENGTH}`);
     // A tuple's length is a constant of the source, so it has its key.
     if (parameter.length !== undefined) out.write(`\n  requires ${length} == ${parameter.length} && js_ix_literal(${parameter.length})`);
+  }
+  for (const type of elementTypes(out.fn)) {
+    out.from(out.fn.span, 'permission');
+    out.write(`\n  requires ${everyLocation(type)}`);
+    for (const parameter of arraysOf(out.fn, type)) {
+      const array = viperName(parameter);
+      out.write(`\n  requires forall k: Int :: {js_slot(${array}, k)} 0 <= k && k < js_length(${array}) ==> js_slot(${array}, k) in ${locations(type)}`);
+    }
   }
   for (const parameter of out.fn.parameters) {
     if (!parameter.literals && !parameter.nullable) continue;
@@ -1059,7 +1144,7 @@ function lengthBounds(out: Writer): void {
 }
 
 // An `ensures` line with its obligation. `inner` is the number of brackets that Silicon leaves out.
-function ensures(out: Writer, kind: 'frame' | 'permission_return', effect: Effect, text: string, inner = 0): void {
+function ensures(out: Writer, kind: 'frame' | 'permission_return', effect: Effect | ElementEffect, text: string, inner = 0): void {
   out.from(effect.span, kind === 'frame' ? 'frame' : 'permission-return', 'contract', effect.id);
   out.write('\n  ensures ');
   const start = out.text.length;
@@ -1079,6 +1164,7 @@ function returned(out: Writer): void {
     }
     else ensures(out, 'permission_return', effect, text);
   }
+  returnedElements(out);
   const { effects, byField } = layout(fn);
   for (const effect of effects.filter(({ mode }) => mode === 'read')) {
     const writers = byField.get(effect.field)!.filter(({ mode }) => mode === 'write');
@@ -1089,6 +1175,30 @@ function returned(out: Writer): void {
     const cell = out.cell(effect);
     const same = tag === undefined ? `(${cell} == old(${cell}))` : `!(${tag} != old(${tag}) || ${cell} != old(${cell}))`;
     ensures(out, 'frame', effect, unless + same, unless === '' ? 1 : 0);
+  }
+}
+
+// The permissions of the elements, one line for each element type, and the elements that only readers name, which
+// keep their values.
+function returnedElements(out: Writer): void {
+  const { fn } = out;
+  const effects = fn.elementEffects ?? [];
+  const rootOf = ({ parameter }: ElementEffect) => fn.parameters[parameter]!;
+  for (const type of elementTypes(fn)) {
+    // The one obligation of the line is that of the first effect on elements of this type.
+    const first = effects.find((effect) => typeOfElements(rootOf(effect).type) === type);
+    if (first) ensures(out, 'permission_return', first, everyLocation(type));
+    else {
+      out.from(out.fn.span, 'permission-return');
+      out.write(`\n  ensures ${everyLocation(type)}`);
+    }
+  }
+  for (const effect of effects.filter(({ mode }) => mode === 'read')) {
+    const array = viperName(rootOf(effect));
+    const type = typeOfElements(rootOf(effect).type);
+    const cell = `js_slot(${array}, k).${elementField(type)}`;
+    ensures(out, 'frame', effect,
+      `forall k: Int :: {js_slot(${array}, k)} 0 <= k && k < js_length(${array}) ==> ${cell} == old(${cell})`);
   }
 }
 

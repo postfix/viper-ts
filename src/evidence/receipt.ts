@@ -22,7 +22,7 @@ export type ReasonCode =
   | "RESULT_INCONSISTENT" | "EVIDENCE_WRITE_FAILED" | "CONFINEMENT_FAILED"
   // M4: loops and calls.
   | "MISSING_INVARIANT" | "UNSUPPORTED_CALL" | "INVALID_CALLEE" | "CALLEE_FAILED" | "CALLEE_NOT_PROVED"
-  | "CALLEE_INCONCLUSIVE" | "INVARIANT_FALSE" | "CALL_PRECONDITION_FALSE" | "SOLVER_UNKNOWN";
+  | "CALLEE_INCONCLUSIVE" | "INVARIANT_FALSE" | "CALL_PRECONDITION_FALSE" | "SOLVER_UNKNOWN" | "INDEX_NOT_IN_BOUNDS";
 
 export type { Value };
 
@@ -94,7 +94,7 @@ export interface ClaimCallee {
 }
 
 export type ObligationKind =
-  | "postcondition" | "frame" | "permission_return" | "read_effect" | "write_effect" | "source_division" | "contract_division" | "narrowing"
+  | "postcondition" | "frame" | "permission_return" | "read_effect" | "write_effect" | "source_division" | "contract_division" | "narrowing" | "index_bounds"
   | "invariant_entry" | "invariant_kept" | "loop_permission_entry" | "loop_permission_kept" | "loop_frame_entry"
   | "loop_frame_kept" | "call_effect" | "call_requires" | "call_transfer"
   | "declared_type" | "declared_type_entry" | "declared_type_kept"
@@ -671,7 +671,7 @@ function checkEvidence(
 }
 
 const KINDS: readonly ObligationKind[] = [
-  "postcondition", "frame", "permission_return", "read_effect", "write_effect", "source_division", "contract_division", "narrowing",
+  "postcondition", "frame", "permission_return", "read_effect", "write_effect", "source_division", "contract_division", "narrowing", "index_bounds",
   "invariant_entry", "invariant_kept", "loop_permission_entry", "loop_permission_kept", "loop_frame_entry",
   "loop_frame_kept", "call_effect", "call_requires", "call_transfer", "declared_type", "declared_type_entry",
   "declared_type_kept",

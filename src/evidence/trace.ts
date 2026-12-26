@@ -73,6 +73,7 @@ function prepared(root: Expression): Prepared {
       case "length":
       case "array-length":
       case "narrow": return { ...node, operand: inner(node.operand) };
+      case "element": return { ...node, array: inner(node.array), index: inner(node.index) };
       case "binary": return { ...node, left: inner(node.left), right: inner(node.right) };
       case "conditional":
         return { ...node, condition: inner(node.condition), whenTrue: inner(node.whenTrue), whenFalse: inner(node.whenFalse) };

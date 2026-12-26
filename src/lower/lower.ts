@@ -3,13 +3,13 @@
 // What it throws is a TypeError: analyze() passes that on as a fault of this program, while another
 // error would count as a failure of the compiler.
 import { isGlobalUndefined } from '../frontend/global-undefined.ts';
-import { baseOf, isArray, isTagged, type Nullable, type Nullish, type ScalarType } from '../values.ts';
+import { baseOf, isArray, elementOf, isTagged, type Nullable, type Nullish, type ScalarType } from '../values.ts';
 import { readFileSync } from 'node:fs';
 import {
   NodeFlags, SyntaxKind, tokenToString, type BigIntLiteral, type BinaryExpression, type Block, type CallExpression,
   type ConditionalExpression, type ExpressionStatement, type ForStatement, type Identifier, type IfStatement, type Node,
   type NumericLiteral, type ObjectLiteralExpression, type ParenthesizedExpression, type PostfixUnaryExpression, type PrefixUnaryExpression,
-  type PropertyAccessExpression,
+  type PropertyAccessExpression, type ElementAccessExpression, type NonNullExpression,
   type PropertyAssignment, type ReturnStatement, type ShorthandPropertyAssignment, type Statement as SyntaxStatement,
   type VariableDeclarationList, type VariableStatement, type WhileStatement,
 } from 'typescript/ast';
@@ -267,6 +267,14 @@ function expression(node: Node, names: Names): Expression {
       const { object, field } = access(node as PropertyAccessExpression, names);
       return { kind: 'field', object, field: field.name, type: staticType(field.type, field.nullable), state: names.state, span };
     }
+    case SyntaxKind.ElementAccessExpression: {
+      const element = node as ElementAccessExpression;
+      const array = operand(element.expression);
+      if (!isArray(array.type)) break;
+      return { kind: 'element', type: elementOf(array.type), array, index: based(operand(element.argumentExpression)), span };
+    }
+    // Only on an element, which the frontend checks: it changes nothing that is stored.
+    case SyntaxKind.NonNullExpression: return operand((node as NonNullExpression).expression);
     case SyntaxKind.PrefixUnaryExpression: {
       const prefix = node as PrefixUnaryExpression;
       const operator = tokenToString(prefix.operator);

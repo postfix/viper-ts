@@ -23,6 +23,7 @@ const ERRORS: Record<Obligation['kind'], { error: string; reason?: string }> = {
   permission_return: { error: 'postcondition.violated', reason: 'insufficient.permission' },
   read_effect: { error: 'assert.failed', reason: 'assertion.false' },
   write_effect: { error: 'assert.failed', reason: 'assertion.false' },
+  index_bounds: { error: 'assert.failed', reason: 'assertion.false' },
   source_division: { error: 'application.precondition' },
   contract_division: { error: 'application.precondition' },
   narrowing: { error: 'application.precondition' },

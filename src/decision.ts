@@ -39,7 +39,7 @@ const STATUSES: Record<ReasonCode, Status> = {
   CONFINEMENT_FAILED: "TOOL_ERROR",
   MISSING_INVARIANT: "INPUT_ERROR", UNSUPPORTED_CALL: "UNSUPPORTED", INVALID_CALLEE: "INPUT_ERROR", CALLEE_FAILED: "TOOL_ERROR",
   CALLEE_NOT_PROVED: "NOT_PROVED", CALLEE_INCONCLUSIVE: "INCONCLUSIVE", INVARIANT_FALSE: "NOT_PROVED",
-  CALL_PRECONDITION_FALSE: "NOT_PROVED",
+  CALL_PRECONDITION_FALSE: "NOT_PROVED", INDEX_NOT_IN_BOUNDS: "NOT_PROVED",
 };
 
 // One of the two forms that a file holds an input in. What is in it is checked by validateReceipt.
@@ -236,7 +236,8 @@ export interface Decision extends Outcomes {
 const asMultiset = (values: readonly unknown[]) => values.map((value) => stableStringify(value)).sort();
 const sameMultiset = (a: readonly unknown[], b: readonly unknown[]) => isDeepStrictEqual(asMultiset(a), asMultiset(b));
 
-const ACCESSES: readonly string[] = ["read_effect", "write_effect"];
+// Those of each access to a field or an element, one for each in the body.
+const ACCESSES: readonly string[] = ["read_effect", "write_effect", "index_bounds"];
 const OF_LOOPS_AND_CALLS: readonly string[] = ["invariant_entry", "invariant_kept", "call_effect", "call_requires", "call_transfer"];
 
 // What the loops and calls of a target must agree on: the source, the lowered body, the finished text and the
@@ -409,6 +410,12 @@ export function decide(facts: Facts): Decision {
     const ofClause = ({ kind, clauseId }: Obligation) =>
       kind === "contract_division" || kind === "well_formed" || (kind === "narrowing" && clauseId !== undefined);
     if (refused.every(ofClause)) return end("CONTRACT_NOT_WELL_DEFINED");
+    // An index that was not shown to be inside the array is a failure to admit the domain (M6 design).
+    const outside = refused.filter(({ kind }) => kind === "index_bounds");
+    if (outside.length > 0) {
+      const message = "the index was not shown to be a whole number from 0 to below the length";
+      return { ...end("INDEX_NOT_IN_BOUNDS"), diagnostics: outside.map(({ sourceSpan }) => ({ message, span: sourceSpan })) };
+    }
     return { ...end("OBLIGATION_REJECTED"), diagnostics: trace ? weakInvariant(trace, refused) : [] };
   }
   const undecided = obligations.filter(({ gaveUp }) => gaveUp);
@@ -430,7 +437,7 @@ export function decide(facts: Facts): Decision {
   if (!effectObligationsFit(obligations, facts.effects, facts.inputDomain ?? [])) return disagree("The obligations are not those of the effects");
   const found = obligations.filter(({ kind }) => ACCESSES.includes(kind));
   if (!isDeepStrictEqual(sorted(found), sorted(facts.needed.filter(({ kind }) => ACCESSES.includes(kind))))) {
-    return disagree("The obligations are not one for each field read and field write of the body");
+    return disagree("The obligations are not one for each read and write of a field or an element of the body");
   }
   // The entries of the contract and the callees are all named, so this runs also for a target without either.
   const closure = closureProblem(facts, obligations);

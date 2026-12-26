@@ -368,7 +368,7 @@ test("every reason code has the status that the receipt schema gives it", () => 
       count += 1;
     }
   }
-  assert.equal(count, 45);
+  assert.equal(count, 46);
 });
 
 test("the run's status comes from the first target with the highest exit code", () => {
@@ -867,4 +867,17 @@ test("an open closure obligation, one too many and an ill-formed clause decide t
   const clause = added("well_formed", 0, { clauseId: "ensures[0]" });
   const illFormed = main("verification_failure", [error("not.wellformed", 20, { reason: "division.by.zero" })]);
   is(given([clause], { main: illFormed }), "NOT_PROVED", "CONTRACT_NOT_WELL_DEFINED");
+});
+
+// An index that is not shown to be inside the array is no violation: the domain is not admitted (M6 design).
+test("a rejected index_bounds ends as INDEX_NOT_IN_BOUNDS, and each element read needs one", () => {
+  const BOUNDS: UnjudgedObligation = {
+    id: "index_bounds:0", kind: "index_bounds", sourceSpan: SPAN, silverSpan: silver(6), origin: "source", sourceSha256: "a".repeat(64),
+  };
+  const all = { obligations: [POST, BOUNDS], needed: [needed(BOUNDS)], divisions: [] };
+  is(decide(facts({ ...all, main: main("verification_failure", [error("assert.failed", 6)]) })), "NOT_PROVED", "INDEX_NOT_IN_BOUNDS");
+  assert.deepEqual(decide(facts({ ...all, main: main("verification_failure", [error("assert.failed", 6)]) })).diagnostics,
+    [{ message: "the index was not shown to be a whole number from 0 to below the length", span: SPAN }]);
+  is(decide(facts({ ...all, needed: [] })), "TOOL_ERROR", "RESULT_INCONSISTENT");
+  is(decide(facts({ obligations: [POST], needed: [needed(BOUNDS)], divisions: [] })), "TOOL_ERROR", "RESULT_INCONSISTENT");
 });
