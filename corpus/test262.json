@@ -6061,6 +6061,8 @@
     {"file": "test/language/expressions/arrow-function/statement-body-requires-braces-must-return-explicitly.js", "cases": ["t262-true-arrow-block-return"], "used": "The braced arrow returns 2 for input 1."},
     {"file": "test/language/expressions/arrow-function/low-precedence-expression-body-no-parens.js", "cases": ["t262-true-arrow-lower-precedence"], "used": "The arrow with an unparenthesized multiplication body returns 9 for input 3."},
     {"file": "test/language/expressions/exponentiation/bigint-negative-exponent-throws.js", "cases": ["t262-false-bigint-power-negative"], "used": "All four negative-exponent expressions throw RangeError."},
-    {"file": "test/language/expressions/array/S11.1.4_A1.1.js", "cases": ["t262-true-array-empty-literal"], "used": "Empty array literal length is zero."}
+    {"file": "test/language/expressions/array/S11.1.4_A1.1.js", "cases": ["t262-true-array-empty-literal"], "used": "Empty array literal length is zero."},
+    {"file": "test/built-ins/Number/isInteger/infinity.js", "cases": ["t262-true-number-is-integer-infinity"], "used": "Number.isInteger returns false for both positive and negative infinity."},
+    {"file": "test/built-ins/Number/isSafeInteger/infinity.js", "cases": ["t262-true-number-is-safe-integer-infinity"], "used": "Number.isSafeInteger returns false for both positive and negative infinity."}
   ]
 }

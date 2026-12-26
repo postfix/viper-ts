@@ -25318,6 +25318,74 @@
     "witness": "-",
     "sha256": "aaed586a8c4be5ba6a2a64b2de47a5e5a7fdfa497b461787c11e38ac2bc01eac"
    }
+  },
+  {
+   "id": "t262-true-number-is-integer-infinity",
+   "origin": "test262 3bdf15a6e251: test/built-ins/Number/isInteger/infinity.js",
+   "mark": "prove",
+   "group": "true",
+   "rules": [
+    "and",
+    "equal-boolean",
+    "global-infinity",
+    "literal-boolean",
+    "literal-number",
+    "negate-number",
+    "not",
+    "number-is-integer",
+    "return-boolean"
+   ],
+   "expected": {
+    "status": "PROVED",
+    "reasonCode": null,
+    "targets": [
+     {
+      "symbol": "f",
+      "status": "PROVED",
+      "reasonCode": null
+     }
+    ]
+   },
+   "review": {
+    "role": "independent reviewer",
+    "claim": "Retains both pinned assertions that Number.isInteger returns false for positive and negative infinity.",
+    "witness": "-",
+    "sha256": "c6a44877f4b139d4af63eda3832ed0cbf623884ecbc034726099410d996d2797"
+   }
+  },
+  {
+   "id": "t262-true-number-is-safe-integer-infinity",
+   "origin": "test262 3bdf15a6e251: test/built-ins/Number/isSafeInteger/infinity.js",
+   "mark": "prove",
+   "group": "true",
+   "rules": [
+    "and",
+    "equal-boolean",
+    "global-infinity",
+    "literal-boolean",
+    "literal-number",
+    "negate-number",
+    "not",
+    "number-is-safe-integer",
+    "return-boolean"
+   ],
+   "expected": {
+    "status": "PROVED",
+    "reasonCode": null,
+    "targets": [
+     {
+      "symbol": "f",
+      "status": "PROVED",
+      "reasonCode": null
+     }
+    ]
+   },
+   "review": {
+    "role": "independent reviewer",
+    "claim": "Retains both pinned assertions that Number.isSafeInteger returns false for positive and negative infinity.",
+    "witness": "-",
+    "sha256": "1e66dafdd6ccd708a4dc22d8804c81a4b5e25af680ba793bc191d42e4f3d0609"
+   }
   }
  ]
 }

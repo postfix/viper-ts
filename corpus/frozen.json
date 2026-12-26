@@ -2584,6 +2584,21 @@
    "id": "t262-true-array-dense-initial-elements",
    "sha256": "8d0e84474d50fdd95c6fa250036e02095fba150a8ee547fe1c0949887993f45d",
    "reason": "Add independently reviewed Test262 observations of empty and dense array literals"
+  },
+  {
+   "id": "manifest",
+   "sha256": "7c1041fdf321140c6984f493a5937a73e829bd6ad8ec25cedfb240a7a42c7c19",
+   "reason": "Add independently reviewed Test262 infinity checks for Number predicates"
+  },
+  {
+   "id": "t262-true-number-is-integer-infinity",
+   "sha256": "fd85f31bfcd4a7116e1d1b56c3a18f28415fe0de90f461e4337e598ac8d3a6f1",
+   "reason": "Add independently reviewed Test262 infinity checks for Number predicates"
+  },
+  {
+   "id": "t262-true-number-is-safe-integer-infinity",
+   "sha256": "83d1e73ddbac7d6198e466d419291c3f82fae38cefea620ba8c4f89aa0837995",
+   "reason": "Add independently reviewed Test262 infinity checks for Number predicates"
   }
  ]
 }
