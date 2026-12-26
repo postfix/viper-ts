@@ -1209,6 +1209,46 @@
    "id": "manifest",
    "sha256": "9dcc3db1a1a304b87b7b7347e65677aa1b70572e47a274d9e290e03e6d658864",
    "reason": "real-vscode-numbers: clamp and isPointWithinTriangle are supported since Math and inferred result types; the reviews of both refused real-world cases name the reasons that hold now"
+  },
+  {
+   "id": "manifest",
+   "sha256": "76d330aa7e6a84210d958d011d72bab9b1a7cfc20df3ed9313605f3342944bba",
+   "reason": "function values: a default import of a function declaration is accepted; six new cases, and the refused default import now exports an expression"
+  },
+  {
+   "id": "reject-call-default-import",
+   "sha256": "746363b43b95ca88900ce97ef86e358d8158c41fcffb6eb85e411f616a2cd4f3",
+   "reason": "function values: a default import of a function declaration is accepted; six new cases, and the refused default import now exports an expression"
+  },
+  {
+   "id": "true-function-value",
+   "sha256": "d02e60485e11a0fae84d15a6361a2e0508c88495863382b7975f8b6d4c6ee5df",
+   "reason": "function values: a default import of a function declaration is accepted; six new cases, and the refused default import now exports an expression"
+  },
+  {
+   "id": "false-function-value",
+   "sha256": "61d5522c3a16bb42813ee461d857502638b0d5e943fdbb2dcc5990e23d4f2c32",
+   "reason": "function values: a default import of a function declaration is accepted; six new cases, and the refused default import now exports an expression"
+  },
+  {
+   "id": "true-function-value-call",
+   "sha256": "f9a41f2ba5a9dcc8fa212bb2a122aa17d8c942026aefd7ed8dd7f5bb5c55b8a4",
+   "reason": "function values: a default import of a function declaration is accepted; six new cases, and the refused default import now exports an expression"
+  },
+  {
+   "id": "true-default-export",
+   "sha256": "bc9cdd5647cb9f6ad69c6d7cbc0bc87420b0fd1dbf227a0b4e9269a15168dc2e",
+   "reason": "function values: a default import of a function declaration is accepted; six new cases, and the refused default import now exports an expression"
+  },
+  {
+   "id": "false-default-export",
+   "sha256": "d071e4e13dab6b85175ad54855a3b03c576f3e236dcd9c25ad49030ffaeca523",
+   "reason": "function values: a default import of a function declaration is accepted; six new cases, and the refused default import now exports an expression"
+  },
+  {
+   "id": "true-default-import",
+   "sha256": "f0bb087d514b007a65a1acc81dbed9851fd08c7512690eb0fc446e73fc6c0489",
+   "reason": "function values: a default import of a function declaration is accepted; six new cases, and the refused default import now exports an expression"
   }
  ]
 }

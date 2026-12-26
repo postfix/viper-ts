@@ -1067,7 +1067,7 @@ In a `false` case of the category `call`, the last target has the false claim, a
 | `reject-call-package` | `import { p } from "pkg";`, with `declare module "pkg"` in `types.d.ts` | `UNSUPPORTED_CALL` |
 | `reject-call-declare` | `declare function p(x: bigint): bigint;`. `p` is a target too, behind `f`: `UNSUPPORTED_SYNTAX` | `UNSUPPORTED_CALL` |
 | `reject-call-overload` | A function with two signatures before its body. It cannot be a target | `UNSUPPORTED_CALL` |
-| `reject-call-default-expression`, `reject-call-export-star` | `import g from "./g.js";` where `g.ts` has `export default g;`; `import { g } from "./all.js";` where `all.ts` has `export * from "./g.js";` | `UNSUPPORTED_CALL` |
+| `reject-call-default-import`, `reject-call-export-star` | `import g from "./g.js";` where `g.ts` has `export default g;`; `import { g } from "./all.js";` where `all.ts` has `export * from "./g.js";` | `UNSUPPORTED_CALL` |
 | `reject-call-paths`, `reject-call-root-dirs` | An import that only `paths` or `rootDirs` of `tsconfig.json` resolves | `UNSUPPORTED_CALL` |
 | `reject-call-replaced` | `(g as any) = evil;` in the file of `g`, which `f` imports. `g`: `UNSUPPORTED_SYNTAX`, "g is assigned at ..." | `UNSUPPORTED_CALL` |
 | `reject-call-commonjs-barrel` | `module` `nodenext`; `f` imports `count` from `./sub/barrel.js`; `sub/package.json` has `"type": "commonjs"`, and `sub/barrel.ts` has `export { count } from "../count.js";` and `module.exports = { count: ... }`. The project of the review, `cjs/`. | `UNSUPPORTED_CALL` |
