@@ -722,7 +722,10 @@ async function checkTargetSource(run: TargetRun): Promise<Ended | Checked> {
   const parsed = await parse();
   const clauseCheck = checkClauses(contract, { parameters: check.parameters, returnType: check.returnType!,
     ...(check.returnNullable && { returnNullable: check.returnNullable }), ...(check.undefinedHidden && { undefinedHidden: true }), ...(check.math && { math: true }) }, parsed, check.loops);
-  if (clauseCheck.rejections.length > 0) {
+  // The type check of a clause also refuses a comparison with `null` or `undefined` of a value that can be neither.
+  // While tagged values are closed, such a target ends at their gate, below, as every target that uses them.
+  const nullishClosed = !open.has("scalar.tagged") && clauseCheck.rules.some((rule) => rule === "literal-null" || rule === "literal-undefined");
+  if (clauseCheck.rejections.length > 0 && !nullishClosed) {
     return { ended: rejected(target, "INVALID_CONTRACT", clauseCheck.rejections.map(({ clause, message }) =>
       ({ message, span: clause?.span ?? null }))) };
   }

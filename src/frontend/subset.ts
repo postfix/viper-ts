@@ -28,6 +28,10 @@ export type { Field, ValueType };
 export type ExpressionType = ScalarType | RecordType;
 /** The name of a type in the signatures of the rules. */
 export const kindOf = (type: ExpressionType) => (typeof type === 'string' ? type : 'record');
+// A kind in the words of a message.
+const words = (kind: ScalarType | 'record') => (kind === 'nullish' ? 'null or undefined'
+  : kind.endsWith('?') ? `${kind.slice(0, -1)} that can be null or undefined` : kind);
+const aOrNone = (kind: ScalarType | 'record') => (kind === 'nullish' ? '' : 'a ');
 export type ReasonCode =
   'UNSUPPORTED_SYNTAX' | 'UNSUPPORTED_TYPE' | 'MISSING_RETURN' | 'UNSUPPORTED_CALL' | 'MISSING_INVARIANT' | 'INVALID_CONTRACT';
 export interface Rejection {
@@ -326,7 +330,7 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
     const found = ruleFor(syntax, bases);
     if (found && bases.some((base, i) => base !== kinds[i])) narrow();
     if (!found) {
-      context.rejectType(node, `${first.id} does not accept ${kinds.join(' and ')}`);
+      context.rejectType(node, `${first.id} does not accept ${kinds.map(words).join(' and ')}`);
       return undefined;
     }
     context.used.add(found.rule.id, node);
@@ -393,7 +397,7 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
       if (kind !== 'record') {
         const base = kind !== 'nullish' && isTagged(kind) ? baseOf(kind) : kind;
         if (base !== 'string') {
-          context.reject(name, `a ${kind} has no fields`);
+          context.reject(name, `${aOrNone(kind)}${words(kind)} has no fields`);
           return undefined;
         }
         if (base !== kind) narrow();
@@ -414,7 +418,7 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
     if (syntax === null && (kinds[0] === 'record' || baseOf(kinds[0]!) !== 'boolean')) return null;
     const refused = () => {
       const first = rules.find((rule) => rule.syntax === syntax)!;
-      context.rejectType(node, `${first.id} does not accept ${kinds.join(' and ')}`);
+      context.rejectType(node, `${first.id} does not accept ${kinds.map(words).join(' and ')}`);
       return undefined;
     };
     if (values.includes('record')) return refused();
@@ -534,7 +538,7 @@ function fieldOf(walk: Walk, node: PropertyAccessExpression, scope: Scope): Scal
   if (!object) return undefined;
   const { text } = node.name as Identifier;
   if (typeof object === 'string') {
-    walk.rejectType(node.name, `a ${object} has no fields`);
+    walk.rejectType(node.name, `${aOrNone(object)}${words(object)} has no fields`);
     return undefined;
   }
   walk.modeled.add(text);
@@ -705,7 +709,7 @@ function fits(walk: Walk, node: Node, type: ExpressionType, expected: Expression
 }
 
 function mismatch(walk: Walk, node: Node, type: ExpressionType | undefined, expected: ExpressionType | undefined): void {
-  if (type && expected && !fits(walk, node, type, expected)) walk.rejectType(node, `expected ${kindOf(expected)}, not ${kindOf(type)}`);
+  if (type && expected && !fits(walk, node, type, expected)) walk.rejectType(node, `expected ${words(kindOf(expected))}, not ${words(kindOf(type))}`);
 }
 
 function unbracketed(node: Node): Node {
@@ -942,14 +946,14 @@ function checkUpdate(
   walk.used.add((own.find((rule) => type && rule.representation === baseKind(type)) ?? own[0]!).id, at);
   if (!type || !other) return;
   if (!right && baseKind(type) !== 'bigint' && baseKind(type) !== 'number') {
-    return walk.rejectType(expression, `${token} needs a bigint or a number, not a ${kindOf(type)}`);
+    return walk.rejectType(expression, `${token} needs a bigint or a number, not ${aOrNone(kindOf(type))}${words(kindOf(type))}`);
   }
   const kinds = [type, other].map(baseKind);
   const found = ruleFor(operator, kinds);
   if (found && [type, other].some((of) => kindOf(of) !== baseKind(of))) walk.used.add('narrow', expression);
   if (!found) {
     const first = rules.find((rule) => rule.syntax === operator && rule.signatures.some((s) => s.operands.length === 2))!;
-    return walk.rejectType(expression, `${first.id} does not accept ${kinds.join(' and ')}`);
+    return walk.rejectType(expression, `${first.id} does not accept ${kinds.map(words).join(' and ')}`);
   }
   walk.used.add(found.rule.id, expression);
   // The result is stored in the target, which wraps it where the target can also be `null` or `undefined`.

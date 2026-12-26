@@ -269,6 +269,23 @@ for (const { closed, by, reasonCode, ensures, at, source } of GATED) {
   });
 }
 
+// The type check of a clause refuses such a comparison of a value that cannot be `null`. While tagged values
+// are closed, the target ends at their gate, as every target that uses them.
+for (const clause of ["result !== null", "undefined !== result"]) {
+  test(`the clause ${clause} on a bigint is judged by the gate first, and then in words of TypeScript`, LIMIT, async (t) => {
+    const s = setup(t, { targets: [{ ensures: [clause] }] });
+    const openCapabilities = new Set([...ALL_CAPABILITIES].filter((id) => id !== "scalar.tagged"));
+    const closed = await run({ ...s.options, openCapabilities });
+    assert.deepEqual([closed.output.status, closed.output.reasonCode], ["UNSUPPORTED", "UNSUPPORTED_SYNTAX"], JSON.stringify(closed.output));
+    assert.deepEqual(closed.receipt!.targets[0]!.diagnostics.map((one) => one.message),
+      ["the capability scalar.tagged is closed: its rules are not qualified, see semantics/qualification.json"]);
+    const open = await run({ ...s.options, out: s.at("out/open") });
+    assert.equal(open.output.reasonCode, "INVALID_CONTRACT", JSON.stringify(open.output));
+    const operands = clause.startsWith("result") ? "bigint and null or undefined" : "null or undefined and bigint";
+    assert.equal(open.receipt!.targets[0]!.diagnostics[0]!.message, `ensures[0]: not-equal does not accept ${operands}`);
+  });
+}
+
 test("without the parameter of the tests, the gates of semantics/qualification.json count", LIMIT, async (t) => {
   const s = setup(t);
   const { openCapabilities: _, ...options } = s.options;
