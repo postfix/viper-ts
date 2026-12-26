@@ -1489,6 +1489,21 @@
    "id": "false-not-equal-array",
    "sha256": "9db41cef5b8345272ba7e3afb966373749cafc396661cd6656afc92ca0f101c0",
    "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "manifest",
+   "sha256": "29753a2bcc8da4e1c99ae51d2a56553139bca284ffeda1539a9ae82442a1d9ba",
+   "reason": "added array corpus cases"
+  },
+  {
+   "id": "true-literal-alone",
+   "sha256": "9cc3a4c7c48917d42fcabf90967ba77f06c2d8bd2f4412a9a79e2a60fe34a467",
+   "reason": "added array corpus cases"
+  },
+  {
+   "id": "false-literal-alone",
+   "sha256": "55c4f0a3b93c98c32a6e6989adea4f9ba093c06540846dc00add0c42eec2bf7d",
+   "reason": "added array corpus cases"
   }
  ]
 }
