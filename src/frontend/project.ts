@@ -1367,7 +1367,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
       let search = searches.get(own);
       if (!search) {
         const library = (path: string) => isLibrary(own, path);
-        searches.set(own, search = { checker: own.checker, isLibrary: library, isGlobalType: globalTypes(own.checker, library), declared: declared.get(own)! });
+        searches.set(own, search = { options: own.program.getCompilerOptions(), checker: own.checker, isLibrary: library, isGlobalType: globalTypes(own.checker, library), declared: declared.get(own)! });
       }
       const found = await mathChangeIn(search, source);
       if (found) return { file: written, line: source.text.slice(0, found.getStart(source)).split(/\r\n|[\r\n\u2028\u2029]/).length };

@@ -265,6 +265,121 @@ test('a declared name of the global object is searched as the global object', LI
   assert.deepEqual(await changeOf(t, 'declare const window: any;\nexport const w = window;'), { file: 'src/other.ts', line: 2 });
 });
 
+// A declaration takes over the name `Math` only where the JavaScript has it. Each of these is compiled by tsc with
+// no error (some behind `@ts-ignore`), and the name then means the global `Math` at run time.
+const USE = '(Math as any).abs = () => -1;';
+const HIDDEN = `// @ts-ignore\n${USE}`;
+const NOT_TAKEN: Record<string, { other: string; files?: Record<string, string>; options?: object; in?: string; at?: string }> = {
+  // Node: Math.abs(-5) is -1 after each of these.
+  'a namespace of const enums': { other: `export {};\nnamespace Math { export const enum E { a } }\n${USE}` },
+  'a namespace of types': { other: `export {};\nnamespace Math { export interface I { a: number } }\n${HIDDEN}` },
+  'namespaces of such namespaces': { other: `export {};\nnamespace Math { export namespace N { export const enum E { a } } }\n${USE}` },
+  'a namespace of an unused alias': { other: `export {};\nnamespace T { export type U = number }\nnamespace Math { import x = T; }\n${HIDDEN}` },
+  'an imported namespace of const enums': { other: `import { Math } from './third.js';\n${USE}`,
+    files: { 'src/third.ts': 'export namespace Math { export const enum E { a } }' } },
+  'a const enum': { other: `export {};\n// @ts-ignore\nconst enum Math { a }\n${HIDDEN}` },
+  'an overload without a body': { other: `export {};\n// @ts-ignore\nfunction Math(): void;\n${HIDDEN}` },
+  'a declared pattern': { other: `export {};\n// @ts-ignore\ndeclare const { Math }: any;\n${HIDDEN}` },
+  'a type-only import': { other: `import type { Math } from './third.js';\n${HIDDEN}`, files: { 'src/third.ts': 'export const Math = { abs: 1 };' } },
+  'a type-only default import': { other: `import type Math from './third.js';\n${HIDDEN}`, files: { 'src/third.ts': 'export default class A { static abs: unknown }' } },
+  'a type-only specifier': { other: `import { type X as Math } from './third.js';\n${HIDDEN}`, files: { 'src/third.ts': 'export const X = 1;' } },
+  'a type-only export': { other: `import { Math } from './third.js';\n${HIDDEN}`,
+    files: { 'src/third.ts': 'const Math = { abs: 1 };\nexport type { Math };' } },
+  'a type-only export of a whole module': { other: `import { Math } from './third.js';\n${HIDDEN}`,
+    files: { 'src/third.ts': "export type * from './fourth.js';", 'src/fourth.ts': 'export const Math = { abs: 1 };' } },
+  'a type-only require': { other: `// @ts-ignore\nimport type Math = require('./third.js');\nexport {};\n${HIDDEN}`,
+    files: { 'src/third.ts': 'export const abs = 1;' } },
+  // The same for a name of the global object. Node: Math.abs(-5) is -1.
+  'a namespace window of const enums': { other: 'export {};\nnamespace window { export const enum E { a } }\n// @ts-ignore\n(window as any).Math.abs = () => -1;' },
+  // The same namespace behind more steps of an import. Node: Math.abs(-5) is -1.
+  'a namespace of const enums behind a chain of exports': { other: `import { Math } from './third.js';\n${HIDDEN}`,
+    at: 'src/fourth.ts',
+    files: { 'src/third.ts': "export { Math } from './fourth.js';", 'src/fourth.ts': 'export namespace Math { export const enum E { a } }' } },
+  'a default export of a namespace of const enums': { other: `import Math from './third.js';\n${HIDDEN}`,
+    files: { 'src/third.ts': 'namespace N { export const enum E { a } }\nexport default N;' } },
+  'an alias of an inner namespace of const enums': { other: `export {};\nnamespace NS { export namespace Inner { export const enum E { a } } }\n// @ts-ignore\nimport Math = NS.Inner;\n${HIDDEN}` },
+  'a shorthand beside a namespace of const enums': { other: 'export {};\nnamespace Math { export const enum E { a } }\n// @ts-ignore\nconst o = { Math };\n(o.Math as any).abs = () => -1;' },
+  // Node: Math.abs(-5) is -1 after each of these.
+  'a namespace of const enums behind export *': { other: `import { Math } from './third.js';\n${HIDDEN}`, at: 'src/fourth.ts',
+    files: { 'src/third.ts': "export * from './fourth.js';", 'src/fourth.ts': 'export namespace Math { export const enum E { a } }' } },
+  'an imported interface merged with a namespace of const enums': { other: `import { Math } from './third.js';\n${HIDDEN}`,
+    files: { 'src/third.ts': 'export interface Math { a: 1 }\nexport namespace Math { export const enum E { a } }' } },
+  'a type-only import in a file without checks': { other: `// @ts-nocheck\nimport type { Math } from './third.js';\n${USE}`,
+    files: { 'src/third.ts': 'export const Math = { abs: 1 as unknown };' } },
+  'an imported const enum': { other: `import { Math } from './third.js';\n${HIDDEN}`, files: { 'src/third.ts': 'export const enum Math { a }' } },
+  'a type-only namespace import': { other: `import type * as Math from './third.js';\n${HIDDEN}`, files: { 'src/third.ts': 'export let abs: unknown;' } },
+  'a type-only alias': { other: `export {};\nnamespace NS { export class X { static abs: unknown } }\n// @ts-ignore\nimport type Math = NS.X;\n${HIDDEN}` },
+  'an overload without a body in a function': { other: `export {};\nfunction g(): void {\n// @ts-ignore\nasync function Math(): Promise<void>;\n${HIDDEN}\n}\ng();` },
+  'an export of a type under the name': { other: `import { Math } from './third.js';\n${HIDDEN}`,
+    files: { 'src/third.ts': "export type { X as Math } from './fourth.js';", 'src/fourth.ts': 'export class X { static abs: unknown }' } },
+  'a type-only specifier under a name of the global object': {
+    other: "import { type X as global } from './third.js';\nconst k: string = 'Ma' + 'th';\n// @ts-ignore\nglobal[k].abs = () => -1;",
+    files: { 'src/third.ts': 'export class X { static abs: unknown }' } },
+  // These change nothing. They are refused because an import, a namespace and a name of a factory are not looked
+  // into (doc/support.md).
+  'a namespace with a value': { other: 'export {};\nnamespace Math { export const abs = 1; }\nexport const a = Math.abs;' },
+  'a factory that is a function of Math': { in: 'src/other.tsx', options: { jsx: 'react', jsxFactory: 'Math.max' },
+    other: 'declare namespace JSX { interface IntrinsicElements { a: {} } }\n// @ts-ignore\nexport const x = <a />;' },
+  // Node: (global as any)['Ma' + 'th'] is Math.
+  'a namespace global of const enums, and a key that nothing tells': {
+    other: "export {};\nnamespace global { export const enum E { a } }\nconst k: string = 'Ma' + 'th';\n(global as any)[k].abs = () => -1;" },
+  // Names that the compiler writes itself. Node: `<></>` is h(Math, null), and h sets Math.abs.
+  'a fragment factory': { in: 'src/other.tsx', options: { jsx: 'react', jsxFactory: 'h', jsxFragmentFactory: 'Math' },
+    other: 'export {};\nfunction h(of: any, _: any) { of.abs = () => -1; }\nexport const x = <></>;' },
+  'a fragment factory of a comment': { in: 'src/other.tsx', options: { jsx: 'react' },
+    other: '/** @jsx h */\n/** @jsxFrag Math */\nfunction h(of: any, _: any) { of.abs = () => -1; }\nexport const x = <></>;' },
+  // Node: the factory gets the global object, and sets Math.abs through it.
+  'a fragment factory that is a name of the global object': { in: 'src/other.tsx', options: { jsx: 'react', jsxFactory: 'h', jsxFragmentFactory: 'globalThis' },
+    other: 'export {};\nfunction h(of: any, _: any) { of.Math.abs = () => -1; }\nexport const x = <></>;' },
+  'a fragment factory that is a path to Math': { in: 'src/other.tsx', options: { jsx: 'react', jsxFactory: 'h', jsxFragmentFactory: 'globalThis.Math' },
+    other: 'export {};\nfunction h(of: any, _: any) { of.abs = () => -1; }\nexport const x = <></>;' },
+  'a fragment factory of a comment that is window': { in: 'src/other.tsx', options: { jsx: 'react' },
+    other: '/** @jsx h */\n/** @jsxFrag window */\nfunction h(of: any, _: any) { of.Math.abs = () => -1; }\nexport const x = <></>;' },
+  // Node: the element is Math.createElement(...), a call of Math that no line of the project names.
+  'a react namespace': { in: 'src/other.tsx', options: { jsx: 'react', reactNamespace: 'Math' },
+    other: 'declare namespace JSX { interface IntrinsicElements { a: {} } }\n// @ts-ignore\nexport const x = <a />;' },
+  // Node: the compiler writes `Math` for the type of the field, and a Reflect.metadata of the project receives what
+  // it guards: here Object, as `typeof Math` is no function. The name is written all the same.
+  'the type of a decorated member': { options: { emitDecoratorMetadata: true },
+    other: 'export {};\nfunction dec(_: object, __: string) {}\nexport class A { @dec x!: Math; }' },
+};
+
+const TAKEN: Record<string, { other: string; files?: Record<string, string>; options?: object; in?: string }> = {
+  // Nothing of `Math` is changed: the import names a type only, and a `//` comment is no pragma.
+  'an import of a type under the name': { other: "import type { Math } from './third.js';\nexport const q = (m: Math) => m;", files: { 'src/third.ts': 'export interface Math { a: 1 }' } },
+  'a factory named in a line comment': { in: 'src/other.tsx', options: { jsx: 'react', jsxFactory: 'h', jsxFragmentFactory: 'h' },
+    other: '// @jsxFrag Math\ndeclare namespace JSX { interface IntrinsicElements { a: {} } }\nfunction h(_: unknown, __: null) {}\n// @ts-ignore\nexport const x = <a />;' },
+  // A read of a member of the library's `Math`, under whatever declaration, changes nothing.
+  'an imported constant': { other: "import { Math } from './third.js';\nexport const a = Math.abs;", files: { 'src/third.ts': 'export const Math = { abs: 1 };' } },
+  'an overloaded function': { other: 'export {};\nfunction Math(x: number): void;\nfunction Math(_: number) {}\nMath(1);' },
+  'an element with another factory': { in: 'src/other.tsx', options: { jsx: 'react', jsxFactory: 'h' },
+    other: 'declare namespace JSX { interface IntrinsicElements { a: {} } }\nfunction h(_: string, __: null) {}\n// @ts-ignore\nexport const x = <a />;' },
+  'a decorated member of a number': { options: { emitDecoratorMetadata: true },
+    other: 'export {};\nfunction dec(_: object, __: string) {}\nexport class A { @dec x!: number; }' },
+};
+
+async function changeIn(t: Parameters<typeof project>[0], { other, files = {}, options = {}, in: file = 'src/other.ts' }: (typeof TAKEN)[string]) {
+  const tsconfig = JSON.parse(SEARCHED['tsconfig.json']);
+  Object.assign(tsconfig.compilerOptions, options);
+  const opened = await project(t, 'export function f(x: number): number { return Math.abs(x); }',
+    { 'tsconfig.json': JSON.stringify(tsconfig), ...files, [file]: other });
+  const target = await opened.target('src/main.ts', 'f');
+  return { file, change: await opened.analyze(() => target.mathChange()) };
+}
+
+for (const [name, given] of Object.entries(NOT_TAKEN)) {
+  test(`Math is the global one beside ${name}`, LIMIT, async (t) => {
+    const { file, change } = await changeIn(t, given);
+    assert.equal(change?.file, given.at ?? file);
+  });
+}
+
+for (const [name, given] of Object.entries(TAKEN)) {
+  test(`Math is not changed beside ${name}`, LIMIT, async (t) => {
+    assert.equal((await changeIn(t, given)).change, undefined);
+  });
+}
+
 test('the rules of Math use the functions of math.vpr, each with an interpretation or a body', () => {
   const text = readFileSync(new URL('../../semantics/math.vpr', import.meta.url), 'utf8');
   const domain = [...text.matchAll(/^ {2}function (js_math_\w+)\([^()]*\): \w+ interpretation "[^"]+"$/gm)].map((found) => found[1]!);

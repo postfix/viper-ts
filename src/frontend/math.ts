@@ -8,7 +8,7 @@ import {
 } from 'typescript/ast';
 import {
   isConditionalType, isIndexedAccessType, isSubstitutionType, isTypeParameter, isTypeReference, SymbolFlags, TypeFlags,
-  type Checker, type Symbol, type Type,
+  type Checker, type CompilerOptions, type Symbol, type Type,
 } from 'typescript/async';
 
 /** By function, the smallest and the largest number of arguments. */
@@ -359,7 +359,70 @@ export function globalTypes(checker: Checker, isLibrary: IsLibrary, name = 'Wind
   };
 }
 
+// Whether the node, or one above it, is something that the compiler writes no JavaScript for.
+const unwritten = new WeakMap<Node, boolean>();
+const inUnwritten = (node: Node): boolean => climbed(unwritten, node, (at) => at.kind === SyntaxKind.SourceFile ? false
+  : writesNothing(at) ? true : undefined);
+
+/**
+ * Whether the JavaScript surely has a binding or a member for `declaration`. The list is short on purpose: an
+ * import, an alias, a namespace, an enum and every other declaration leaves the name to the global.
+ */
+function writesName(declaration: Node, member: boolean): boolean {
+  switch (declaration.kind) {
+    case SyntaxKind.VariableDeclaration:
+    case SyntaxKind.BindingElement:
+    case SyntaxKind.Parameter:
+    case SyntaxKind.ClassDeclaration:
+    case SyntaxKind.ClassExpression:
+      return !inUnwritten(declaration);
+    case SyntaxKind.FunctionDeclaration:
+    case SyntaxKind.FunctionExpression:
+      return !inUnwritten(declaration) && (declaration as unknown as { body?: Node }).body !== undefined;
+    // What a name after a dot, or the key of an object, can also mean.
+    case SyntaxKind.PropertySignature:
+    case SyntaxKind.MethodSignature:
+    case SyntaxKind.PropertyDeclaration:
+    case SyntaxKind.MethodDeclaration:
+    case SyntaxKind.PropertyAssignment:
+    case SyntaxKind.ShorthandPropertyAssignment:
+    case SyntaxKind.GetAccessor:
+    case SyntaxKind.SetAccessor:
+    case SyntaxKind.EnumMember:
+      return member;
+    default:
+      return false;
+  }
+}
+
+// A file of a package or a declaration file.
+const isDeclarations = (path: string) => path.includes('/node_modules/') || /\.d(\.[^./]+)?\.[cm]?ts$/.test(path);
+
+/**
+ * The first node for which the compiler writes a watched name that no line of the file names: an element, by its
+ * factories, or with `emitDecoratorMetadata` the type of a decorated member, which it writes as a value.
+ */
+async function writtenByCompiler(options: CompilerOptions, file: SourceFile, nodes: readonly Node[]): Promise<Node | undefined> {
+  // A pragma stands in a `/*` comment before the first statement.
+  const leading = file.text.slice(0, file.statements[0]?.getStart(file)).match(/\/\*[\s\S]*?\*\/|\/\/.*/g) ?? [];
+  const comments = leading.filter((comment) => comment.startsWith('/*'));
+  const pragmas = (tag: RegExp) => comments.flatMap((comment) => [...comment.matchAll(tag)].map((found) => found[1]!));
+  // What the compiler calls or gives to a factory. A watched name anywhere in it refuses the file.
+  const names = [options.jsxFactory, options.jsxFragmentFactory, options.reactNamespace,
+    ...pragmas(/@jsx(?:Frag)?[ \t]+([^\s*]+)/g)];
+  if (names.some((name) => name?.split('.').some((part) => WATCHED.has(part)))) {
+    const element = nodes.find(({ kind }) => kind === SyntaxKind.JsxElement || kind === SyntaxKind.JsxSelfClosingElement
+      || kind === SyntaxKind.JsxFragment);
+    if (element) return element;
+  }
+  if (!options.emitDecoratorMetadata || !nodes.some(({ kind }) => kind === SyntaxKind.Decorator)) return;
+  const [found] = await nodesOf(file, (node) => node.kind === SyntaxKind.Identifier && WATCHED.has((node as Identifier).text)
+    && (node.parent.kind === SyntaxKind.TypeReference || node.parent.kind === SyntaxKind.QualifiedName));
+  return found;
+}
+
 export interface Search {
+  options: CompilerOptions;
   checker: Checker;
   isLibrary: IsLibrary;
   isGlobalType: (type: Type) => Promise<boolean>;
@@ -369,7 +432,6 @@ export interface Search {
 
 // What has been decided for the symbols and types of a search, for all its files.
 const answered = new WeakMap<Search, {
-  own: Map<number, boolean>;
   built: Map<string, boolean>;
   harmless: Map<number, boolean>;
   isMathType: (type: Type) => Promise<boolean>;
@@ -385,9 +447,9 @@ const OWN_THIS = new Set([
  * file without imports and exports is the global object where the file runs as a script.
  */
 export async function mathChangeIn(search: Search, file: SourceFile): Promise<Node | undefined> {
-  const { checker, isLibrary, isGlobalType, declared } = search;
+  const { checker, isLibrary, isGlobalType, declared, options } = search;
   let answers = answered.get(search);
-  if (!answers) answered.set(search, answers = { own: new Map(), built: new Map(), harmless: new Map(), isMathType: globalTypes(checker, isLibrary, 'Math') });
+  if (!answers) answered.set(search, answers = { built: new Map(), harmless: new Map(), isMathType: globalTypes(checker, isLibrary, 'Math') });
   const { isMathType } = answers;
   const nodes = await readNodes(file);
   const script = !file.statements.some((statement) => statement.kind === SyntaxKind.ImportDeclaration
@@ -405,19 +467,27 @@ export async function mathChangeIn(search: Search, file: SourceFile): Promise<No
     return type !== undefined && isGlobalType(type);
   };
 
-  // A declaration of the project itself, which the JavaScript has: not one of a library or of a package, and not one
-  // that only says what exists.
-  const own = async (symbol: Symbol | undefined) => {
-    if (!symbol || symbol.declarations.length === 0 || declared.has(symbol.id)) return false;
-    let found = answers.own.get(symbol.id);
-    if (found !== undefined) return found;
-    found = true;
-    for (const path of pathsOf(symbol)) {
-      if (path.includes('/node_modules/') || /\.d(\.[^./]+)?\.[cm]?ts$/.test(path) || await isLibrary(path)) found = false;
-      if (!found) break;
+  const unnamed = await writtenByCompiler(options, file, nodes);
+  if (unnamed) return unnamed;
+
+  // A declaration of the project itself, which the JavaScript has: not one of a library or of a package, and one
+  // that surely writes the name, for a bare name in this file.
+  const bound = async (symbol: Symbol, member: boolean): Promise<boolean> => {
+    for (const handle of symbol.declarations) {
+      if (due()) await turn();
+      count();
+      const declaration = await handle.resolve();
+      if (!declaration) continue;
+      // `export { x }` binds nothing of its own: it is as what it names.
+      if (declaration.kind === SyntaxKind.ExportSpecifier) return own(await checker.getAliasedSymbol(symbol), member);
+      if ((member || handle.path === file.path) && writesName(declaration, member)) return true;
     }
-    answers.own.set(symbol.id, found);
-    return found;
+    return false;
+  };
+  const own = async (symbol: Symbol | undefined, member: boolean): Promise<boolean> => {
+    if (!symbol || symbol.declarations.length === 0 || declared.has(symbol.id)) return false;
+    for (const path of pathsOf(symbol)) if (isDeclarations(path) || await isLibrary(path)) return false;
+    return bound(symbol, member);
   };
   // The symbols of the name. `{ Math }` names a property, and its value is the variable behind it.
   const meant = async (node: Node) => {
@@ -427,8 +497,12 @@ export async function mathChangeIn(search: Search, file: SourceFile): Promise<No
     }
     return [symbol, await checker.getShorthandAssignmentValueSymbol(node.parent)];
   };
-  const isOwn = async (node: Node) => {
-    for (const symbol of await meant(node)) if (!await own(symbol)) return false;
+  // `member` says that the name is read from an object, which another file can have built.
+  const isOwn = async (node: Node, member = (node.parent as PropertyAccessExpression).name === node) => {
+    const [symbol, value] = await meant(node);
+    // Of a shorthand, the first is the property and the second the variable that it reads.
+    if (!await own(symbol, member || node.parent.kind === SyntaxKind.ShorthandPropertyAssignment)) return false;
+    if (node.parent.kind === SyntaxKind.ShorthandPropertyAssignment && !await own(value, false)) return false;
     // In an assignment pattern a key reads a property of the value, whatever the pattern declares by its form.
     const { kind, parent } = node.parent;
     return !((kind === SyntaxKind.PropertyAssignment || kind === SyntaxKind.ShorthandPropertyAssignment)
@@ -568,7 +642,7 @@ export async function mathChangeIn(search: Search, file: SourceFile): Promise<No
       // A pattern declares its own key, so only the symbol of an element access says what is read.
       if ((node as unknown as { text: string }).text === 'Math' && isKey(node)) {
         const access = unwrapped(node).parent as ElementAccessExpression;
-        if (access.kind !== SyntaxKind.ElementAccessExpression || !await own(await checker.getSymbolAtLocation(node))
+        if (access.kind !== SyntaxKind.ElementAccessExpression || !await own(await checker.getSymbolAtLocation(node), true)
           || !await built(access.expression)) return node;
       }
       continue;
@@ -576,6 +650,9 @@ export async function mathChangeIn(search: Search, file: SourceFile): Promise<No
     if (node.kind !== SyntaxKind.Identifier) continue;
     const { text } = node as Identifier;
     if (!WATCHED.has(text)) continue;
+    // The names of an import change nothing; each use of what it binds is judged where it stands.
+    if (parent.kind === SyntaxKind.ImportSpecifier || parent.kind === SyntaxKind.ImportClause
+      || parent.kind === SyntaxKind.NamespaceImport) continue;
     const binding = parent.kind === SyntaxKind.BindingElement && parent.parent.kind === SyntaxKind.ObjectBindingPattern
       && ((parent as BindingElement).propertyName ?? (parent as BindingElement).name) === node;
     if (text === 'Math') {
