@@ -1,6 +1,7 @@
 import { setImmediate } from 'node:timers/promises';
 // `Math` (doc/viper-ts-m5-rest-design.md, "Math"): the accepted functions and constants, which `Math` the name
 // means, and the search of the project for code that changes it.
+import { createScanner } from 'typescript/ast/scanner';
 import {
   NodeFlags, SyntaxKind, type BinaryExpression, type BindingElement, type ComputedPropertyName, type ElementAccessExpression,
   type Identifier, type Node,
@@ -398,6 +399,27 @@ function writesName(declaration: Node, member: boolean): boolean {
 // A file of a package or a declaration file.
 const isDeclarations = (path: string) => path.includes('/node_modules/') || /\.d(\.[^./]+)?\.[cm]?ts$/.test(path);
 
+/** The characters that `commentsIn` has passed over. */
+export const commentWork = { read: 0 };
+
+/**
+ * The comments of `text`, found in one pass. One that is not closed takes the rest: a pattern that looks for the
+ * end from every `/*` reads the text again and again, and no time limit stops it.
+ */
+export function commentsIn(text: string): string[] {
+  const found: string[] = [];
+  const scanner = createScanner(false, undefined, text);
+  for (let kind = scanner.scan(); kind !== SyntaxKind.EndOfFile; kind = scanner.scan()) {
+    const start = scanner.getTokenStart();
+    const end = scanner.getTokenEnd();
+    commentWork.read += end - start;
+    if (kind === SyntaxKind.SingleLineCommentTrivia || kind === SyntaxKind.MultiLineCommentTrivia) {
+      found.push(text.slice(start, end));
+    }
+  }
+  return found;
+}
+
 /**
  * The first node for which the compiler writes a watched name that no line of the file names: an element, by its
  * factories, or with `emitDecoratorMetadata` the type of a decorated member, which it writes as a value.
@@ -406,7 +428,7 @@ async function writtenByCompiler(options: CompilerOptions, file: SourceFile, nod
   // What the compiler calls or gives to a factory, from the options and from the comments before the first
   // statement. Only a plain path of names without a watched one is taken to be none of them: the compiler also reads
   // escapes, blanks, comments and tags in other capitals.
-  const leading = file.text.slice(0, file.statements[0]?.getStart(file)).match(/\/\*[\s\S]*?\*\/|\/\/.*/g) ?? [];
+  const leading = commentsIn(file.text.slice(0, file.statements[0]?.getStart(file)));
   const pragmas = leading.flatMap((comment) => [...comment.replace(/\*\/$/, '').matchAll(/@jsx(?:frag)?(?![a-z0-9_$])(?:[ \t]+(\S+))?/gi)]
     .map((found) => found[1] ?? ''));
   const names = [options.jsxFactory, options.jsxFragmentFactory, options.reactNamespace].filter((name) => name !== undefined);

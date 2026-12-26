@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { clauseEnvironment, evaluate } from '../../src/evaluate.ts';
 import type { Expression } from '../../src/lower/ir.ts';
-import { searchWork } from '../../src/frontend/math.ts';
+import { commentWork, searchWork } from '../../src/frontend/math.ts';
 import { rules } from '../../src/lower/lower.ts';
 import { checked, project } from './helpers/loops.ts';
 
@@ -322,6 +322,8 @@ const NOT_TAKEN: Record<string, { other: string; files?: Record<string, string>;
     other: 'declare namespace JSX { interface IntrinsicElements { a: {} } }\n// @ts-ignore\nexport const x = <a />;' },
   'a factory named in a line comment': { in: 'src/other.tsx', options: { jsx: 'react', jsxFactory: 'h', jsxFragmentFactory: 'h' },
     other: '// @jsxFrag Math\ndeclare namespace JSX { interface IntrinsicElements { a: {} } }\nfunction h(_: unknown, __: null) {}\n// @ts-ignore\nexport const x = <a />;' },
+  'a factory named in a pragma after a shebang': { in: 'src/other.tsx', options: { jsx: 'react' },
+    other: '#!/usr/bin/env node\n// @jsx Math.max\ndeclare namespace JSX { interface IntrinsicElements { a: {} } }\n// @ts-ignore\nexport const x = <a />;' },
   // Node: (global as any)['Ma' + 'th'] is Math.
   'a namespace global of const enums, and a key that nothing tells': {
     other: "export {};\nnamespace global { export const enum E { a } }\nconst k: string = 'Ma' + 'th';\n(global as any)[k].abs = () => -1;" },
@@ -496,4 +498,13 @@ test('a property read through many unions of classes is decided once for each', 
   assert.equal(await changeOf(t, branching(8)), undefined);
   const steps = searchWork.steps - before;
   assert.ok(steps <= 3000, `${steps} steps`);
+});
+
+// The comments in front of the first statement are the text that a file chooses freely (code-review-48).
+test('the comments in front of the first statement are read in one pass', LIMIT, async (t) => {
+  const other = `#!${'/*x'.repeat(20_000)}\nexport const q = 1;\n`;
+  const before = commentWork.read;
+  await changeIn(t, { other });
+  const read = commentWork.read - before;
+  assert.ok(read > 0.9 * other.length && read <= 2 * other.length, `${read} of ${other.length}`);
 });
