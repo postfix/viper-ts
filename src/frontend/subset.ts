@@ -1055,7 +1055,7 @@ async function checkFor(walk: Walk, node: ForStatement, scope: Scope, depth: num
   // What `init` declares is in the loop only.
   const inner: Scope = { parent: scope, variables: new Map() };
   const forms = 'init of a for is one assignment with = to a variable or a field, and its update can also be ++, --, ' +
-    '+=, -=, *=, /=, %=, &&= or ||=';
+    '+=, -=, *=, /=, %=, &&=, ||=, &=, |=, ^=, <<=, >>= or >>>=';
   if (initializer?.kind === SyntaxKind.VariableDeclarationList) {
     const list = initializer as VariableDeclarationList;
     for (const { name } of list.declarations) declare(walk, name, inner, list.flags & NodeFlags.Const ? 'const' : 'let');
@@ -1137,7 +1137,7 @@ async function checkStatement(walk: Walk, node: Statement, scope: Scope, depth: 
         return;
       }
       const forms = 'the only supported expression statements are calls, assignments with = to a variable or a field, ' +
-        'and ++, --, +=, -=, *=, /=, %=, &&= and ||= on them';
+        'and ++, --, +=, -=, *=, /=, %=, &&=, ||=, &=, |=, ^=, <<=, >>= and >>>= on them';
       const update = updateOf(expression);
       if (update) return checkUpdate(walk, node, expression, update, scope, depth, forms);
       return checkAssignment(walk, node, expression, scope, depth, forms);

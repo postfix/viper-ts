@@ -313,14 +313,14 @@ export function twice(n: bigint): bigint {
 
 ### `++`, `--` and compound assignments
 
-`x++`, `++x`, `x--`, `--x`, `x += e`, `x -= e`, `x *= e`, `x /= e`, `x %= e`, `x &&= e` and `x ||= e` mean the same as the long form with `=`, such as `x = x + e`. The target is a `let` variable, a parameter or a field `a.f`.
+`x++`, `++x`, `x--`, `--x`, `x += e`, `x -= e`, `x *= e`, `x /= e`, `x %= e`, `x &&= e`, `x ||= e` and, where their operators are supported, `x &= e`, `x |= e`, `x ^= e`, `x <<= e`, `x >>= e` and `x >>>= e` mean the same as the long form with `=`, such as `x = x + e`. The target is a `let` variable, a parameter or a field `a.f`.
 
 - **Where:** as a statement of its own, or as the last part of a `for`. As a value, such as `return x++` or `y = (x += 1n)`, it is refused.
-- **Types:** those of the operator. `%=` is for `bigint` only, and `&&=` and `||=` for `boolean`.
+- **Types:** those of the operator. `%=` is for `bigint` only, `&&=` and `||=` for `boolean`, and the bitwise and shift forms are those of the two sections on bit operators below.
 - **Order:** the old value of the target is read before `e` is evaluated. In `a.f += g(a)`, the field is read before the call.
 - **Effects:** an update of `a.f` needs the `write` effect on it, also `a.f ||= e` when JavaScript would not write.
 - **Division:** `/=` and `%=` on `bigint` need a right side that is not zero, as `/` and `%` do.
-- **Refused:** `**=`, the shifts, `&=`, `|=`, `^=`, `??=`, an update in the first part of a `for`, and an update in brackets.
+- **Refused:** `**=`, `??=`, an update in the first part of a `for`, and an update in brackets.
 
 [viper-ts-updates-design.md](viper-ts-updates-design.md) has the rules in full.
 
@@ -429,7 +429,7 @@ A proof is about the files and settings that were read in that run. It does not 
 | Recursion, `break`, `continue`, `return` in a loop, calls to functions that are not listed | Use a variable in the condition; list the function with its contract. See "Loops" and "Calls". |
 | Module constants that are not literals, and globals (and every module constant while `module.constant` is closed) | A literal, or a parameter with a `requires` clause. |
 | `x++` or `x += 1n` as a value, assignment inside an expression | A statement of its own in front: `x++;` |
-| `**=`, `<<=`, `>>=`, `>>>=`, `&=`, `\|=`, `^=`, `??=` | The long form, where its operator is supported. |
+| `**=`, `??=` | The long form, where its operator is supported. |
 | `==`, `!=` | `===`, `!==` |
 | `var` | `let` or `const` |
 | `!x` or `x && y` on a `bigint` or `number` | For `bigint`: `x === 0n`, `x !== 0n && y !== 0n`. For `number`, where NaN counts as false: `x === 0 \|\| x !== x` for `!x`, and `x !== 0 && x === x` for a truthy `x`. |

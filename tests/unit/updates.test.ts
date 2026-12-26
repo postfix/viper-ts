@@ -57,9 +57,9 @@ for (const [body, rules] of ACCEPTED) {
 const asValue = (operator: string) =>
   `${operator} is supported only as a statement of its own or as the update of a for, not as a value`;
 const STATEMENTS = 'the only supported expression statements are calls, assignments with = to a variable or a field, ' +
-  'and ++, --, +=, -=, *=, /=, %=, &&= and ||= on them';
+  'and ++, --, +=, -=, *=, /=, %=, &&=, ||=, &=, |=, ^=, <<=, >>= and >>>= on them';
 const FOR = 'init of a for is one assignment with = to a variable or a field, and its update can also be ++, --, ' +
-  '+=, -=, *=, /=, %=, &&= or ||=';
+  '+=, -=, *=, /=, %=, &&=, ||=, &=, |=, ^=, <<=, >>= or >>>=';
 const unsupported = (operator: string) => `the operator ${operator} is not supported`;
 
 // The expected text is that of the first rejection. The refusals of a type and of a const, which TypeScript
