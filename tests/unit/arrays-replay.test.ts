@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { DIRECT } from '../../src/confine.ts';
 import { writeWorkFolder, type Outcome, type ReplayRequest, type ReplayResult } from '../../src/evidence/container.ts';
-import type { Input } from '../../src/evidence/input.ts';
+import { followsFrom, type Input } from '../../src/evidence/input.ts';
 import { replayTarget } from '../../src/evidence/replay.ts';
 import { traceFunction } from '../../src/evidence/trace.ts';
 import { Work } from '../../src/evaluate.ts';
@@ -94,4 +94,18 @@ test('a trace gives the arrays after the call as the harness does', LIMIT, async
   const [fn] = await lower('export function f(a: bigint[], i: number): bigint { return a[i]!; }', [{ symbol: 'f', effects: ['r a.[]'] }]);
   const input = { arguments: [ref('o0'), { type: 'number', value: '8000000000000000' } as Value], objects: [array('o0', 5)] };
   assert.deepEqual(traceFunction(fn!, input, new Work()), { end: 'returned', value: big(5), heap: [{ id: 'o0', length: 1, elements: { 0: big(5) } }] });
+});
+
+test('the length of an array needs no effect', LIMIT, async (t) => {
+  const source = 'export function f(a: bigint[]): bigint { return a.length === 1 ? 1n : 0n; }';
+  const { replay, outcome } = await replayed(t, source, {}, { arguments: [ref('o0')], objects: [array('o0', 5)] });
+  assert.equal(replay.status, 'no_violation_found');
+  assert.deepEqual(outcome.accesses, [access('read', 'o0', 'length')]);
+});
+
+test('a written element of another type cannot follow from the entry', () => {
+  const before = { id: 'o0', elements: [big(5)] };
+  const after = (value: Value) => ({ id: 'o0', length: 1, elements: { 0: value } });
+  assert.equal(followsFrom(before, after(big(1)), 'bigint', new Set(['0'])), true);
+  assert.equal(followsFrom(before, after({ type: 'boolean', value: true }), 'bigint', new Set(['0'])), false);
 });

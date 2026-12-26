@@ -103,6 +103,13 @@ test('the candidates have arrays of up to three elements, and one array for two 
   assert.ok(all.some(({ objects }) => objects.length === 3), 'two arrays for a and b');
 });
 
+test('a tuple that shares the array of another parameter has its length', LIMIT, async () => {
+  const [fn] = await lower('export function f(a: bigint[], t: [bigint, bigint]): boolean { return true; }', [{ symbol: 'f' }]);
+  const all = [...candidates(fn!)];
+  for (const input of all) assert.equal(checkInput(input, PARAMETERS), null, JSON.stringify(input));
+  assert.ok(all.some(({ objects }) => objects.length === 1), 'one array for both');
+});
+
 test('a counterexample gives each array its length', LIMIT, async () => {
   const [fn] = await lower('export function f(a: number[], b: number[], n: bigint): boolean { return true; }',
     [{ symbol: 'f', requires: ['a.length === 2'] }]);
