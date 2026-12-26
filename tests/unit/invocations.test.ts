@@ -25,7 +25,7 @@ const changed = (edit: (value: InvocationFile) => void) => {
   return value;
 };
 type Repeat = Parameters<typeof invocationsDiffer>[2];
-const repeat = (more: Partial<Repeat> = {}): Repeat => ({ replayDiffers: new Set(), limited: new Set(), programDiffers: new Set(), unfinished: new Set(), otherEngine: false, ...more });
+const repeat = (more: Partial<Repeat> = {}): Repeat => ({ replayDiffers: new Set(), limited: new Set(), programDiffers: new Set(), unfinished: new Set(), mayCompile: [new Set(), new Set()], otherEngine: false, ...more });
 const differ = (edit: (value: InvocationFile) => void, more?: Partial<Repeat>) => invocationsDiffer(file(), changed(edit), repeat(more));
 
 test("a repeat does not compare the time limit, a container's environment or what its replay changes", () => {
@@ -172,6 +172,21 @@ test("where replay finished in neither run, only the container is left out", () 
   const unfinished = { unfinished: new Set([0]) };
   assert.equal(differ((v) => v.runs.pop(), unfinished), false);
   assert.equal(differ((v) => v.runs.push({ ...v.runs[0]!, target: 0 }), unfinished), true);
+});
+
+test("where replay finished in neither run, a compiler start of one run needs a record that allows it", () => {
+  const allowed = { unfinished: new Set([0]), mayCompile: [new Set([0]), new Set([0])] as const };
+  const start = (v: InvocationFile) => ({ ...v.runs[0]!, target: 0 });
+  assert.equal(differ((v) => v.runs.push(start(v)), allowed), false);
+  // Each run answers for its own start: here it is the repeated one that has it.
+  assert.equal(differ((v) => v.runs.push(start(v)), { ...allowed, mayCompile: [new Set([0]), new Set()] }), true);
+  const recorded = changed((v) => v.runs.push(start(v)));
+  assert.equal(invocationsDiffer(recorded, file(), repeat(allowed)), false);
+  // A recorded start that the repeat does not make anywhere.
+  recorded.runs.at(-1)!.arguments = ["--other"];
+  assert.equal(invocationsDiffer(recorded, file(), repeat(allowed)), true);
+  recorded.runs.at(-1)!.arguments = ["--api"];
+  assert.equal(invocationsDiffer(recorded, file(), repeat({ ...allowed, mayCompile: [new Set(), new Set([0])] })), true);
 });
 
 // A bundle whose files agree has the hash of its saved program here, so another program changes both.

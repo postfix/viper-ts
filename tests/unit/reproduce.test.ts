@@ -2160,6 +2160,8 @@ function falseClaim(t: TestContext) {
     writeFileSync(at("real"), ENGINE, { mode: 0o755 });
     const script = engine === "late" ? failsReplay(at("real")).replace("HANG", hang)
       : engine === "broken" ? failsReplay(at("real"), 125)
+      // Seen running during the replay, and then out of time.
+      : engine === "running" ? failsReplay(at("real")).replace("inspect) exit 1", "inspect) echo running").replace("HANG", hang)
       : engine === "normal" ? ENGINE : engine === "wrong" ? "#!/bin/sh\necho hello\n"
       : engine === "slow" ? `#!/bin/sh\n${hang}\n` : engine.replaceAll("HANG", hang);
     if (engine !== "none") writeFileSync(at("engine"), script, { mode: 0o755 });
@@ -2168,6 +2170,13 @@ function falseClaim(t: TestContext) {
     let ended = false;
     const answer = action().finally(() => (ended = true));
     while (!existsSync(at("asleep")) && !ended) await new Promise<void>((done) => pause(done));
+    if (engine === "running") {
+      // The engine is asked after a second, and the time of the program starts when it says that the container runs.
+      const timers = t.mock.method(globalThis, "setTimeout");
+      t.mock.timers.tick(1000);
+      while (!timers.mock.calls.some((call) => call.arguments[1] === 30_000) && !ended) await new Promise<void>((done) => pause(done));
+      timers.mock.restore();
+    }
     t.mock.timers.tick(150_000);
     t.mock.timers.reset();
     return answer;
@@ -2205,6 +2214,33 @@ for (const [then, now, result] of [
     const output = await claim.repeated(now);
     assert.equal(output.result ?? output.reasonCode, result, JSON.stringify(output));
     if (result === "undecided") assert.match(output.message ?? "nothing", /did not answer in time$/);
+  });
+}
+
+// Whether a replay that did not finish got as far as the compiler depends on each computer.
+for (const [then, now] of [["none", "late"], ["none", "running"], ["running", "slow"], ["running", "none"]] as const) {
+  test(`recorded engine ${then}, repeated engine ${now}: the compiler start of one run is no difference`, { timeout: HANG_MS }, async (t) => {
+    const claim = falseClaim(t);
+    await claim.recorded(then);
+    const output = await claim.repeated(now);
+    assert.equal(output.result, "match", JSON.stringify(output));
+  });
+}
+
+// The start of one run is still checked: against the record of that run, and against what a repeat starts.
+for (const [then, now, name, forge] of [
+  ["none", "none", "added to a run without a container engine", (runs: any[]) => runs.push({ ...runs.find((one) => one.tool === "compiler"), target: 0 })],
+  ["late", "none", "changed, where the repeat starts none", (runs: any[]) => runs.find((one) => one.tool === "compiler" && one.target === 0).arguments.push("--x")],
+  ["late", "late", "changed, where the repeat starts one", (runs: any[]) => runs.find((one) => one.tool === "compiler" && one.target === 0).arguments.push("--x")],
+] as const) {
+  test(`a compiler start ${name} is a difference`, { timeout: HANG_MS }, async (t) => {
+    const claim = falseClaim(t);
+    await claim.recorded(then);
+    const value = JSON.parse(readFileSync(join(claim.out, "invocations.json"), "utf8"));
+    forge(value.runs);
+    resave(claim.out, "invocations.json", JSON.stringify(value));
+    const output = await claim.repeated(now);
+    assert.equal(output.result, "mismatch", JSON.stringify(output));
   });
 }
 
