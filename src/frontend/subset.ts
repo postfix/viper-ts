@@ -361,7 +361,7 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
     if (tagged !== null) return tagged;
     // A tagged operand is used as its base type.
     const bases = kinds.map((kind) => (kind !== 'record' && kind !== 'nullish' && isTagged(kind) ? baseOf(kind) : kind));
-    if (syntax === '**' && bases.includes('number')) {
+    if (syntax === '**' && bases.every((base) => base === 'number')) {
       context.reject(node, NO_NUMBER_POWER);
       return undefined;
     }
@@ -477,7 +477,7 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
     // In a clause the check of a division or of a narrowing anywhere inside would stand under the tag of its
     // value, where the program cannot state it. That holds also for the condition of a tagged conditional.
     if (!context.sameRecords && (checkedInside || (syntax === null && kinds[0] !== 'boolean'))) {
-      context.reject(node, 'a division or a use of such a value as its base type is not supported where a value can be null or undefined');
+      context.reject(node, 'a division, a power or a use of such a value as its base type is not supported where a value can be null or undefined');
       return undefined;
     }
     if (syntax === null && kinds[0] !== 'boolean') narrow();

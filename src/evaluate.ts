@@ -101,10 +101,12 @@ function operationWork(operator: string, x: bigint, y: bigint): number {
     case "/":
     case "%": return Math.floor((a * root) / 4);
     // The result is as long as `y` copies of `x`, and costs about as much as one product of that length.
+    // Also a power that is answered without a product reads its operands, as `bits` writes `x` out.
     case "**": {
-      if (y <= 1n || (x >= -1n && x <= 1n) || y > BigInt(MAX_BITS)) return 0;
+      const read = Math.floor(Math.max(a, b) / 8);
+      if (y <= 1n || (x >= -1n && x <= 1n) || y > BigInt(MAX_BITS)) return read;
       const length = Math.min(bits(x) * Number(y), MAX_BITS) / 64;
-      return Math.floor((length * Math.sqrt(length)) / 8);
+      return read + Math.floor((length * Math.sqrt(length)) / 8);
     }
     // A left shift writes the result, which a count of one word can make long.
     case "<<": return y > 0n && y <= BigInt(MAX_BITS) ? a + Number(y / 64n) : a;

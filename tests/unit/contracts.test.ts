@@ -358,3 +358,19 @@ test('an invariant entry without a loop is not passed over', async () => {
   const { rejections } = checkClauses(contract, { parameters: [], returnType: 'bigint' }, new Map());
   assert.deepEqual(rejections, [{ clause: null, message: 'invariants[0]: no loop of the function has these bytes' }]);
 });
+
+const POWERS: Parameter[] = [{ name: 'a', type: 'bigint' }, { name: 'b', type: 'bigint' }, { name: 'n', type: 'bigint', nullable: ['null'] }, { name: 'm', type: 'number' }];
+
+// The exponent of a `**` is computed, and checked, whatever the tag of the other side of a comparison says.
+test('a ** below a comparison of a value that can be null is refused', LIMIT, async () => {
+  for (const text of ['n === a ** b', 'a ** 2n !== n', '(a > 0n ? a ** b : null) === n', 'n === (b > 0n ? (a > 0n ? n : a ** 0n) : null)']) {
+    const found = await check([], [text], POWERS);
+    assert.equal(found.rejections[0]?.message,
+      'ensures[0]: a division, a power or a use of such a value as its base type is not supported where a value can be null or undefined', text);
+  }
+});
+
+test('a ** of a bigint and a number is refused for its types, as a product is', LIMIT, async () => {
+  const found = await check([], ['a ** m > 0n'], POWERS);
+  assert.match(found.rejections[0]?.message ?? '', /^ensures\[0\]: power does not accept /);
+});

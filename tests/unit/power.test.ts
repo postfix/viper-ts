@@ -85,3 +85,10 @@ test('a negative exponent ends the trace', LIMIT, async () => {
   assert.equal(run('-1').end, 'negative-exponent');
   assert.equal(run('3').end, 'returned');
 });
+
+test('x ** 1n is charged for writing x', LIMIT, async () => {
+  const work = new Work(Infinity);
+  const one = { kind: 'literal', type: 'bigint', value: 1n, span } as const;
+  evaluate({ kind: 'binary', operator: '**', left: literal(3n ** 600_000n), right: one, type: 'bigint', span }, clauseEnvironment([]), work);
+  assert.ok(work.used > 1000, `${work.used}`);
+});
