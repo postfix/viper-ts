@@ -5,7 +5,7 @@ import { fileListDigest, sha256 } from "../../src/hash.ts";
 import type { RunnerError, RunnerRun, Outcome } from "../../src/backend/runner.ts";
 import { assumptionsOf, PERMISSION_POLICY, explained, obligationsFile, validateReceipt, type NonVacuity, type ReasonCode, type Receipt, type Replay, type Status } from "../../src/evidence/receipt.ts";
 import { decide, readMainProof, readPrecondition, runDecision, statusOf, type Facts, type UnjudgedObligation } from "../../src/decision.ts";
-import type { Input } from "../../src/evidence/input.ts";
+import type { HeapObject, Input } from "../../src/evidence/input.ts";
 import type { ObligationKind } from "../../src/evidence/receipt.ts";
 
 const MEMBERS = ["js_bigint_div", "m_f"];
@@ -424,7 +424,7 @@ test("every decision can be written to a receipt", () => {
     ...record, main: unwritten,
     replay: {
       ...undeclared, witness: apart, effect: toSecond,
-      concreteOutcome: { returned: { type: "bigint", value: "0" }, heap: apart.objects, accesses: [toSecond] },
+      concreteOutcome: { returned: { type: "bigint", value: "0" }, heap: apart.objects as HeapObject[], accesses: [toSecond] },
     },
   });
   cases.push({ main: main("verification_failure", [gaveUp("canceled")]), replay: due },
@@ -555,7 +555,7 @@ test("a known input of a record target is the object form", () => {
 const write = { operation: "write", object: "o0", field: "value" } as const;
 const undeclared: Replay = {
   status: "violation_found", witness: shared, clauseId: null, effect: write, executionIdentity: identity,
-  concreteOutcome: { returned: { type: "bigint", value: "0" }, heap: shared.objects, accesses: [write] },
+  concreteOutcome: { returned: { type: "bigint", value: "0" }, heap: shared.objects as HeapObject[], accesses: [write] },
 };
 const recordFailed = (replay: Replay) =>
   decide(facts({ nonVacuity: sharedKnown, main: main("verification_failure", [rejected]), replay }));
@@ -566,7 +566,7 @@ test("row 3: an access that no effect allows is EFFECT_VIOLATED", () => {
   // The other violations of a record target have the heap and the accesses beside the result.
   const { effect: _, ...plain } = undeclared;
   is(recordFailed({ ...plain, clauseId: "ensures[0]" }), "VIOLATION", "POSTCONDITION_VIOLATED");
-  const threw = { threw: { name: "RangeError", message: "Division by zero" }, heap: shared.objects, accesses: [write] };
+  const threw = { threw: { name: "RangeError", message: "Division by zero" }, heap: shared.objects as HeapObject[], accesses: [write] };
   is(recordFailed({ ...plain, concreteOutcome: threw }), "VIOLATION", "RUNTIME_ERROR");
   for (const replay of [
     { ...undeclared, clauseId: "ensures[0]" },
@@ -574,8 +574,8 @@ test("row 3: an access that no effect allows is EFFECT_VIOLATED", () => {
     { ...undeclared, concreteOutcome: threw },
     { ...undeclared, concreteOutcome: { returned: { type: "bigint" as const, value: "0" } } },
     { ...undeclared, concreteOutcome: { returned: { type: "bigint" as const, value: "0" }, accesses: [write] } },
-    { ...undeclared, concreteOutcome: { returned: { type: "other" } as never, heap: shared.objects, accesses: [write] } },
-    { ...undeclared, concreteOutcome: { returned: { type: "bigint" as const, value: "0" }, heap: shared.objects, needed: [] } },
+    { ...undeclared, concreteOutcome: { returned: { type: "other" } as never, heap: shared.objects as HeapObject[], accesses: [write] } },
+    { ...undeclared, concreteOutcome: { returned: { type: "bigint" as const, value: "0" }, heap: shared.objects as HeapObject[], needed: [] } },
     { ...undeclared, effect: { ...write, operation: "read" as const } },
   ]) {
     is(recordFailed(replay), "TOOL_ERROR", "RESULT_INCONSISTENT");

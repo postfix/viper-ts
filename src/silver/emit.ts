@@ -88,7 +88,8 @@ export function modelParameters(fn: FunctionIr): ModelParameter[] {
   const allowed = new Set(effects.map(({ parameter, field }) => `${parameter} ${field}`));
   return fn.parameters.map((parameter): ModelParameter => {
     const name = viperName(parameter);
-    if (parameter.type !== 'record') return { name, type: parameter.type };
+    if (isArray(parameter.type)) return { name, type: parameter.type, length: lengthName(parameter.index) };
+    if (parameter.type !== 'record') return { name, type: parameter.type as ScalarType };
     const fields = (parameter.fields ?? []).map((field) => {
       const n = index.get(field)!;
       // A field without an effect has no permission, so the program keeps no value of it.
@@ -190,6 +191,9 @@ function unlessSame(fn: FunctionIr, effect: Effect, others: Effect[]): string {
 
 // The elements of all arrays of one type of value are in one field, and one set holds their locations (M6 design
 // "Permissions", D2).
+// The length of an array parameter, which exists only for a counterexample: Silicon lists no domain functions.
+const lengthName = (parameter: number) => `e_len${parameter}`;
+
 type Element = Extract<Expression, { kind: 'element' }>;
 
 // The index of an element as the source gives it: undefined for one that is not a constant, null for a constant
@@ -1026,12 +1030,20 @@ class Writer {
       this.from(span, 'declaration');
       this.write(`${indent}var ${name}: ${this.type(type)}\n`);
     }
+    for (const { index } of this.fn.parameters.filter(({ type }) => isArray(type))) {
+      this.from(this.fn.span, 'declaration');
+      this.write(`${indent}var ${lengthName(index)}: Int\n`);
+    }
   }
 
   assignEntries(indent: string): void {
     for (const { name, cell, span } of this.entryValues()) {
       this.from(span, 'entry-value');
       this.write(`${indent}${name} := ${cell}\n`);
+    }
+    for (const parameter of this.fn.parameters.filter(({ type }) => isArray(type))) {
+      this.from(this.fn.span, 'entry-value');
+      this.write(`${indent}${lengthName(parameter.index)} := js_length(${viperName(parameter)})\n`);
     }
   }
 

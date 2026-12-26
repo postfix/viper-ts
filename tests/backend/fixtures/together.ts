@@ -14,8 +14,9 @@ const strings = readFileSync(new URL('../../../semantics/string.vpr', import.met
 const lengths = readFileSync(new URL('../../../semantics/length.vpr', import.meta.url), 'utf8');
 const math = readFileSync(new URL('../../../semantics/math.vpr', import.meta.url), 'utf8');
 const arrays = ['array', 'index'].map((name) => readFileSync(new URL(`../../../semantics/${name}.vpr`, import.meta.url), 'utf8'));
-// The narrowing functions and those of Math, each of which a program has only if it uses it.
-const narrowing = [...(readFileSync(new URL('../../../semantics/tagged.vpr', import.meta.url), 'utf8') + math)
+const elements = readFileSync(new URL('../../../semantics/element.vpr', import.meta.url), 'utf8');
+// The narrowing functions, those of Math and those that read elements, each of which a program has only if it uses it.
+const narrowing = [...(readFileSync(new URL('../../../semantics/tagged.vpr', import.meta.url), 'utf8') + math + elements)
   .matchAll(/^function (\w+)\([^]*?^}\n/gm)].map((found) => [found[1]!, found[0]] as const);
 
 export interface Together {

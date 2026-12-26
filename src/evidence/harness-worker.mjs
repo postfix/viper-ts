@@ -12,6 +12,7 @@ const {
   preventExtensions, defineProperty: reflectDefineProperty,
 } = Reflect;
 const { defineProperty } = Object;
+const { isArray } = Array;
 const { fromCharCode } = String;
 const { charCodeAt } = String.prototype;
 
@@ -80,9 +81,14 @@ function define(object, name, value) {
   defineProperty(object, name, { value, writable: true, enumerable: true, configurable: true });
 }
 
-// One ordinary object for each object of the input, by its ID.
+// One ordinary object for each object of the input, by its ID, and one ordinary array for each array.
 function makeObjects(objects) {
-  return new Map(objects.map(({ id, fields }) => {
+  return new Map(objects.map(({ id, fields, elements }) => {
+    if (elements) {
+      const array = [];
+      for (let i = 0; i < elements.length; i++) define(array, i, decode(elements[i]));
+      return [id, array];
+    }
     const object = {};
     for (const name of ownKeys(fields)) define(object, name, decode(fields[name]));
     return [id, object];
@@ -90,7 +96,7 @@ function makeObjects(objects) {
 }
 
 // A proxy that notes what is done with the object and then does it on the object. A target of the subset only
-// reads and writes fields, so everything else is "other".
+// reads and writes fields, elements and `length`, so everything else is "other".
 function watch(id, object, note) {
   const access = (operation, property) => note(typeof property === "string" ? operation : "other", id, String(property));
   const other = (operation, named) => (target, key, ...rest) => {
@@ -113,8 +119,18 @@ function watch(id, object, note) {
   });
 }
 
-// The fields of each object after the call, read through their descriptors, so that no getter runs.
+// The fields of each object after the call, read through their descriptors, so that no getter runs. Of an array:
+// its length, and the values at the indexes below it that are own keys.
 const heapOf = (objects) => [...objects].map(([id, object]) => {
+  if (isArray(object)) {
+    const { length } = object;
+    const elements = {};
+    for (const key of ownKeys(object)) {
+      const index = typeof key === "string" ? key >>> 0 : length;
+      if (index < length && `${index}` === key) define(elements, key, encode(getOwnPropertyDescriptor(object, key).value));
+    }
+    return { id, length, elements };
+  }
   const fields = {};
   for (const key of ownKeys(object)) define(fields, String(key), encode(getOwnPropertyDescriptor(object, key).value));
   return { id, fields };

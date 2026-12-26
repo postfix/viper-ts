@@ -5,12 +5,12 @@
 import { setImmediate } from "node:timers/promises";
 import {
   argumentsOf, CLAUSE_WORK, clauseEnvironment, evaluate, isDivisionByZero, OutOfWork, Work,
-  type Concrete, type Environment, type Operand, type RecordObject, JS_NULL, JS_UNDEFINED } from "../evaluate.ts";
+  type ArrayObject, type Concrete, type Environment, type Operand, type RecordObject, JS_NULL, JS_UNDEFINED } from "../evaluate.ts";
 import { stableStringify } from "../json.ts";
 import type { Clause, Expression, FunctionIr, Statement, Variable } from "../lower/ir.ts";
 import { numberText, stringText } from "../values.ts";
 import type { Outcome } from "./container.ts";
-import { toFile, type FileInput, type Input, type InputObject } from "./input.ts";
+import { toFile, type FileInput, type HeapObject, type Input } from "./input.ts";
 import type { SourcePosition, Value } from "./receipt.ts";
 import { judgeable } from "./replay.ts";
 
@@ -28,7 +28,7 @@ export interface FalseClause {
   state: { name: string; value: Value }[];
 }
 
-export type Trace = { end: 'returned'; value: Value; heap: InputObject[]; first?: FalseClause }
+export type Trace = { end: 'returned'; value: Value; heap: HeapObject[]; first?: FalseClause }
   | { end: 'division-by-zero'; first?: FalseClause }
   | { end: 'work' | 'too-large' | 'no-value'; first?: FalseClause };
 
@@ -142,10 +142,10 @@ export function traceFunction(fn: FunctionIr, input: Input, work: Work): Trace {
       const called = running.callees[callee]!.fn;
       if (top && !first) {
         // The objects as they are at the call, which is what "old" would mean there too. One object stays one.
-        const present = new Map<RecordObject, RecordObject>();
+        const present = new Map<RecordObject | ArrayObject, RecordObject | ArrayObject>();
         const seen = given.map((one) => {
           if (typeof one !== "object") return one;
-          const view = present.get(one) ?? { entry: one.current, current: one.current };
+          const view = present.get(one) ?? { entry: one.current, current: one.current } as RecordObject | ArrayObject;
           present.set(one, view);
           return view;
         });
@@ -232,11 +232,17 @@ export function traceFunction(fn: FunctionIr, input: Input, work: Work): Trace {
     // With the input's objects as "final heap", entry and current are two maps: the body changes only the latter.
     const args = argumentsOf(input, input.objects, work);
     const objects = new Map(input.arguments.flatMap((argument, i) =>
-      (argument.type === "record" ? [[argument.ref, args[i] as RecordObject] as const] : [])));
+      (argument.type === "record" ? [[argument.ref, args[i] as RecordObject | ArrayObject] as const] : [])));
     const result = execute(fn, args, 0, true);
-    const heap = input.objects.map(({ id }) => ({
-      id, fields: Object.fromEntries([...objects.get(id)!.current].map(([name, held]) => [name, encode(held)])),
-    }));
+    const heap = input.objects.map(({ id }): HeapObject => {
+      const { current } = objects.get(id)!;
+      if (!Array.isArray(current)) {
+        return { id, fields: Object.fromEntries([...current as ReadonlyMap<string, Concrete>].map(([name, held]) => [name, encode(held)])) };
+      }
+      // Only the indexes that have a value, as the harness gives them.
+      const list = current as ArrayObject["current"];
+      return { id, length: list.length, elements: Object.fromEntries(Object.entries(list).map(([index, held]) => [index, encode(held!)])) };
+    });
     return { end: "returned", value: encode(result), heap, ...(first && { first }) };
   } catch (error) {
     if (!(error instanceof Stop) && !(error instanceof OutOfWork)) throw error;

@@ -76,6 +76,9 @@ const receiptText = (target: object) => JSON.stringify({ targets: [target] }, nu
 const receiptBytes = (target: object) => Buffer.byteLength(receiptText(target));
 const receiptMarks = (target: object) => structureOf(Buffer.from(receiptText(target))).marks;
 
+// The most elements that an input of at most 128 KiB can have (M6 design "Inputs").
+const MAX_ELEMENTS = 1280;
+
 // Design "Inputs": an input has at most 128 KiB of values, and so have a returned value and a final heap.
 const MAX_VALUE_TEXT = 128 * 1024;
 // More than any number or boolean, and than a bigint of an input that is not counted apart.
@@ -104,7 +107,13 @@ function resultBytes(
     ? [{ id: `o${i}`, fields: Object.fromEntries(parameter.fields.map(({ name, type }) => [name, value(type)])) }] : []));
   const accesses = objects.flatMap(({ id, fields }) => Object.keys(fields)
     .flatMap((field) => ["read", "write"].map((operation) => ({ operation, object: id, field }))));
-  const witness = { arguments: given, objects };
+  // Arrays: an input has at most this many elements in all, so one array with each of them bounds them together.
+  const elements = domain.some(({ type }) => type === "array")
+    ? Array.from({ length: MAX_ELEMENTS }, () => ({ type: "", value: "" })) : [];
+  long ||= elements.length > 0;
+  const arrays = elements.length > 0 ? [{ id: "o0", length: MAX_ELEMENTS, elements }] : [];
+  const used = elements.flatMap((_, i) => ["read", "write"].map((operation) => ({ operation, object: "o0", field: String(i) })));
+  const witness = { arguments: given, objects: [...objects, ...arrays] };
   const state = traced?.filter(({ type }) => type !== "record").map(({ name, type }) => ({ name, value: value(type) }));
   // The longest names that the fields of a trace can have.
   const first = state && {
@@ -115,7 +124,7 @@ function resultBytes(
     ...(first && { trace: { status: "clause_false", input: witness, first } }),
     backend: { selectedMembers: members, observedMembers: members },
     nonVacuity: { witness },
-    replay: { witness, concreteOutcome: { heap: objects, accesses } },
+    replay: { witness, concreteOutcome: { heap: witness.objects, accesses: [...accesses, ...used] } },
   });
   const shape = Buffer.byteLength(text);
   const longest = long ? MAX_VALUE_TEXT : 0;

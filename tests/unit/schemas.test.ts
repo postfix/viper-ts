@@ -171,6 +171,18 @@ const CASES: Record<string, Case> = {
     contracts: { f: { ensures: ["a[0] > 0n || result === x"], effects: [{ root: "a", elements: true, mode: "read" }] } },
     answers: all("unread"), expected: ["CONTRACT_NOT_WELL_DEFINED"],
   },
+  // The receipt holds the witness's array, the array after the call and the accesses.
+  arrayViolated: {
+    source: "export function f(a: bigint[], x: bigint): bigint {\n  return x;\n}\n",
+    contracts: { f: { requires: ["a.length > 0"], ensures: ["result === a[0]"], effects: [{ root: "a", elements: true, mode: "read" }] } },
+    answers: all("verification_failure"),
+    options: { replay: replayOf((input: { arguments: object[]; objects: { id: string; elements: object[] }[] }) => ({
+      returned: input.arguments[1], agree: true, accesses: [{ operation: "read", object: "o0", field: "length" }],
+      heap: input.objects.map(({ id, elements }) => ({ id, length: elements.length, elements: Object.fromEntries(elements.entries()) })),
+    })) },
+    expected: ["POSTCONDITION_VIOLATED"],
+    older: null,
+  },
   noTarget: { bodies: { f: "return x;" }, contracts: { f: { symbol: "gone" } }, expected: ["TARGET_NOT_FOUND"] },
 };
 

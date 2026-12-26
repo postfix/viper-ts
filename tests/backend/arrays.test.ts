@@ -11,14 +11,14 @@ import { temporaryFolder } from './helpers/tools.ts';
 const folder = temporaryFolder();
 const LIMIT = { timeout: 900_000 };
 
-/** Runs the methods in one program and gives the clauses that Silicon rejected. */
-async function rejected(name: string, programs: FunctionIr[], edit?: (method: string) => string): Promise<string[]> {
-  const { text, obligations } = together(programs, edit);
+/** Runs the methods in one program and gives the clauses, or kinds, that Silicon rejected. */
+async function rejected(name: string, programs: FunctionIr[], by: 'clause' | 'kind' = 'clause'): Promise<string[]> {
+  const { text, obligations } = together(programs);
   const got = await run(folder, name, text);
   assert.ok(got.outcome === 'success' || got.outcome === 'verification_failure', got.log.toString());
   const judged = judgeProof(obligations, got);
   assert.deepEqual(judged.unmatched, [], got.log.toString());
-  return judged.obligations.flatMap((o, i) => (o.state === 'REJECTED' ? [`${obligations[i]!.member} ${o.clauseId ?? o.kind}`] : []));
+  return judged.obligations.flatMap((o, i) => (o.state === 'REJECTED' ? [`${obligations[i]!.member} ${by === 'kind' ? o.kind : o.clauseId ?? o.kind}`] : []));
 }
 
 const SOURCE = `
@@ -120,4 +120,98 @@ test('what a read assumes is not contradictory', LIMIT, async () => {
   const got = await run(folder, 'reads-vacuity', text);
   assert.equal(got.outcome, 'verification_failure', got.log.toString());
   assert.equal(got.result!.errors.length, programs.length, got.log.toString());
+});
+
+// Every number that is no key of an array of two elements, and the three that are.
+const CLAUSE_INDEXES: Record<string, string> = {
+  zero: 'i === 0', negativeZero: 'i === -0', one: 'i === 1',
+  half: 'i === 0.5', oneAndHalf: 'i === 1.5', minusHalf: 'i === -0.5', minusOne: 'i === -1', nan: 'i !== i',
+  length: 'i === 2', last: 'i === 4294967295', past: 'i === 4294967296', huge: 'i === 9007199254740992',
+  infinity: 'i > 1.7976931348623157e308', minusInfinity: 'i < -1.7976931348623157e308',
+};
+const KEYS = ['zero', 'negativeZero', 'one'];
+const booleans = (names: string[], parameters = 'a: boolean[], i: number') =>
+  names.map((name) => `export function ${name}(${parameters}): boolean { return true; }`).join('\n');
+
+test('a clause reads an element only where Node gives one: in ensures, in old and in requires', LIMIT, async () => {
+  const names = Object.keys(CLAUSE_INDEXES);
+  const outside = names.filter((name) => !KEYS.includes(name));
+  for (const [place, clause] of Object.entries({ ensures: 'a[i] === a[i]', old: 'old(a[i]) === old(a[i])', requires: 'a[i] === a[i]' })) {
+    const programs = await lower(booleans(names), names.map((symbol) => {
+      const bounds = ['a.length === 2', CLAUSE_INDEXES[symbol]!];
+      return { symbol, effects: ['r a.[]'], ...(place === 'requires' ? { requires: [...bounds, clause] } : { requires: bounds, ensures: [clause] }) };
+    }));
+    assert.deepEqual(await rejected(`clause-indexes-${place}`, programs, 'kind'), outside.map((name) => `m_${name} contract_index`), place);
+  }
+});
+
+const CLAUSES: Record<string, { requires: string[]; ensures?: string[]; refused?: boolean }> = {};
+const inside = 'i >= 0 && i < a.length && Math.trunc(i) === i';
+const read = 'a[i] === a[i]';
+const clause = (name: string, requires: string[], ensures: string[], refused?: boolean) => {
+  CLAUSES[name] = { requires, ensures, ...(refused && { refused }) };
+};
+// A constant index.
+for (const [name, constant, refused] of [['constantZero', '-0', false], ['constantOne', '1', false], ['constantHalf', '1.5', true],
+  ['constantMinus', '-1', true], ['constantLength', '2', true], ['constantLast', '4294967295', true]] as const) {
+  clause(name, ['a.length === 2'], [`a[${constant}] === a[${constant}]`], refused);
+}
+// A negated read is no weaker.
+clause('negated', ['a.length === 2', 'i === 1.5'], ['!a[i]'], true);
+clause('unequal', ['a.length === 2', 'i === 1.5'], ['a[i] !== a[i]'], true);
+clause('negatedRequired', ['a.length === 2', 'i === 1.5', '!a[i]'], [], true);
+// A guard in the same clause, and one that does not say that the index is whole.
+clause('guardOr', ['a.length === 2'], ['i !== 0 || a[i] === a[0]']);
+clause('guardNot', ['a.length === 2'], [`!(${inside}) || ${read}`]);
+clause('guardThen', ['a.length === 2'], [`${inside} ? ${read} : true`]);
+clause('guardAnd', ['a.length === 2', inside], [`${inside} && ${read}`]);
+clause('guardFraction', ['a.length === 2'], [`!(i >= 0 && i < a.length) || ${read}`], true);
+clause('guardEnd', ['a.length === 2'], [`!(i >= 0 && i <= a.length && Math.trunc(i) === i) || ${read}`], true);
+// The clause that bounds the index comes first.
+clause('bounded', [inside, read], []);
+clause('unbounded', [read, inside], [], true);
+clause('notWhole', ['i >= 0 && i < a.length'], [read], true);
+
+test('a clause that reads an element is well-defined behind what puts the index inside, and only there', LIMIT, async () => {
+  const names = Object.keys(CLAUSES);
+  const programs = await lower(booleans(names), names.map((symbol) => {
+    const { requires, ensures = [] } = CLAUSES[symbol]!;
+    return { symbol, requires, ensures, effects: ['r a.[]'] };
+  }));
+  assert.deepEqual(await rejected('clauses', programs, 'kind'),
+    names.filter((name) => CLAUSES[name]!.refused).map((name) => `m_${name} contract_index`));
+});
+
+test('what a clause on elements assumes is not contradictory', LIMIT, async () => {
+  const names = Object.keys(CLAUSES).filter((name) => !CLAUSES[name]!.refused);
+  const programs = await lower(booleans(names), names.map((symbol) => ({ symbol, ...CLAUSES[symbol]!, effects: ['r a.[]'] })));
+  const { text } = together(programs, (method) => method.replace(/^ {2}label l_end$/m, '  label l_end\n  assert false'));
+  const got = await run(folder, 'clauses-vacuity', text);
+  assert.equal(got.outcome, 'verification_failure', got.log.toString());
+  assert.equal(got.result!.errors.length, programs.length, got.log.toString());
+});
+
+const VALUES = `
+  export function value(a: bigint[], i: number): bigint { return a[i]!; }
+  export function otherValue(a: bigint[], i: number): bigint { return a[i]!; }
+`;
+
+test('what a clause reads is the element that the body reads', LIMIT, async () => {
+  const effects = ['r a.[]'];
+  const programs = await lower(VALUES, [
+    { symbol: 'value', requires: [inside], ensures: ['result === a[i] && a[i] === old(a[i])'], effects },
+    { symbol: 'otherValue', requires: [inside], ensures: ['result !== old(a[i])'], effects },
+  ]);
+  assert.deepEqual(await rejected('clause-values', programs, 'kind'), ['m_otherValue postcondition']);
+});
+
+// The wrong translation: a plain read of the location is readable also for 1.5, as js_to_index gives some key.
+test('a clause that read the location itself would accept the index 1.5', LIMIT, async () => {
+  const [fn] = await lower(booleans(['direct']), [{ symbol: 'direct', requires: ['a.length === 2', 'i === 1.5'], ensures: [read], effects: ['r a.[]'] }]);
+  const { text } = together([fn!], (method) =>
+    method.replaceAll('js_ix_get_boolean(v0_a, js_ix_key(v1_i))', 'js_slot(v0_a, js_to_index(v1_i)).js_el_boolean')
+      .replace('js_slot(v0_a, js_to_index(v1_i)).js_el_boolean', 'js_slot(v0_a, 0).js_el_boolean'));
+  assert.ok(!text.includes('js_ix_get_boolean(v0_a'), text);
+  const got = await run(folder, 'direct-read', text);
+  assert.equal(got.outcome, 'success', got.log.toString());
 });

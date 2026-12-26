@@ -1,11 +1,18 @@
 // The one internal form of an input, the two forms that files hold, and the sizes that have a limit (design
 // "Inputs"). It imports nothing that loads the typescript package.
+import { isDeepStrictEqual } from "node:util";
 import { stableStringify } from "../json.ts";
 import type { Parameter } from "../frontend/subset.ts";
 import type { Nullish, Value, ValueType } from "../values.ts";
 
 export interface Reference { type: "record"; ref: string }
-export interface InputObject { id: string; fields: Record<string, Value> }
+export interface FieldObject { id: string; fields: Record<string, Value>; elements?: never }
+/** An array: in an input, one value for each element. */
+export interface ElementObject { id: string; elements: Value[]; fields?: never }
+export type InputObject = FieldObject | ElementObject;
+/** An array after a call: its length, and the values at the indexes that are own keys below it. */
+export interface ElementHeap { id: string; length: number; elements: Record<string, Value>; fields?: never }
+export type HeapObject = FieldObject | ElementHeap;
 export interface Input { arguments: (Value | Reference)[]; objects: InputObject[] }
 // The form in files, receipts and the harness: a list of values when no argument is a record.
 export type FileInput = Value[] | Input;
@@ -18,12 +25,16 @@ export const toFile = (input: Input): FileInput =>
 // Sorted keys and no spaces, so that equal inputs have one text, also for the witness digest of a receipt.
 export const canonicalInput = (input: Input): string => stableStringify(toFile(input));
 
+// What the objects of one parameter are: a record, or an array of one element type.
+const representation = (parameter: Parameter) => (parameter.type === "array" ? `${parameter.element}[]` : parameter.type);
+
 // null, or what is wrong: the number and types of the arguments, the IDs, that each reference and each object is
-// used, and the exact fields of each object with their types. The sizes are checked apart, see isTooLarge.
+// used, that two arguments with one object have one representation, and the exact fields of each record and the
+// elements of each array with their types. The sizes are checked apart, see isTooLarge.
 export function checkInput(input: Input, parameters: readonly Parameter[]): string | null {
   const { arguments: values, objects } = input;
   if (values.length !== parameters.length) return `needs ${parameters.length} values`;
-  const wrong = parameters.find((parameter, i) => values[i]!.type !== parameter.type &&
+  const wrong = parameters.find((parameter, i) => values[i]!.type !== (parameter.type === "array" ? "record" : parameter.type) &&
     !("nullable" in parameter && parameter.nullable?.includes(values[i]!.type as Nullish)));
   if (wrong) return `needs a ${wrong.type} for ${wrong.name}`;
   // A value outside a declared domain is no input of the target.
@@ -33,21 +44,33 @@ export function checkInput(input: Input, parameters: readonly Parameter[]): stri
   if (stray) return `needs one of the strings of its type for ${stray.name}`;
   if (objects.some(({ id }, n) => id !== `o${n}`)) return "needs objects with the IDs o0, o1 and so on, in this order";
   const places = new Map(objects.map(({ id }, n) => [id, n]));
-  // The fields that the types of the parameters of each used object declare, together.
+  // Of each used object, in the order of the objects.
+  const shapes: string[] = [];
+  // The fields that the types of the parameters of each used record declare, together.
   const expected: Map<string, ValueType>[] = [];
   // By object and field.
   const domains = new Map<string, readonly string[]>();
   const absent = new Map<string, readonly Nullish[]>();
   const sizes: number[] = [];
   for (const [i, parameter] of parameters.entries()) {
-    if (parameter.type !== "record") continue;
+    if (parameter.type !== "record" && parameter.type !== "array") continue;
     const { ref } = values[i] as Reference;
     const place = places.get(ref);
     if (place === undefined) return `refers to the unknown object ${ref}`;
-    if (place > expected.length) return "needs the IDs of the objects in the order in which the arguments first use them";
+    if (place > shapes.length) return "needs the IDs of the objects in the order in which the arguments first use them";
+    const shape = representation(parameter);
+    if ((shapes[place] ??= shape) !== shape) return `gives ${ref} to ${parameter.name}, whose objects have another representation`;
+    const object = objects[place]!;
+    if (parameter.type === "array") {
+      if (!object.elements) return `needs the elements in ${ref}`;
+      const { length } = parameter;
+      if (length !== undefined && object.elements.length !== length) return `needs ${length} elements in ${ref}`;
+      continue;
+    }
     // An object with fewer fields than the parameter declares lacks one of them. It is refused before the walk
     // over all of them, because a caller checks many inputs against one list.
-    const given = objects[place]!.fields;
+    const given = object.fields;
+    if (!given) return `needs the fields of ${ref}`;
     if ((sizes[place] ??= Object.keys(given).length) < parameter.fields.length) {
       const missing = parameter.fields.find(({ name }) => !Object.hasOwn(given, name));
       if (missing) return `needs the field ${missing.name} in ${ref}`;
@@ -59,8 +82,15 @@ export function checkInput(input: Input, parameters: readonly Parameter[]): stri
       if (nullable) absent.set(`${place} ${name}`, nullable);
     }
   }
-  if (expected.length !== objects.length) return `has the unused object ${objects[expected.length]!.id}`;
-  for (const [n, { id, fields }] of objects.entries()) {
+  if (shapes.length !== objects.length) return `has the unused object ${objects[shapes.length]!.id}`;
+  for (const [n, { id, fields, elements }] of objects.entries()) {
+    if (elements) {
+      // The element type is the representation without its "[]".
+      const type = shapes[n]!.slice(0, -2);
+      const other = elements.findIndex((value) => value.type !== type);
+      if (other >= 0) return `needs a ${type} for element ${other} of ${id}`;
+      continue;
+    }
     const extra = Object.keys(fields).find((name) => !expected[n]!.has(name));
     if (extra !== undefined) return `has the extra field ${extra} in ${id}`;
     for (const [name, type] of expected[n]!) {
@@ -72,13 +102,41 @@ export function checkInput(input: Input, parameters: readonly Parameter[]): stri
   return null;
 }
 
+/**
+ * Whether what `after` says of an array of `type` values can follow from `before` and the writes that were seen, each
+ * as a property name: the values have the type, each index that changed was written, and only a write at or behind the
+ * end makes an array longer, to just behind it.
+ */
+export function followsFrom(before: ElementObject, after: ElementHeap, type: ValueType, written: ReadonlySet<string>): boolean {
+  const { length, elements } = after;
+  const was = before.elements.length;
+  if (length < was || (length > was && !written.has(String(length - 1)))) return false;
+  const indexes = Object.keys(elements);
+  return indexes.every((key) => Number(key) < length && elements[key]!.type === type &&
+    (written.has(key) || isDeepStrictEqual(elements[key], before.elements[Number(key)]))) &&
+    // No target of the subset removes an element.
+    before.elements.every((_, i) => Object.hasOwn(elements, i));
+}
+
+/** By object, the element type of the arrays of an input, as the parameters that receive them declare it. */
+export function elementTypesOf(
+  { arguments: values }: Input, parameters: readonly { type: string; element?: ValueType }[],
+): ReadonlyMap<string, ValueType> {
+  return new Map(values.flatMap((value, i): [string, ValueType][] => {
+    const element = parameters[i]?.element;
+    return value.type === "record" && element !== undefined ? [[value.ref, element]] : [];
+  }));
+}
+
 // Design "Limits" and "Size": the text of a value and 100 bytes for it, for each reference and each object.
 const PART = 100;
 const valueText = (value: Value) => ("value" in value ? String(value.value).length : 0) + PART;
 
 /** Of a final heap, which is written into the receipt. */
-export const heapText = (heap: readonly InputObject[]): number => heap.reduce((sum, { fields }) =>
-  Object.entries(fields).reduce((inner, [name, value]) => inner + name.length + valueText(value), sum + PART), 0);
+// An element counts as its value and 100, and a field also as its name.
+export const heapText = (heap: readonly (InputObject | HeapObject)[]): number => heap.reduce((sum, { fields, elements }) =>
+  (elements ? Object.values(elements).reduce((inner, value) => inner + valueText(value), sum + PART)
+    : Object.entries(fields).reduce((inner, [name, value]) => inner + name.length + valueText(value), sum + PART)), 0);
 
 export const inputText = (input: Input): number =>
   input.arguments.reduce((sum, value) => sum + (value.type === "record" ? PART : valueText(value)), heapText(input.objects));

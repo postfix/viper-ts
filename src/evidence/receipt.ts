@@ -6,7 +6,7 @@ import type { Parameter, ValueType } from "../frontend/subset.ts";
 import { loadSchema, stableStringify } from "../json.ts";
 import type { ToolchainUsed } from "../toolchain.ts";
 import { MAX_RECORD_FIELDS, MAX_RECORD_PARAMETERS, type Value, stringOf } from "../values.ts";
-import { checkInput, fromFile, heapText, isTooLarge, type FileInput, type InputObject } from "./input.ts";
+import { checkInput, fromFile, heapText, isTooLarge, type FileInput, type InputObject, type HeapObject, elementTypesOf, followsFrom } from "./input.ts";
 import type { FalseClause, TraceReport } from "./trace.ts";
 
 export type Status = "PROVED" | "VIOLATION" | "NOT_PROVED" | "INCONCLUSIVE" | "UNSUPPORTED" | "INPUT_ERROR" | "TOOL_ERROR";
@@ -157,7 +157,7 @@ export interface Replay {
   witnessDigest?: string;
   // `heap` and `accesses` are there for a target with a record parameter.
   concreteOutcome?: ({ returned: Value } | { threw: { name: string; message: string } }) &
-    { heap?: InputObject[]; accesses?: Access[] };
+    { heap?: HeapObject[]; accesses?: Access[] };
   clauseId?: string | null;
   // The access that no effect allows. clauseId is then null.
   effect?: Access;
@@ -795,33 +795,44 @@ function domainProblem({ profile, inputDomain }: Claim): string | null {
 function heapProblem({ claim, replay }: TargetResult): string | null {
   if (replay?.status !== "violation_found") return null;
   const { heap, accesses } = replay.concreteOutcome!;
-  const wanted = "returned" in replay.concreteOutcome! && claim!.inputDomain.some(({ type }) => type === "record");
+  const wanted = "returned" in replay.concreteOutcome! && claim!.inputDomain.some(({ type }) => type === "record" || type === "array");
   if ((heap !== undefined) !== wanted || (accesses !== undefined) !== wanted) {
-    return "replay shows the heap and accesses exactly for a returned value of a target with a record parameter";
+    return "replay shows the heap and accesses exactly for a returned value of a target with a record or array parameter";
   }
   if (heap === undefined || accesses === undefined) return null;
-  const { objects } = fromFile(replay.witness!);
+  const witness = fromFile(replay.witness!);
+  const { objects } = witness;
   // By name, the types that a field that can be `null` or `undefined` can have.
   const domains = new Map(claim!.inputDomain.flatMap((parameter) => (parameter.type === "record" ? parameter.fields : []))
     .flatMap(({ name, type, nullable }): [string, readonly string[]][] => (nullable ? [[name, [type, ...nullable]]] : [])));
-  const sameShape = ({ id, fields }: InputObject, n: number) => {
-    const after = heap[n]!;
-    const names = Object.keys(fields);
-    return after.id === id && Object.keys(after.fields).length === names.length &&
-      names.every((name) => Object.hasOwn(after.fields, name) &&
-        (domains.get(name)?.includes(after.fields[name]!.type) ?? after.fields[name]!.type === fields[name]!.type));
-  };
-  if (heap.length !== objects.length || !objects.every(sameShape)) return "replay's final heap does not fit the objects of the witness";
-  if (heapText(heap) > 128 * 1024) return "replay's final heap is longer than 128 KiB";
-  const entry = new Map(objects.map(({ id, fields }) => [id, fields]));
-  const written = new Set<string>();
+  const elements = elementTypesOf(witness, claim!.inputDomain);
+  // By object, the property names that the accesses write.
+  const written = new Map(objects.map(({ id }) => [id, new Set<string>()]));
+  const entry = new Map(objects.map((object) => [object.id, object]));
   for (const { operation, object, field } of accesses) {
-    const fields = entry.get(object);
-    if (!fields || !Object.hasOwn(fields, field)) return "an access of replay names no field of an object of the witness";
-    if (operation === "write") written.add(JSON.stringify([object, field]));
+    const before = entry.get(object);
+    if (!before || (before.elements ? field === "length" && operation === "write" : !Object.hasOwn(before.fields, field))) {
+      return "an access of replay names no field of an object of the witness";
+    }
+    if (operation === "write") written.get(object)!.add(field);
   }
-  const unseen = objects.some(({ id, fields }, n) => Object.entries(fields).some(([name, value]) =>
-    !isDeepStrictEqual(heap[n]!.fields[name], value) && !written.has(JSON.stringify([id, name]))));
+  const fits = (before: InputObject, n: number) => {
+    const after = heap[n]!;
+    if (after.id !== before.id) return false;
+    if (before.elements) {
+      const type = elements.get(before.id);
+      return "length" in after && type !== undefined && followsFrom(before, after, type, written.get(before.id)!);
+    }
+    const { fields } = before;
+    const names = Object.keys(fields);
+    return after.fields !== undefined && Object.keys(after.fields).length === names.length &&
+      names.every((name) => Object.hasOwn(after.fields!, name) &&
+        (domains.get(name)?.includes(after.fields![name]!.type) ?? after.fields![name]!.type === fields[name]!.type));
+  };
+  if (heap.length !== objects.length || !objects.every(fits)) return "replay's final heap does not fit the objects of the witness";
+  if (heapText(heap) > 128 * 1024) return "replay's final heap is longer than 128 KiB";
+  const unseen = objects.some(({ id, fields }, n) => Object.entries(fields ?? {}).some(([name, value]) =>
+    !isDeepStrictEqual(heap[n]!.fields![name], value) && !written.get(id)!.has(name)));
   return unseen ? "a field of replay's final heap changed without a write in the accesses" : null;
 }
 
@@ -844,13 +855,19 @@ function accessProblem({ status, reasonCode, claim, replay }: TargetResult, scop
   const places = new Map<string, number>();
   for (const [i, { name }] of claim!.inputDomain.entries()) if (!places.has(name)) places.set(name, i);
   const open = new Set<string>();
+  // An entry without a field is one on the elements of an array: it allows every property but a write of `length`,
+  // which no run has. No effect is needed to read `length`.
+  const arrays = new Set(objects.filter(({ elements }) => elements).map(({ id }) => id));
   for (const { root, field, mode } of claim!.effects) {
     const value = values[places.get(root) ?? -1];
-    if (value?.type !== "record" || field === undefined) continue;
-    open.add(key("read", value.ref, field));
-    if (mode === "write") open.add(key("write", value.ref, field));
+    if (value?.type !== "record") continue;
+    const name = field ?? "[]";
+    open.add(key("read", value.ref, name));
+    if (mode === "write") open.add(key("write", value.ref, name));
   }
-  const allowed = ({ operation, object, field }: typeof effect) => open.has(key(operation, object, field));
+  const allowed = ({ operation, object, field }: typeof effect) => (arrays.has(object)
+    ? (field === "length" && operation === "read") || open.has(key(operation, object, "[]"))
+    : open.has(key(operation, object, field)));
   if (allowed(effect)) return "an effect of the claim allows replay.effect";
   return isDeepStrictEqual(replay!.concreteOutcome!.accesses!.find((access) => !allowed(access)), effect)
     ? null : "replay.effect is not the first access that no effect of the claim allows";
