@@ -262,9 +262,21 @@ function evidenceGaps({ cases, files, qualification: { evidence } }: Inputs): st
   return gaps;
 }
 
-/** The entry of one rule, as the rules, the corpus and the recorded runs have it now. */
-export function entryOf(rule: Rule, found: Inputs): Entry {
-  const { cases, test262, files: tree, qualification } = found;
+/**
+ * The entries of these rules, as the rules, the corpus and the recorded runs have it now. The gaps of the runs
+ * and the cases without review are the same for every rule and each takes the hashes of all files, so they are
+ * computed once for each call. Nothing is kept from one call to the next.
+ */
+export function entriesOf(found: Inputs, rules: Rule[] = found.rules): Entry[] {
+  const gaps = evidenceGaps(found);
+  const unreviewed = new Set(found.cases.filter((one) => one.review?.sha256 !== reviewHash(one, found.files)));
+  return rules.map((rule) => entryWith(rule, found, gaps, unreviewed));
+}
+
+/** The entry of one rule. For several rules, entriesOf does the work that they share once. */
+export const entryOf = (rule: Rule, found: Inputs): Entry => entriesOf(found, [rule])[0]!;
+
+function entryWith(rule: Rule, { cases, test262, qualification }: Inputs, gaps: string[], unreviewed: ReadonlySet<Case>): Entry {
   const folders = (FOLDERS[rule.id] ?? FOLDERS[rule.id.replace(/-(bigint|boolean|number|record|string|tagged)$/, "")]!).map((folder) =>
     folder.startsWith("built-ins/") ? `test/${folder}` : `test/language/${folder}`);
   const uses = cases.filter((one) => one.rules.includes(rule.id));
@@ -275,12 +287,12 @@ export function entryOf(rule: Rule, found: Inputs): Entry {
   if (files.length > 0) differential.push({ file: "tests/unit/test262.test.ts", test: "every Test262 case says in Node what its contract claims" });
 
   const missing: string[] = [];
-  const unreviewed = uses.filter((one) => one.review?.sha256 !== reviewHash(one, tree)).length;
-  if (unreviewed > 0) missing.push(`no independent review of ${unreviewed} of the ${uses.length} cases that use the rule`);
+  const open = uses.filter((one) => unreviewed.has(one)).length;
+  if (open > 0) missing.push(`no independent review of ${open} of the ${uses.length} cases that use the rule`);
   for (const folder of folders) {
     if (!test262.folders.some((known) => known === folder || known.startsWith(`${folder}/`))) missing.push(`Test262 folder not assessed: ${folder}`);
   }
-  missing.push(...evidenceGaps(found));
+  missing.push(...gaps);
   for (const { file, test } of [...differential, ...adversarial, ...unsupportedNeighbor]) {
     if (!qualification.evidence.linked.some((one) => one.file === file && one.test === test)) missing.push(`no passing test "${test}" in ${file}`);
   }
@@ -300,7 +312,7 @@ export function entryOf(rule: Rule, found: Inputs): Entry {
 
 /** Writes semantics/qualification.json with the rule entries of the present content. */
 export function writeQualification(found: Inputs): void {
-  const rules = found.rules.map((rule) => entryOf(rule, found));
+  const rules = entriesOf(found);
   // One line for each rule, so that a change shows which rules it touched.
   const { rules: _, ...head } = found.qualification;
   const text = `${JSON.stringify(head, null, 1).slice(0, -2)},\n "rules": [\n${rules.map((rule) => JSON.stringify(rule)).join(",\n")}\n ]\n}\n`;
