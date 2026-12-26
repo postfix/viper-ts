@@ -2279,7 +2279,7 @@ test("a target that uses Math, and its caller, list intrinsic.math and have the 
     "`Math` and the functions that the target takes from it are those of ECMAScript whenever the target runs. If other code replaces one of them, the proof does not hold. "
     + "The TypeScript source files that the compiler loads for the project, without those in `node_modules`, were searched for uses of `Math` and of the global object by name or by type. "
     + "Not searched: JavaScript files, packages, files that the compiler does not load, code made from text (`eval`, `Function`), values of type `any` or `unknown`, "
-    + "the `this` that the platform gives a function, and the program that loads the project.");
+    + "the global object where its type does not say so, such as `this` in a function or the target of an event, and the program that loads the project.");
   assert.deepEqual(targets.map(({ claim }) => /semantics\/math\.vpr/.test(claim!.assumptions.find(({ id }) => id === "trusted-tools")!.text)),
     [true, true, true, false]);
   assert.deepEqual(targets.map(({ claim }) => claim!.profile), ["m5", "m4", "m5", "m3"]);
