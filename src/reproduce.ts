@@ -208,7 +208,9 @@ async function compareTarget(
     if (cause || (before !== after && made.length > 0 && (before ? b : a).claim)) {
       // The ended run has no program, so a recorded one is forged.
       differ("program", before && old("program.vpr") !== undefined);
-      const rest = ({ status, reasonCode, diagnostics, ...others }: TargetResult) => others;
+      // `absent` names the reason code. A reader refuses any other text than the one that follows from the other
+      // fields (validateReceipt), so it says nothing of its own.
+      const rest = ({ status, reasonCode, diagnostics, absent, ...others }: TargetResult) => others;
       differ("receipt", before && after ? !isDeepStrictEqual(rest(a), rest(b)) : !isDeepStrictEqual(a.target, b.target));
       found.add(cause ?? "status");
       return order(found);
