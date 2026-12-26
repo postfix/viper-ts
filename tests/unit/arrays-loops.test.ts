@@ -109,3 +109,43 @@ test('a loop variable declared inside the loop has no line at its start', LIMIT,
   }`);
   assert.equal(count(obligations, 'loop_index_entry'), 0);
 });
+
+// What the variable holds after the loop can be read only with the line that says where its locations are.
+test('every array variable that a loop assigns has its lines, also one that the loop does not read', LIMIT, async () => {
+  for (const [source, effects, loops] of [
+    ['let c = a; let i = 0; while (i < 3) { c = b; i++; } return c[0]!;', ['r a.[]', 'r b.[]'], 1],
+    ['let c = a; let s = 0n; let i = 0; while (i < 3) { const d = c; c = b; s = d[0]!; i++; } return c[0]!;', ['r a.[]', 'r b.[]'], 1],
+    ['let c = a; let s = 0n; let i = 0; while (i < 3) { let j = 0; while (j < 2) { c = b; j++; } s = c[0]!; i++; } return s;', ['r a.[]', 'r b.[]'], 2],
+  ] as const) {
+    const { body } = await programOf(`export function f(a: bigint[], b: bigint[]): bigint { ${source} }`, [...effects], loops);
+    const within = 'invariant forall k: Int :: {js_slot(v2_c, k)} 0 <= k && k < js_length(v2_c) ==> js_slot(v2_c, k) in js_locs_bigint\n';
+    assert.equal(body.split(within).length - 1, loops, `${source}\n${body}`);
+    assert.equal(body.split('invariant (v2_c != null)\n').length - 1, loops, body);
+    assert.equal(body.split('invariant (v2_c == v0_a || v2_c == v1_b || (v2_c != v0_a && v2_c != v1_b))\n').length - 1, loops, body);
+  }
+  // Of an array whose elements nothing reaches, no set holds locations.
+  const { body } = await programOf(
+    'export function f(a: bigint[], b: bigint[]): number { let c = a; let i = 0; while (i < 3) { c = b; i++; } return c.length; }', [], 1);
+  assert.ok(body.includes('invariant (v2_c != null)\n') && !body.includes('js_locs'), body);
+});
+
+// The check of a write through the variable has to hold wherever the loop or what follows it writes.
+test('a variable that is written after the loop keeps the write effect in its line', LIMIT, async () => {
+  const { body } = await programOf(
+    'export function f(a: bigint[], b: bigint[]): bigint { let c = a; let i = 0; while (i < 3) { c = b; i++; } c[0] = 1n; return 0n; }',
+    ['w a.[]', 'w b.[]'], 1);
+  assert.ok(body.includes('invariant (v2_c == v0_a || v2_c == v1_b || (v2_c != v0_a && v2_c != v1_b))\n'), body);
+  const read = await programOf(
+    'export function f(a: bigint[], b: bigint[]): bigint { let c = a; c[0] = 1n; let i = 0; while (i < 3) { c = b; i++; } return c[0]!; }',
+    ['w a.[]', 'r b.[]'], 1);
+  assert.ok(read.body.includes('invariant (v2_c == v0_a || v2_c == v1_b || (v2_c != v0_a && v2_c != v1_b))\n'), read.body);
+});
+
+test('a counter that starts at -0 has the facts that give it a key', LIMIT, async () => {
+  const { body } = await programOf(`export function f(a: bigint[]): bigint {
+    let s = 0n;
+    for (let i = -0; i < a.length; i++) s += a[i]!;
+    return s;
+  }`);
+  assert.match(body, /\n {2}assert js_ix_literal\(0\) && js_ix_whole\(t\d+\)\n {2}v2_i := t\d+\n/);
+});

@@ -6,7 +6,8 @@ import { integralConstant } from './lengths.ts';
 
 /** What an assignment gives a counter. `step` is its own value plus or minus `by`. */
 export type CounterValue =
-  | { kind: 'literal'; value: bigint }
+  // `-0` has the key 0, which the fact of a whole number says and that of the literal 0 does not.
+  | { kind: 'literal'; value: bigint; negativeZero?: true }
   | { kind: 'length'; array: Variable; operator?: '+' | '-'; by?: bigint }
   | { kind: 'step'; operator: '+' | '-'; by: bigint };
 
@@ -25,6 +26,9 @@ const literalOf = (e: Expression) => {
   return found !== undefined && found >= 0n && found <= MAX_KEY ? found : undefined;
 };
 
+const isNegativeZero = (e: Expression) =>
+  (e.kind === 'literal' && Object.is(e.value, -0)) || (e.kind === 'unary' && e.operator === '-' && integralConstant(e.operand) === 0n);
+
 /** `body` is in temporaries: a temporary stands for the value that was given to it last. */
 export function countersOf(body: readonly Statement[]): Counters {
   const temporaries = new Map<number, Expression>();
@@ -38,7 +42,7 @@ export function countersOf(body: readonly Statement[]): Counters {
   const valueOf = (target: Variable, value: Expression): CounterValue | undefined => {
     const e = resolve(value);
     const constant = literalOf(e);
-    if (constant !== undefined) return { kind: 'literal', value: constant };
+    if (constant !== undefined) return { kind: 'literal', value: constant, ...(isNegativeZero(e) && { negativeZero: true as const }) };
     const array = lengthOf(e);
     if (array) return { kind: 'length', array };
     if (e.kind !== 'binary' || (e.operator !== '+' && e.operator !== '-')) return undefined;

@@ -1041,7 +1041,13 @@ class Writer {
       if (counter && s.kind === 'assign') {
         this.usesArrays = true;
         this.from(s.span, 'access-check');
-        this.write(`${indent}assert ${this.counted(s.variable, counter)}\n`);
+        this.write(`${indent}assert ${this.counted(s.variable, counter)}`);
+        if (counter.kind === 'literal' && counter.negativeZero) {
+          this.write(' && js_ix_whole(');
+          this.expression(s.value);
+          this.write(')');
+        }
+        this.write('\n');
       }
       // Behind a check, the assignment or write has its own origin.
       const access = s.kind === 'write' || s.kind === 'write-element' || (s.kind === 'assign' && (s.value.kind === 'field' || s.value.kind === 'element'));

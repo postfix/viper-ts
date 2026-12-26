@@ -317,7 +317,33 @@ function arraysAssigned(root: unknown): Map<Variable, number> {
   return counts;
 }
 
-// The lines for the elements that a loop reads and writes (M6 design "Loops").
+// The element types of the arrays that the function reads, writes or has an effect on: those with a set of locations.
+function reachedTypes(fn: FunctionIr): Set<ValueType> {
+  const types = new Set((fn.elementEffects ?? []).map(({ parameter }) => elementOf(fn.parameters[parameter]!.type as ArrayKind)));
+  visit(fn.body, (node) => {
+    if (node.kind === 'element' || node.kind === 'write-element') {
+      types.add(elementOf((node as Extract<Expression, { kind: 'element' }>).array.type as ArrayKind));
+    }
+  });
+  return types;
+}
+
+// The variables through which the function writes in the loop or behind it, also in a later round of a loop around it.
+function writtenFrom(fn: FunctionIr, loop: Loop): Set<Variable> {
+  let start = loop.span.startByte;
+  visit(fn.body, (node) => {
+    const { kind, span } = node as Statement;
+    if (kind === 'loop' && span.startByte <= start && span.endByte >= loop.span.endByte) start = span.startByte;
+  });
+  const written = new Set<Variable>();
+  visit(fn.body, (node) => {
+    const s = node as Extract<Statement, { kind: 'write-element' }>;
+    if (s.kind === 'write-element' && s.targetSpan.startByte >= start && s.array.kind === 'variable') written.add(s.array.variable);
+  });
+  return written;
+}
+
+// The lines for the elements and arrays of a loop (M6 design "Loops").
 function* elementLines(fn: FunctionIr, loop: Loop): Generator<LoopLine> {
   const reached = new Set<Variable>();
   const written = new Set<Variable>();
@@ -340,7 +366,10 @@ function* elementLines(fn: FunctionIr, loop: Loop): Generator<LoopLine> {
     if (!named || inside.has(named)) unnamed.add(type);
   });
   // A variable that is assigned only in the loop is declared there, and holds nothing at its start.
-  const arrays = [...reached].filter((variable) => variable.kind === 'parameter' || (all.get(variable) ?? 0) > (inside.get(variable) ?? 0));
+  const before = (variable: Variable) => variable.kind === 'parameter' || (all.get(variable) ?? 0) > (inside.get(variable) ?? 0);
+  // Every variable that the loop assigns has its lines, also one that only the code behind it reads.
+  const assigned = [...inside.keys()].filter(before);
+  const arrays = [...new Set([...reached].filter(before).concat(assigned))].sort((a, b) => a.index - b.index);
   const sorted = [...types].sort();
   for (const variable of arrays) {
     if (!inside.has(variable)) continue;
@@ -349,9 +378,12 @@ function* elementLines(fn: FunctionIr, loop: Loop): Generator<LoopLine> {
     yield { kind: 'array-length', variable };
   }
   for (const type of sorted) yield { kind: 'element-permission', type };
+  const located = reachedTypes(fn);
+  const writes = writtenFrom(fn, loop);
   for (const variable of arrays) {
+    if (!located.has(elementOf(variable.type as ArrayKind))) continue;
     yield { kind: 'array-within', variable };
-    if (inside.has(variable)) yield { kind: 'array-access', variable, write: written.has(variable) };
+    if (inside.has(variable)) yield { kind: 'array-access', variable, write: writes.has(variable) };
   }
   for (const type of sorted) {
     if (unnamed.has(type)) continue;
