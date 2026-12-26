@@ -340,15 +340,12 @@ export function allocatedTypes(root: unknown): ValueType[] {
 function madeArrays(root: unknown, before: (variable: Variable) => boolean): Set<Variable> {
   // What each variable gets: true for a literal, or the variable that it copies.
   const sources = new Map<Variable, (Variable | boolean)[]>();
-  // A temporary holds one value at a time, and is read directly behind its assignment.
-  const temporaries = new Map<Variable, Variable | boolean>();
+  // A temporary counts as a variable: one that two branches assign can hold what either of them gave it.
   visit(root, (node) => {
     const s = node as Extract<Statement, { kind: 'assign' }>;
     if (s.kind !== 'assign' || !isArray(s.variable.type)) return;
-    const from = s.value.kind === 'array-literal' ? true : s.value.kind !== 'variable' ? false
-      : s.value.variable.kind === 'temporary' ? temporaries.get(s.value.variable) ?? false : s.value.variable;
-    if (s.variable.kind === 'temporary') temporaries.set(s.variable, from);
-    else sources.set(s.variable, [...sources.get(s.variable) ?? [], from]);
+    const from = s.value.kind === 'array-literal' ? true : s.value.kind !== 'variable' ? false : s.value.variable;
+    sources.set(s.variable, [...sources.get(s.variable) ?? [], from]);
   });
   const made = new Set([...sources.keys()].filter((variable) => !before(variable)));
   for (let changed = true; changed;) {

@@ -102,6 +102,33 @@ function encode(value: Concrete): Value {
   }
 }
 
+// What holds the array and the index of an update. No variable of the program has a negative index.
+const HELD_ARRAY: Variable = { kind: "temporary", index: -1, name: "", type: "number" };
+const HELD_INDEX: Variable = { kind: "temporary", index: -2, name: "", type: "number" };
+
+const updates = new WeakMap<Expression, Expression>();
+
+// The value of an update, which reads the element by the very array and index of the statement: read from what
+// holds them, as JavaScript computes both once.
+function updateValue(statement: Extract<Statement, { kind: "write-element" }>): Expression {
+  let found = updates.get(statement.value);
+  if (found) return found;
+  const read = (of: Expression, variable: Variable): Expression => ({ kind: "variable", variable, type: of.type, span: of.span });
+  const walk = (node: Expression): Expression => {
+    if (node.kind === "element" && node.array === statement.array && node.index === statement.index) {
+      return { ...node, array: read(node.array, HELD_ARRAY), index: read(node.index, HELD_INDEX) };
+    }
+    if (node.kind === "binary") return { ...node, left: walk(node.left), right: walk(node.right) };
+    if (node.kind === "conditional") {
+      return { ...node, condition: walk(node.condition), whenTrue: walk(node.whenTrue), whenFalse: walk(node.whenFalse) };
+    }
+    if (node.kind === "unary" || node.kind === "wrap" || node.kind === "narrow") return { ...node, operand: walk(node.operand) };
+    return node;
+  };
+  updates.set(statement.value, (found = walk(statement.value)));
+  return found;
+}
+
 // One for each variable, also when two nodes hold two objects for it.
 const key = ({ kind, index }: Variable) => `${kind}:${index}`;
 
@@ -167,7 +194,8 @@ export function traceFunction(fn: FunctionIr, input: Input, work: Work): Trace {
     const state = () => {
       const byName = new Map<string, Value>();
       for (const { variable: one, value: held } of values.values()) {
-        if (typeof held !== "object") byName.set(one.name, encode(held));
+        // What an update holds is no variable of the source.
+        if (typeof held !== "object" && one.index >= 0) byName.set(one.name, encode(held));
       }
       return [...byName].map(([name, held]) => ({ name, value: held }));
     };
@@ -204,7 +232,11 @@ export function traceFunction(fn: FunctionIr, input: Input, work: Work): Trace {
         case "write-element": {
           const array = value(statement.array, at) as ArrayObject;
           const index = value(statement.index, at) as number;
-          const given = value(statement.value, at) as Concrete;
+          if (statement.update) {
+            set(HELD_ARRAY, array);
+            set(HELD_INDEX, index);
+          }
+          const given = value(statement.update ? updateValue(statement) : statement.value, at) as Concrete;
           // Outside the array JavaScript makes a property, which no clause of the subset can read back.
           if (!(Number.isInteger(index) && index >= 0 && index < array.current.length)) throw new Stop("no-value");
           (array.current as Concrete[])[index] = given;

@@ -126,3 +126,35 @@ test('a literal index in a clause of a callee is a constant at the call', LIMIT,
       { symbol: 'f', requires: ['a.length > 0'], effects: ['r a.[]'] }]);
   lines(body, /assert js_ix_whole\(v1_j\) [^\n]*js_ix_get_bigint\(v0_a, js_ix_key\(v1_j\)\)/, /assert \(js_ix_get_bigint\(v0_a, 0\) > 0\)\n/, /:= m0_at\(v0_a, v1_j, js_locs_bigint\)\n/);
 });
+
+const BUMP = 'export function bump(x: number[]): number { x[0]! += 1; return 0; }\n';
+const bump: Controlled = { symbol: 'bump', requires: ['x.length > 0'], ensures: ['result === 0'], effects: ['w x.[]'] };
+
+// JavaScript computes the array and the index of an update once.
+test('a trace computes the index of an update once, also when it is a call that writes', LIMIT, async () => {
+  const zero = { type: 'number', value: '0000000000000000' } as const;
+  const input = { arguments: [{ type: 'record', ref: 'o0' } as const], objects: [{ id: 'o0', elements: [zero] }] };
+  for (const [body, value, invariants] of [
+    ['a[bump(a)]! += 10; return a[0]!;', 11, []],
+    ['a[bump(a)]!++; return a[0]!;', 2, []],
+    ['let n = 0; while (n < 1) { a[bump(a)]! += 10; n++; } return a[0]!;', 11, [['a[0] === old(a[0]) + 11 * n']]],
+  ] as const) {
+    const [, fn] = await lowerControl(`${BUMP}export function f(a: number[]): number { ${body} }`,
+      [bump, { symbol: 'f', requires: ['a.length > 0'], effects: ['w a.[]'], invariants: invariants.map((one) => [...one]) }]);
+    const got = traceFunction(fn!, input, new Work(1e9));
+    assert.equal(got.end, 'returned', `${body} ${JSON.stringify(got)}`);
+    // The invariant of the loop holds in Node, so no clause is false.
+    assert.equal(got.first, undefined, body);
+    assert.equal(Buffer.from((got as { value: { value: string } }).value.value, 'hex').readDoubleBE(), value, body);
+  }
+});
+
+test('what an update holds is no variable of the state at a false clause', LIMIT, async () => {
+  const [, fn] = await lowerControl(
+    'export function id(x: number): number { return x; }\n' +
+    'export function f(a: number[]): number { let n = 0; while (n < 1) { a[0]! += id(n); n++; } return a[0]!; }',
+    [{ symbol: 'id', requires: ['x > 0'], ensures: ['result === x'] }, { symbol: 'f', requires: ['a.length > 0'], effects: ['w a.[]'], invariants: [['true']] }]);
+  const got = traceFunction(fn!, { arguments: [{ type: 'record', ref: 'o0' }], objects: [{ id: 'o0', elements: [{ type: 'number', value: '0000000000000000' }] }] }, new Work(1e9));
+  assert.ok(got.first, JSON.stringify(got));
+  assert.deepEqual(got.first.state.map(({ name }) => name).filter((name) => name === ''), []);
+});

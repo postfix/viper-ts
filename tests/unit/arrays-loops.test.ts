@@ -166,3 +166,15 @@ test('a loop has no frame line for a write that can reach an array from before i
     'export function f(): bigint { let n = 0n; while (n < 2n) { let c = [0n]; const q = c; c = [n]; q[0] = n; c[0] = n; n++; } return n; }', []);
   assert.match(body, frame);
 });
+
+test('an array that a branch may take from before the loop is not one of its new arrays', LIMIT, async () => {
+  const frame = /==> l\.js_el_bigint == old\[l_loop0\]\(l\.js_el_bigint\)\n/;
+  for (const chosen of [
+    'n > 0n ? (a[0]! > 0n ? e : d) : e',
+    'a[0]! > 0n ? (a[0]! > 1n ? d : e) : e',
+  ]) {
+    const { body } = await programOf(
+      `export function f(a: bigint[]): bigint { const d = [5n]; let n = 0n; while (n < 2n) { const e = [1n]; const c = ${chosen}; c[0] = n; n++; } return d[0]!; }`);
+    assert.ok(!frame.test(body), `${chosen}\n${body}`);
+  }
+});
