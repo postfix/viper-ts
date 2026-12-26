@@ -430,8 +430,18 @@ function exportedBy(file: SourceFile, name: string): Behind {
 
 const specifierOf = (statement: ImportDeclaration | ExportDeclaration) => (statement.moduleSpecifier as StringLiteral).text;
 
-// What an import can name that loads no code.
-const ASSET = /\.(json|css|s[ac]ss|less|svg|png|jpe?g|gif|webp|html|txt|md)$/;
+// The specifiers that a path, a URL or an "imports" entry of package.json takes, and no name of a package.
+const NO_PACKAGE_NAME = /^(\.\.?(\/|$)|\/|#|[a-z][a-z0-9+.-]*:)/i;
+
+// A pattern of `paths` or of `declare module`, with at most one `*`.
+function fits(pattern: string, text: string): boolean {
+  const [before, after] = pattern.split("*") as [string, string?];
+  return after === undefined ? text === pattern
+    : text.length >= before.length + after.length && text.startsWith(before) && text.endsWith(after);
+}
+
+// What an import can name that loads no code. A query behind it does not count.
+const ASSET = /\.(json|css|s[ac]ss|less|svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf|eot|mp3|mp4|webm|ogg|wav|html|txt|md)$/;
 
 // The specifiers that loading the file can follow: of imports and re-exports that are not for types only, and
 // of require().
@@ -1444,54 +1454,104 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     }
   }
 
-  // Every source of the run that is in no package: the files that it loads and, where one cannot be read, the
-  // specifier that leads to it. The same for every target, so it is found once.
-  interface Loads { own: Project; source: SourceFile; edges: Map<string, string[]>; unread: string | undefined }
+  // Every source of the run that is in no package: the files that it loads and the specifiers that lead to code
+  // of the project that is not read. The same for every target, so it is found once.
+  interface Loads { own: Project; source: SourceFile; edges: Map<string, string[]>; unread: string[] }
   let graph: Promise<Map<string, Loads>> | undefined;
   async function loadGraph(): Promise<Map<string, Loads>> {
     const found = new Map<string, Loads>();
+    // What makes a bare name one of the project: the names of its packages and of its `declare module`.
+    const ownNames = new Set<string>();
+    const ambient = new Set<string>();
     for (const own of projects) {
       for (const name of await own.program.getSourceFileNames()) {
-        if (found.has(name) || installed(name) || !/\.[cm]?[tj]sx?$/.test(name) || /\.d(\.[^./]+)?\.[cm]?ts$/.test(name)) continue;
+        if (found.has(name) || installed(name) || !/\.[cm]?[tj]sx?$/.test(name) || await isLibrary(own, name)) continue;
         const source = snapshot.own(() => readable(name)) ? await own.program.getSourceFile(name) : undefined;
-        if (source) found.set(name, { own, source, edges: new Map(), unread: undefined });
+        if (!source) continue;
+        for (const statement of source.statements) {
+          if (statement.kind !== SyntaxKind.ModuleDeclaration) continue;
+          const declared = (statement as unknown as { name: Node & { text: string } }).name;
+          if (declared.kind === SyntaxKind.StringLiteral) ambient.add(declared.text);
+        }
+        if (/\.d(\.[^./]+)?\.[cm]?ts$/.test(name)) continue;
+        const packed = packageOf(name);
+        if (packed) ownNames.add(packed.name);
+        found.set(name, { own, source, edges: new Map(), unread: [] });
       }
     }
-    for (const file of found.values()) {
+    // Whether an import that leads to no file of the graph loads nothing of the project: an asset, a module of
+    // Node, or a package outside it, which is not searched.
+    const outsideProject = (own: Project, text: string, to: string | undefined) => {
+      if (ASSET.test(text.replace(/\?.*$/s, "")) || text.startsWith("node:") || (to !== undefined && installed(to))) return true;
+      if (NO_PACKAGE_NAME.test(text)) return false;
+      const paths = Object.keys(own.program.getCompilerOptions().paths ?? {});
+      return !ownNames.has(text.split("/").slice(0, text.startsWith("@") ? 2 : 1).join("/")) &&
+        ![...ambient, ...paths].some((pattern) => fits(pattern, text));
+    };
+    // A file without import or export is no module to the compiler, so it is found by the path.
+    const scriptsBehind = (from: string, text: string) => {
+      if (!/^\.\.?\//.test(text)) return [];
+      const plain = resolve(dirname(from), text);
+      const endings = [".ts", ".tsx", ".js", ".jsx"];
+      const named = /\.jsx?$/.test(plain) ? endings.map((ending) => plain.replace(/\.jsx?$/, ending))
+        : /\.[cm]js$/.test(plain) ? [plain.replace(/js$/, "ts"), plain]
+        : /\.([cm]?ts|tsx)$/.test(plain) ? [plain]
+        : [plain, join(plain, "index")].flatMap((stem) => endings.map((ending) => stem + ending));
+      return named.filter((name) => found.has(name));
+    };
+    for (const [name, file] of found) {
       const specifiers = loadedSpecifiers(file.source);
       const symbols = specifiers.length > 0 ? await file.own.checker.getSymbolAtLocation(specifiers) : [];
       for (const [i, specifier] of specifiers.entries()) {
         const { text } = specifier;
         const to = symbols[i]?.declarations[0]?.path;
         const target = to === undefined ? undefined : await file.own.program.getSourceFile(to);
-        if (target && found.has(target.fileName)) {
-          file.edges.set(target.fileName, [...file.edges.get(target.fileName) ?? [], text]);
-        } else if (/^\.\.?(\/|$)/.test(text) && !ASSET.test(text)) {
-          file.unread ??= text;
-        }
+        const behind = target && found.has(target.fileName) ? [target.fileName]
+          : to === undefined ? scriptsBehind(name, text) : [];
+        for (const next of behind) file.edges.set(next, [...file.edges.get(next) ?? [], text]);
+        if (behind.length > 0 || outsideProject(file.own, text, to)) continue;
+        // Also a package whose types are a `declare module` of the project, when its code is in node_modules.
+        const resolved = (await file.own.program.getResolvedModuleFromModuleSpecifier(specifier, name))?.resolvedFileName;
+        if (resolved === undefined || !installed(resolved)) file.unread.push(text);
       }
     }
     snapshot.check();
     return found;
   }
 
-  // The compiler leaves out an import that only types need. Asked only for the files of a cycle that would
-  // refuse, as the JavaScript of a file costs more than its syntax.
+  // Whether the JavaScript of the file can have the import that the source writes, or undefined when there is no
+  // JavaScript to ask. The compiler leaves out an import that only types need.
+  async function writtenImports(name: string, file: Loads): Promise<((specifier: string) => boolean) | undefined> {
+    const { javascript } = await emitted(file.own.program, name, file.source);
+    if (javascript === undefined || crashesCompiler(javascript)) return undefined;
+    // Under this option the ending changes, so only what is before it is compared.
+    const rewrites = file.own.program.getCompilerOptions().rewriteRelativeImportExtensions === true;
+    const stem = (specifier: string) => (rewrites ? specifier.replace(/\.[cm]?[jt]sx?$/, "") : specifier);
+    const lease = await api.createSourceFile(`${name}.emitted.js`, javascript);
+    try {
+      const written = new Set(loadedSpecifiers(lease.sourceFile).map(({ text }) => stem(text)));
+      // The compiler can call require() by another name, such as __require.
+      return (specifier) => written.has(stem(specifier)) || javascript.includes(`require(${JSON.stringify(specifier)})`) ||
+        (rewrites && javascript.includes(`require(${JSON.stringify(stem(specifier)).slice(0, -1)}.`));
+    } finally {
+      await lease.dispose();
+    }
+  }
+
+  // Asked only for the files that would refuse, as the JavaScript of a file costs more than its syntax.
   const dropped = new Set<string>();
   async function dropUnloaded(name: string, file: Loads): Promise<boolean> {
     if (dropped.has(name)) return false;
     dropped.add(name);
-    const { javascript } = await emitted(file.own.program, name, file.source);
-    const loaded = javascript === undefined ? undefined : await loadedBy(name, javascript);
-    if (!loaded) return false;
+    const written = await writtenImports(name, file);
+    if (!written) return false;
     let changed = false;
     for (const [to, specifiers] of file.edges) {
-      // A require() stays as it is written, and under rewriteRelativeImportExtensions the ending changes.
-      if (specifiers.some((one) => loaded.has(one) || loaded.has(one.replace(/\.([cm]?)ts$/, ".$1js")) ||
-        javascript!.includes(`require(${JSON.stringify(one)})`))) continue;
+      if (specifiers.some(written)) continue;
       file.edges.delete(to);
       changed = true;
     }
+    file.unread = file.unread.filter(written);
     return changed;
   }
 
@@ -1518,14 +1578,17 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
       // A file that is not read can load any of these back.
       const near = new Set(callers);
       for (const name of near) for (const to of files.get(name)!.edges.keys()) near.add(to);
+      let changed = false;
       for (const name of [...near].sort()) {
-        const { unread } = files.get(name)!;
+        const file = files.get(name)!;
+        if (file.unread.length === 0) continue;
+        changed = await dropUnloaded(name, file) || changed;
+        const [unread] = file.unread;
         if (unread !== undefined) {
           return `${written(name)} imports ${JSON.stringify(unread)}, which Viper-TS cannot read, and which can call ` +
             "the function before a constant's file has run";
         }
       }
-      let changed = false;
       let problem: string | undefined;
       for (const cycle of cycles([...callers].sort(), (name) => [...files.get(name)!.edges.keys()].filter((to) => callers.has(to)))) {
         let running: string | undefined;

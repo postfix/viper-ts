@@ -2356,6 +2356,10 @@ test("the claim lists the constants of a target, and module-resolution stands fo
   const resolution = (claim: typeof imported) => claim!.assumptions.some(({ id }) => id === "module-resolution");
   // A constant of the own file asks for it too, and so does a callee that uses one.
   assert.deepEqual([imported, caller, local, own, ownCaller].map(resolution), [true, true, false, true, true]);
+  for (const claim of [imported, caller, own, ownCaller]) {
+    assert.match(claim!.assumptions.find(({ id }) => id === "module-resolution")!.text,
+      /Packages and files outside the project are not searched for a call of the function/);
+  }
   assert.ok(bundle);
 });
 
@@ -2417,6 +2421,11 @@ const CALLEE = {
   "src/g.ts": "import { N } from './k.js';\nexport function g(): bigint { return N; }\n",
   "src/a.ts": "import './e.js';\nimport { g } from './g.js';\nexport function f(): bigint { return g(); }\n",
 };
+const options = (more: object) => JSON.stringify({ compilerOptions: { strict: true, target: "es2022", module: "es2022", moduleResolution: "bundler",
+  rootDir: "src", outDir: "out", types: [], ...more }, include: ["src"] });
+// The reader imports "#e", which package.json maps to JavaScript without types.
+const aliased = (imports: string) => ({ "out/e.js": "", "tsconfig.json": options({ module: "nodenext", moduleResolution: "nodenext" }),
+  "package.json": `{"type":"module","imports":{${imports}}}`, "src/a.ts": `import '#e';\n${READER}` });
 const CYCLES: Record<string, [files: Record<string, string>, refusedFor: string | null]> = {
   "a file that the reader loads calls it": [{ "src/a.ts": `import './e.js';\n${READER}`, "src/e.ts": early() }, "src/e.ts"],
   "the same file behind the import of the constant": [{ "src/a.ts": `${READER}import './e.js';\n`, "src/e.ts": early() }, "src/e.ts"],
@@ -2439,6 +2448,39 @@ const CYCLES: Record<string, [files: Record<string, string>, refusedFor: string 
   "code that calls it from outside every cycle": [{ "src/a.ts": READER, "src/e.ts": early() }, null],
   "a cycle that only types make": [{ "src/a.ts": `import type { T } from './e.js';\n${READER}export type U = T;\n`, "src/e.ts": `${early()}export type T = bigint;\n` }, null],
   "a cycle that the compiler drops with the types": [{ "src/a.ts": `import { T } from './e.js';\n${READER}export type U = T;\n`, "src/e.ts": `${early()}export type T = bigint;\n` }, null],
+  // Under rewriteRelativeImportExtensions the JavaScript names another file than the source.
+  "an import that the compiler rewrites from .tsx to .js": [{ "tsconfig.json": options({ rewriteRelativeImportExtensions: true, jsx: "react" }),
+    "src/a.ts": `import './e.tsx';\n${READER}`, "src/e.tsx": early() }, "src/e.tsx"],
+  "an import that the compiler rewrites from .tsx to .jsx": [{ "tsconfig.json": options({ rewriteRelativeImportExtensions: true, jsx: "preserve" }),
+    "src/a.ts": `import './e.tsx';\n${READER}`, "src/e.tsx": early() }, "src/e.tsx"],
+  "a cycle that the compiler drops with the types, under that option": [{ "tsconfig.json": options({ rewriteRelativeImportExtensions: true }),
+    "src/a.ts": `import { T } from './e.ts';\n${READER}export type U = T;\n`, "src/e.ts": `${early("a")}export type T = bigint;\n` }, null],
+  // JavaScript that is not read, behind a path that is not relative.
+  "an alias of package.json to a declaration file beside JavaScript": [{ ...aliased('"#e":{"types":"./src/e.d.ts","default":"./out/e.js"}'),
+    "src/e.d.ts": "export {};\n" }, "src/a.ts"],
+  "an alias of package.json without types": [aliased('"#e":"./out/e.js"'), "src/a.ts"],
+  "an alias that only declare module types": [{ ...aliased('"#e":"./out/e.js"'), "src/amb.d.ts": "declare module '#e';\n" }, "src/a.ts"],
+  "the own name of the package through its exports": [{ "tsconfig.json": options({ module: "nodenext", moduleResolution: "nodenext" }),
+    "package.json": '{"name":"me","type":"module","exports":{"./e":{"types":"./src/e.d.ts","default":"./out/e.js"}}}',
+    "src/a.ts": `import 'me/e';\n${READER}`, "src/e.d.ts": "export {};\n" }, "src/a.ts"],
+  "an alias of paths to a declaration file": [{ "tsconfig.json": options({ paths: { "@/*": ["./src/*"] } }),
+    "src/a.ts": `import '@/e';\n${READER}`, "src/e.d.ts": "export {};\n" }, "src/a.ts"],
+  // What loads no code of the project.
+  "a package that only declare module types": [{ "src/a.ts": `import 'pkg';\n${READER}`, "src/amb.d.ts": "declare module 'pkg';\n",
+    "node_modules/pkg/package.json": '{"name":"pkg","type":"module","exports":"./i.js"}', "node_modules/pkg/i.js": "",
+    "node_modules/@types/pkg/index.d.ts": "interface Unused { x: bigint }\n" }, null],
+  "a main file beside a script file": [{ "src/a.ts": READER, "src/main.ts": "import { f } from './a.js';\nimport './x.js';\nString(f());\n",
+    "src/x.ts": "(globalThis as { ready?: boolean }).ready = true;\n" }, null],
+  "a script file that the reader loads": [{ "src/a.ts": `import './x.js';\n${READER}`, "src/x.ts": "(globalThis as { ready?: boolean }).ready = true;\n" }, null],
+  "types of a declaration file, imported without type": [{ "src/a.ts": `import { T } from './types.js';\n${READER}export type U = T;\n`,
+    "src/types.d.ts": "export type T = bigint;\n" }, null],
+  "an asset with a query": [{ "src/a.ts": `import u from './l.svg?url';\n${READER}export const v = u;\n`,
+    "src/amb.d.ts": "declare module '*.svg?url' { const url: string; export default url; }\n" }, null],
+  "a font": [{ "src/a.ts": `import w from './p.woff2';\n${READER}export const v = w;\n`,
+    "src/amb.d.ts": "declare module '*.woff2' { const url: string; export default url; }\n" }, null],
+  "a module of Node": [{ "src/a.ts": `import 'node:fs';\n${READER}`, "src/amb.d.ts": "declare module 'node:fs' {}\n" }, null],
+  "a package": [{ "src/a.ts": `import 'pkg';\n${READER}`, "node_modules/pkg/package.json": '{"name":"pkg","type":"module","exports":{"types":"./i.d.ts","default":"./i.js"}}',
+    "node_modules/pkg/i.d.ts": "export {};\n", "node_modules/pkg/i.js": "" }, null],
 };
 for (const [name, [files, refused]] of Object.entries(CYCLES)) {
   test(`a constant and an import cycle: ${name}`, LIMIT, async (t) => {
@@ -2447,7 +2489,7 @@ for (const [name, [files, refused]] of Object.entries(CYCLES)) {
     const { receipt } = await run(s.options);
     const [first, second] = receipt!.targets;
     const said = first!.diagnostics.map(({ message }) => message).join();
-    assert.equal(first!.status, refused === null ? "PROVED" : "UNSUPPORTED", said);
+    assert.equal(first!.status, refused === null ? "PROVED" : "UNSUPPORTED", said || JSON.stringify(receipt!.diagnostics));
     if (refused !== null) assert.ok(said.includes(refused) && /import cycle|cannot read/.test(said), said);
     // The callee is in no cycle, but the file of the cycle calls it through its caller: it is refused too.
     if (second) assert.equal(second.status, "UNSUPPORTED", JSON.stringify(second.diagnostics));

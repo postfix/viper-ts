@@ -308,7 +308,7 @@ const INTRINSIC_MATH = "`Math` and the functions that the target takes from it a
 // Added to trusted-tools for such a target.
 const TRUSTED_MATH = "The same holds for the meaning of semantics/math.vpr";
 
-export interface Closure { loops: readonly string[]; more?: number; imports: boolean; math?: boolean }
+export interface Closure { loops: readonly string[]; more?: number; imports: boolean; constants?: boolean; math?: boolean }
 const MAX_LOOPS_NAMED = 100;
 
 export interface ClosureMember { file: string; symbol: string; claim?: Pick<Claim, "constants" | "invariants" | "callees"> & { features?: readonly string[] } | undefined }
@@ -320,6 +320,7 @@ export function closureOf(index: number, member: (index: number) => ClosureMembe
   let more = 0;
   let imports = false;
   let math: boolean = false;
+  let constants: boolean = false;
   const seen = new Set<number>();
   const own = member(index)?.file;
   const walk = (at: number) => {
@@ -329,7 +330,8 @@ export function closureOf(index: number, member: (index: number) => ClosureMembe
     if (!found) return;
     // A constant has its value once its file has run, also a file of the target: a replaced file or a loader
     // could call the function before that.
-    imports ||= found.file !== own || found.claim?.constants !== undefined;
+    constants ||= found.claim?.constants !== undefined;
+    imports ||= found.file !== own || constants;
     math ||= found.claim?.features?.includes("scalar.math") === true;
     const invariants = found.claim?.invariants ?? [];
     const named = invariants.slice(0, MAX_LOOPS_NAMED - loops.length);
@@ -338,14 +340,14 @@ export function closureOf(index: number, member: (index: number) => ClosureMembe
     for (const { target } of found.claim?.callees ?? []) walk(target);
   };
   walk(index);
-  return { loops, more, imports, ...(math ? { math } : {}) };
+  return { loops, more, imports, ...(constants ? { constants } : {}), ...(math ? { math } : {}) };
 }
 
 // The contract of a function, as the claim of a caller links it.
 export const contractDigestOf = ({ inputDomain, preconditions, postconditions, effects, constants }: Claim) =>
   sha256(Buffer.from(stableStringify({ inputDomain, preconditions, postconditions, effects, ...(constants && { constants }) })));
 
-function closureAssumptions({ loops, more = 0, imports, math }: Closure): Assumption[] {
+function closureAssumptions({ loops, more = 0, imports, constants, math }: Closure): Assumption[] {
   const found: Assumption[] = [];
   const own = (id: string, text: string) => found.push({ id, text, source: "viper-ts", origin: "verifier" });
   if (loops.length > 0) {
@@ -354,7 +356,11 @@ function closureAssumptions({ loops, more = 0, imports, math }: Closure): Assump
       loops.slice(0, MAX_LOOPS_NAMED).join(", ")}${others > 0 ? ` and ${others} more` : ""}`);
   }
   if (imports) {
-    own("module-resolution", "at run time each import leads to the JavaScript that the compiler writes for the file that it found, and nothing changes how modules are loaded");
+    // What the search for an early call leaves out (frontend/project.ts).
+    const early = ". Packages and files outside the project are not searched for a call of the function: one of them could " +
+      "call it before the constant's file has run";
+    own("module-resolution", "at run time each import leads to the JavaScript that the compiler writes for the file that it found, " +
+      `and nothing changes how modules are loaded${constants ? early : ""}`);
   }
   if (math) own("intrinsic.math", INTRINSIC_MATH);
   return found;
