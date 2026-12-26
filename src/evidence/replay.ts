@@ -421,8 +421,9 @@ export function judgeable(fn: FunctionIr, input: Input, outcome: Outcome): boole
   return (returned.type === baseOf(fn.returnType) || fn.returnNullable?.includes(returned.type as Nullish) === true) && String(("value" in returned ? returned.value : "")).length <= MAX_RETURNED_TEXT;
 }
 
-// What one input did, or undefined when it cannot be judged.
-async function judge(fn: FunctionIr, input: Input, outcome: Outcome, work: Work): Promise<Judged | undefined> {
+// What one input did, or undefined when it cannot be judged. `explain` asks why a clause is false, which only the
+// report of the first violation says.
+async function judge(fn: FunctionIr, input: Input, outcome: Outcome, work: Work, explain: boolean): Promise<Judged | undefined> {
   if (!judgeable(fn, input, outcome)) return undefined;
   if ("threw" in outcome) {
     // Any other error is one that the proof does not model.
@@ -439,8 +440,8 @@ async function judge(fn: FunctionIr, input: Input, outcome: Outcome, work: Work)
       for (const clause of fn.ensures) {
         await setImmediate();
         if (clauseValue(clause, values, work, result) !== false) continue;
-        // The clause was false within the limit, so finding why is bounded too.
-        const at = falseAt(clause, values, new Work(Infinity), result);
+        // With a budget of its own: finding why can take much more work than the clause did.
+        const at = explain ? falseAt(clause, values, new Work(), result) : undefined;
         return { violates: clause.id, ...(at && { falseAt: at }) };
       }
     } catch (error) {
@@ -530,7 +531,8 @@ export async function replayTarget(options: ReplayOptions): Promise<ReplayReport
   for (const [i, input] of inputs.entries()) {
     await setImmediate();
     const outcome = ran.outcomes[i];
-    const judged = outcome ? await judge(fn, input, outcome, new Work(options.resultBudget ?? RESULT_BUDGET)) : undefined;
+    const judged = outcome
+      ? await judge(fn, input, outcome, new Work(options.resultBudget ?? RESULT_BUDGET), first === undefined) : undefined;
     if (judged?.pastLimit && !notes.includes(UNJUDGED)) notes.push(UNJUDGED);
     if (judged === undefined || (judged.pastLimit && judged.violates === null)) unjudged += 1;
     const one: ReplayRun = {

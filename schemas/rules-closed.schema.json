@@ -69,7 +69,8 @@
               "number",
               "string",
               "tagged",
-              "array"
+              "array",
+              null
             ]
           },
           "signatures": {

@@ -12,6 +12,7 @@ import { openProject } from '../../src/frontend/project.ts';
 import type { Parameter } from '../../src/frontend/subset.ts';
 import { resolvedExpression } from '../../src/evidence/contract.ts';
 import { divisionsOf } from '../../src/analysis.ts';
+import { rules } from '../../src/lower/lower.ts';
 import { lowerControl } from './fixtures/controlled.ts';
 import { lower } from './fixtures/lowered.ts';
 
@@ -299,6 +300,22 @@ test('a constant that a clause cannot use is refused in a range bound with its o
   for (const row of rows) assert.deepEqual(row, plain);
   // It does not block its name as a bound name.
   assert.deepEqual(await inFile(source, ['forall(K, 0, a.length, a[K] > 0n)']), [[]]);
+});
+
+const elementOf = (text: string) => `${text} is not supported under a quantifier; compare two bound names, as in `
+  + 'forall(i, ..., ..., forall(j, i + 1, ..., ...))';
+
+test('only the outermost access that is refused is quoted, on one line and not at any length', LIMIT, async () => {
+  const nested = (depth: number) => `forall(i, 0, f.length, ${'f['.repeat(depth)}i + 1${']'.repeat(depth)} > 0)`;
+  const [short, long, hidden] = await messages([nested(3), nested(150), 'forall(i, 0, a.length, a[i /* \u202E\u0007\n */ + 1] > 0n)']);
+  assert.deepEqual(short, [elementOf('f[f[f[i + 1]]]')]);
+  assert.deepEqual(long, [elementOf(`${'f['.repeat(150).slice(0, 80)}...`)]);
+  assert.deepEqual(hidden, [elementOf('a[i /* \\u202e\\u0007 */ + 1]')]);
+});
+
+// The check of a receipt asks for the capability of the type that a rule works on; these rules work on no type.
+test('the rules of both forms have no representation', () => {
+  assert.deepEqual(['forall', 'exists'].map((id) => rules.find((rule) => rule.id === id)!.representation), [null, null]);
 });
 
 test('the capability of both forms is closed, and a target that uses one needs it', () => {

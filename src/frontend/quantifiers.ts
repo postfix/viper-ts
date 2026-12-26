@@ -17,6 +17,8 @@ const NOT_BOUND = new Set(['result', 'old', 'forall', 'exists', 'undefined', 'Na
   'instanceof', 'interface', 'let', 'new', 'null', 'package', 'private', 'protected', 'public', 'return', 'static',
   'super', 'switch', 'this', 'throw', 'true', 'try', 'typeof', 'var', 'void', 'while', 'with', 'yield']);
 
+// Of the source that a message quotes.
+const MAX_QUOTED = 80;
 const shape = (kind: Quantifier) => `write ${kind}(i, start, end, condition)`;
 const POSITION = 'forall and exists can stand only as a clause, a side of && or ||, or a branch of ? :';
 const NESTED = 'a quantifier can hold only one more of the same kind, as its whole body';
@@ -152,6 +154,17 @@ export function quantifiers(root: Node, names: ClauseNames, reject: (message: st
     return false;
   }
 
+  // A part of the clause for a message: on one line, control and format characters escaped, and cut.
+  function quoted(text: string): string {
+    let found = '';
+    for (const character of text.replace(/\s+/g, ' ')) {
+      const shown = /[\p{Cc}\p{Cf}]/u.test(character) ? `\\u${character.codePointAt(0)!.toString(16).padStart(4, '0')}` : character;
+      if (found.length + shown.length > MAX_QUOTED) return `${found}...`;
+      found += shown;
+    }
+    return found;
+  }
+
   // Notes the accepted uses of the bound names in the condition, and refuses the others that have a message
   // of their own.
   function scan(condition: Node): void {
@@ -182,8 +195,11 @@ export function quantifiers(root: Node, names: ClauseNames, reject: (message: st
           }
           if (mentions) {
             const file = node.getSourceFile();
-            report(`${file.text.slice(node.getStart(file), node.end)} is not supported under a quantifier; compare two bound `
+            report(`${quoted(file.text.slice(node.getStart(file), node.end))} is not supported under a quantifier; compare two bound `
               + 'names, as in forall(i, ..., ..., forall(j, i + 1, ..., ...))');
+            // Only the outermost refused access is told: what is inside its index is not looked at again.
+            nodes.push(expression);
+            continue;
           }
         }
       }

@@ -21,7 +21,7 @@ const valid = loadSchema('replay');
 const identity = { image: `docker.io/library/node@sha256:${'a'.repeat(64)}`, moduleSha256: 'b'.repeat(64), harnessSha256: 'c'.repeat(64), files: [] };
 const big = (value: number): Value => ({ type: 'bigint', value: String(value) });
 
-async function replayed(t: TestContext, source: string, ensures: string[], input: Input) {
+async function replayed(t: TestContext, source: string, ensures: string[], input: Input, resultBudget?: number) {
   const [fn] = await lower(`${source.slice(0, source.indexOf('{'))}{ return 0n; }`, [{ symbol: 'f', effects: ['r a.[]'], ensures }]);
   const dir = mkdtempSync(join(tmpdir(), 'viper-ts-quantifiers-replay-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -45,7 +45,8 @@ async function replayed(t: TestContext, source: string, ensures: string[], input
     });
     return Promise.resolve({ identity, started: true, outcomes, failure: null });
   };
-  const got = await replayTarget({ fn: fn!, target: found, start: DIRECT, counterexamples: [], model: [], folder: '/work', userInputs: [input], run });
+  const got = await replayTarget({ fn: fn!, target: found, start: DIRECT, counterexamples: [], model: [], folder: '/work', userInputs: [input], run,
+    ...(resultBudget !== undefined && { resultBudget }) });
   if (got.record) assert.equal(valid(got.record), null);
   return got;
 }
@@ -56,4 +57,17 @@ test('a false forall is a violation, and the report names its first failing key'
   assert.equal(got.replay.status, 'violation_found');
   assert.equal(got.replay.status === 'violation_found' && got.replay.clauseId, 'ensures[0]');
   assert.equal(got.falseAt, 'ensures[0] is false for i = 1');
+});
+
+// Finding why a clause is false evaluates parts of it again, many times as much work as judging it.
+// It has the budget of one clause, and past it the violation is reported without the key.
+test('the reason for a false clause is looked for within the budget of work only', LIMIT, async (t) => {
+  // Only the part in the middle is false, whatever the elements of an array that is not empty. 95 parts read it
+  // twice each, under the 200 accesses that a contract can have.
+  const parts = Array.from({ length: 95 }, (_, at) => `forall(i,0,6000,i>=a.length||a[i]${at === 47 ? '!==' : '==='}a[i])`);
+  const got = await replayed(t, 'export function f(a: bigint[]): bigint { return 0n; }', [parts.join(' && ')],
+    { arguments: [{ type: 'record', ref: 'o0' }], objects: [{ id: 'o0', elements: [big(0)] }] }, 10_000_000);
+  assert.equal(got.replay.status, 'violation_found');
+  assert.equal(got.replay.status === 'violation_found' && got.replay.clauseId, 'ensures[0]');
+  assert.equal(got.falseAt, undefined);
 });

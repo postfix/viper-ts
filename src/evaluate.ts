@@ -328,7 +328,9 @@ function integer(e: Expression, environment: Environment, work: Work): bigint | 
 
 // Gives `tuple` each choice of keys of the ranges, in ascending order, as `environment.keys`. False when a bound
 // has no value.
-function eachKey({ ranges }: Quantified, environment: Environment, work: Work, tuple: (inner: Environment) => void): boolean {
+// Each key costs a unit of work, so that every walk over a range ends, also one that evaluates nothing for a key.
+// A `tuple` that returns true ends the walk.
+function eachKey({ ranges }: Quantified, environment: Environment, work: Work, tuple: (inner: Environment) => boolean | void): boolean {
   const keys: bigint[] = [];
   const inner: Environment = {
     ...environment,
@@ -336,19 +338,22 @@ function eachKey({ ranges }: Quantified, environment: Environment, work: Work, t
     variable: (v) => (v.kind === "bound" ? Number(keys[v.index]) : environment.variable(v)),
   };
   let known = true;
-  const walk = (depth: number): void => {
+  // True to end the walk.
+  const walk = (depth: number): boolean => {
     const range = ranges[depth];
-    if (!range) return tuple(inner);
+    if (!range) return tuple(inner) === true;
     const start = integer(range.start, inner, work);
     const end = integer(range.end, inner, work);
     if (start === undefined || end === undefined) {
       known = false;
-      return;
+      return false;
     }
     for (let key = start; key < end; key++) {
+      work.charge(1);
       keys[depth] = key;
-      walk(depth + 1);
+      if (walk(depth + 1)) return true;
     }
+    return false;
   };
   walk(0);
   return known;
@@ -393,13 +398,21 @@ function causeOf(e: Expression, environment: Environment, work: Work): string | 
   return undefined;
 }
 
-/** `ensures[0] is false for i = 3`, for a clause that is false because of a quantifier. */
+/**
+ * `ensures[0] is false for i = 3`, for a clause that is false because of a quantifier. Nothing when `work` runs out:
+ * the reason is found by evaluating parts again, which can be much more work than the clause itself.
+ */
 export function falseAt({ id, expression }: Clause, values: readonly Operand[], work: Work, result?: Concrete): string | undefined {
   if (quantifiersOf(expression).length === 0) return undefined;
   const environment = clauseEnvironment(values, result);
-  if (evaluate(expression, environment, work) !== false) return undefined;
-  const cause = causeOf(expression, environment, work);
-  return cause && `${id} is false ${cause}`;
+  try {
+    if (evaluate(expression, environment, work) !== false) return undefined;
+    const cause = causeOf(expression, environment, work);
+    return cause && `${id} is false ${cause}`;
+  } catch (error) {
+    if (error instanceof OutOfWork) return undefined;
+    throw error;
+  }
 }
 
 /** Whether some precondition has a quantifier and on this input every range of every one of them is empty. */
@@ -410,7 +423,7 @@ export function emptyPreconditions(requires: readonly Clause[], input: Input, wo
     const environment = clauseEnvironment(argumentsOf(input, undefined, work), undefined);
     return found.every((one) => {
       let keys = false;
-      return eachKey(one, environment, work, () => { keys = true; }) && !keys;
+      return eachKey(one, environment, work, () => (keys = true)) && !keys;
     });
   } catch (error) {
     // Past the limit of work nothing is said.

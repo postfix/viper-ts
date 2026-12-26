@@ -9,6 +9,8 @@ import { numberText, type Value } from '../../src/values.ts';
 import { lower } from './fixtures/lowered.ts';
 
 const LIMIT = { timeout: 600_000 };
+// Of one key of the clause below over an empty array: the key, and what the condition evaluates.
+const PER_KEY = 7;
 
 const big = (value: number): Value => ({ type: 'bigint', value: String(value) });
 const num = (value: number): Value => ({ type: 'number', value: numberText(value) });
@@ -110,6 +112,27 @@ test('each key costs work, and a huge range ends at the limit', LIMIT, async () 
   clauseValue(fn.requires[2]!, argumentsOf(input([1])), short);
   clauseValue(fn.requires[2]!, argumentsOf(input([1, 1, 1, 1])), long);
   assert.ok(long.used > short.used);
+});
+
+// Work is counted, not time: a walk that the budget does not see cannot be stopped, as it is synchronous.
+test('each key of a range costs a unit of work, also one for which nothing is evaluated', LIMIT, async () => {
+  const fn = await clauses(['forall(i, 0, 1000, i >= a.length || a[i] > 0n)', 'forall(i, 0, 2000, i >= a.length || a[i] > 0n)']);
+  const used = fn.requires.map((clause) => {
+    const work = new Work();
+    clauseValue(clause, argumentsOf(input([])), work);
+    return work.used;
+  });
+  assert.equal(used[1]! - used[0]!, 1000 * PER_KEY);
+});
+
+test('the search for an empty precondition ends at the first key, however long the range is', LIMIT, async () => {
+  const fn = await clauses([
+    'n === 0 || forall(i, 0, 1e300, i >= a.length || a[i] > 0n)',
+    'exists(i, 0, a.length, a[i] > 0n) || forall(i, 0, 1e300, i >= a.length || a[i] > 0n)',
+  ]);
+  const work = new Work(10_000);
+  assert.equal(emptyPreconditions(fn.requires, input([1]), work), false);
+  assert.ok(work.used < 100, `${work.used}`);
 });
 
 test('a false clause names the first failing key, or the range of an exists', LIMIT, async () => {
