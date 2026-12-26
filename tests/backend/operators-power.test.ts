@@ -76,3 +76,12 @@ for (const [name, ensures, outcome] of [
     if (outcome === 'verification_failure') assert.deepEqual(got.result!.errors.map((error) => error.kind), ['postcondition.violated']);
   });
 }
+
+// doc/support.md names this contract as not proved: the program has the product of 64 factors beside the recursion.
+test('an exponent above 64 beside one of 64 is not related to it', LIMIT, async () => {
+  const programs = await lower('export function f(x: bigint): bigint { return x ** 65n; }',
+    [{ symbol: 'f', ensures: ['result === x ** 64n * x'] }]);
+  const got = await run(folder, 'power_mixed', together(programs).text);
+  assert.equal(got.outcome, 'verification_failure', why(got));
+  assert.deepEqual(got.result!.errors.map((error) => error.kind), ['postcondition.violated']);
+});
