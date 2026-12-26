@@ -60,7 +60,7 @@ A new capability `scalar.builtins`, closed until qualified, so that `scalar.math
 
 *   Value tests against Node for each rule, with NaN, both zeros, both infinities, subnormals, 2^31, 2^32, 2^53 - 1, 2^53, 3.4028235677973366e38 (`fround` overflow) and ties of `fround`.
 *   One wrong translation for each rule that a value test rejects: `Object.is` as `fp.eq`; `isInteger` without `isFinite`; `fround` with another rounding.
-*   Unit tests: each shadowed name; each replaced form (`globalThis.Number = …`, `Object.is = …`, `Object.defineProperty(Number, …)`, `(Number as any).isNaN = …`, `declare global`); tagged arguments; `Object.is` and each predicate on a tagged argument in the table of partial helpers (as `tests/unit/arrays-partial-helpers.test.ts` of the arrays); seven routes to the constructor, the five above and a variable and a parameter of the type `HasMaker`; the gate closed.
+*   Unit tests: each shadowed name; each replaced form (`globalThis.Number = …`, `Object.is = …`, `Object.defineProperty(Number, …)`, `(Number as any).isNaN = …`, `declare global`); tagged arguments; `Object.is` and each predicate on a tagged argument in the table of partial helpers (as `tests/unit/arrays-partial-helpers.test.ts` of the arrays); seven routes to the constructor, the four above, `Object(1).constructor`, and a variable and a parameter of the type `HasMaker`; the gate closed.
 *   Backend: a false clause of each conjunctive form, `Number.isNaN` on a tagged value among them.
 *   Probe before the build: that Silicon takes the two `to_fp` interpretations with `(_ FloatingPoint 8 24)`, and that `bvmul` over `js_int32` is solved within the limit.
 
