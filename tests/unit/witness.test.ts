@@ -8,7 +8,7 @@ import type { BinaryOperator, Expression, FunctionIr, Statement, ValueType, Vari
 import type { Callee } from "../../src/lower/lower.ts";
 import { canonicalInput, checkInput, inputText as textOfInput, isTooLarge as tooLarge, toFile, type Input } from "../../src/evidence/input.ts";
 import {
-  candidates as inputsOf, checkWitnesses as checkInputs, findInput as search, readWitnesses as readInputs, WitnessError,
+  candidates as inputsOf, checkWitnesses as checkInputs, findInput as search, readWitnesses as readInputs, satisfiesInTurns, WitnessError,
 } from "../../src/evidence/witness.ts";
 import { loadSchema } from "../../src/json.ts";
 import { CLAUSE_WORK } from "../../src/evaluate.ts";
@@ -679,15 +679,30 @@ test("only a target with Math also tries the ties of Math.round and the number b
   assert.deepEqual(added, [1.5, -1.5, 2.5, -2.5, 0.49999999999999994].map(numberText));
 });
 
-test("only a target with a bitwise operator or a shift also tries the edges of the 32 bits", () => {
+test("only a target with a bitwise operator or a shift also tries the edges of the 32 bits, after its other values", () => {
   const x = read(parameter(0, "number"));
-  const values = (body: Expression) => all({ ...func(["number"], { body: [{ kind: "return", value: body, span }] }), returnType: "number" }).map(([value]) => value);
-  const without = values(x);
+  const fn = (body: Expression, requires: Expression[] = []) =>
+    ({ ...func(["number"], { requires, body: [{ kind: "return", value: body, span }] }), returnType: "number" as const });
+  const values = (target: FunctionIr) => all(target).map(([value]) => value);
+  const without = values(fn(x));
   // 2 ** 31 and -1 are among the values of every target.
   const edges = [2 ** 31 - 1, 2 ** 32, 2 ** 32 + 1].map(numberText);
-  for (const body of [
-    { kind: "binary", operator: ">>>", left: x, right: x, type: "number", span },
-    { kind: "unary", operator: "~", operand: x, type: "number", span },
-  ] as Expression[]) assert.deepEqual(edges.filter((edge) => values(body).includes(edge)), edges);
+  const bits = { kind: "binary", operator: ">>>", left: x, right: x, type: "number", span } as Expression;
+  const not = { kind: "unary", operator: "~", operand: x, type: "number", span } as Expression;
   assert.deepEqual(edges.filter((edge) => without.includes(edge)), []);
+  for (const target of [fn(bits), fn(not), fn(x, [{ kind: "binary", operator: "===", left: not, right: x, type: "boolean", span }])]) {
+    assert.deepEqual(values(target), [...without, ...edges]);
+  }
+});
+
+// The inputs that meet small preconditions on several numbers stay among the first: three bytes, packed.
+test("a bit operator leaves the first candidates of a target as they are", async () => {
+  const bytes = [0, 1, 2].map((i) => read(parameter(i, "number")));
+  const binary = (operator: BinaryOperator, left: Expression, right: Expression, type: ValueType = "number") =>
+    ({ kind: "binary", operator, left, right, type, span }) as Expression;
+  const requires = bytes.map((p) => binary("===", binary("&", p, lit(255) as Expression), p, "boolean"));
+  const fn = { ...func(["number", "number", "number"], { requires }), returnType: "number" as const };
+  let usable = 0;
+  for (const input of inputsOf(fn)) if (await satisfiesInTurns(fn.requires, input)) usable += 1;
+  assert.ok(usable > 0);
 });

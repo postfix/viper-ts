@@ -56,10 +56,6 @@ export function checkWitnesses(inputs: readonly Input[], parameters: readonly Pa
 
 const MAX_CANDIDATES = 1000;
 
-// For a target with a bitwise operator or a shift on numbers: the edges of the 32 bits of a conversion.
-const BIT_OPERATORS: ReadonlySet<string> = new Set(["&", "|", "^", "~", "<<", ">>", ">>>"]);
-const BIT_EDGES = [2 ** 31 - 1, 2 ** 32, 2 ** 32 + 1];
-
 // The bigint, number and string literals of the expressions, from left to right. A minus before a literal
 // belongs to it.
 function literals(expression: Expression, found: (bigint | number | string)[]): void {
@@ -72,14 +68,12 @@ function literals(expression: Expression, found: (bigint | number | string)[]): 
     case "field":
       return;
     case "unary":
-      if (BIT_OPERATORS.has(expression.operator)) found.push(...BIT_EDGES);
       if (expression.operator === "-" && expression.operand.kind === "literal") {
         // The minus of a bigint and of a number; TypeScript has no type for "either of the two".
         found.push(-(expression.operand.value as number));
       } else literals(expression.operand, found);
       return;
     case "binary":
-      if (BIT_OPERATORS.has(expression.operator)) found.push(...BIT_EDGES);
       literals(expression.left, found);
       literals(expression.right, found);
       return;
@@ -146,9 +140,22 @@ function bigintValues(found: readonly (bigint | number | string)[]): Value[] {
 // For a target with Math: the ties of round, and the number below the first of them.
 const MATH_NUMBERS = [1.5, -1.5, 2.5, -2.5, 0.49999999999999994];
 
-function numberValues(found: readonly (bigint | number | string)[], math: boolean): Value[] {
+// For a target with a bitwise operator or a shift on numbers: the edges of the 32 bits of a conversion. They come
+// behind all other values, without neighbors: in front, they would push the small values that meet preconditions on
+// several parameters out of the first inputs.
+const BIT_EDGES = [2 ** 31 - 1, 2 ** 32, 2 ** 32 + 1];
+const BIT_OPERATORS: ReadonlySet<unknown> = new Set(["&", "|", "^", "~", "<<", ">>", ">>>"]);
+
+// Whether a node of the function is one of these operators on numbers, in the body or in a clause.
+function hasBits(node: unknown): boolean {
+  if (typeof node !== "object" || node === null) return false;
+  const { operator, type } = node as { operator?: unknown; type?: unknown };
+  return (type === "number" && BIT_OPERATORS.has(operator)) || Object.values(node).some(hasBits);
+}
+
+function numberValues(found: readonly (bigint | number | string)[], math: boolean, bits: boolean): Value[] {
   const own = found.filter((n) => typeof n === "number");
-  const values = [...own.flatMap((n) => [n, n - 1, n + 1, nextLower(n), nextHigher(n)]), ...FIXED_NUMBERS, ...(math ? MATH_NUMBERS : [])];
+  const values = [...own.flatMap((n) => [n, n - 1, n + 1, nextLower(n), nextHigher(n)]), ...FIXED_NUMBERS, ...(math ? MATH_NUMBERS : []), ...(bits ? BIT_EDGES : [])];
   // Repeats are told by the bits: a set of numbers would take 0 and -0 as one value.
   const texts = new Set(values.map(numberText));
   return [...texts].slice(0, MAX_CANDIDATES).map((value) => ({ type: "number", value }));
@@ -177,7 +184,7 @@ function valueLists({ requires, ensures, body, callees, math }: FunctionIr): Rec
   for (const { expression } of clauses) literals(expression, found);
   bodyLiterals(body, found);
   // A record has no list: its slots are its fields, see candidates().
-  return { bigint: bigintValues(found), boolean: BOOLEANS, number: numberValues(found, math === true), string: stringValues(found), record: [] };
+  return { bigint: bigintValues(found), boolean: BOOLEANS, number: numberValues(found, math === true, hasBits([clauses, body])), string: stringValues(found), record: [] };
 }
 
 // The list of a parameter or field: that of its type, or the strings of its literal union, one list for one union.
