@@ -6,16 +6,16 @@
 **Status:** Draft. No product code. A spec review follows.
 **Base:** branch `next/constants` at ba059ae: M4 (loops, calls), M5 (strings, tagged values) and `Math`, module constants and inferred result types. This document states only what M6 adds or changes. "The spec" is `doc/SPEC-DRAFT.md` at commit 0a97ef7. M6 is built after M5 is through.
 
-**Trials** are hand-written Viper programs and Z3 queries in the scratch folder `m6-trials/`, outside the repository. A name such as `W-alias-It` is the file `vpr/W-alias-It.vpr`; `out-*.log` holds the answers, and `*.py` the generators. They ran through the pinned runner with the options of this version, on 26 December 2026. The unit that writes a test copies the programs it needs into the repository.
+**Trials** are hand-written Viper programs and Z3 queries in the scratch folder `m6-trials/`, outside the repository. A name such as `W-alias-It` is the file `vpr/W-alias-It.vpr`; `out-*.log` holds the answers, and `*.py` the generators and `prelude/` the drafts of the two new prelude files. The names `X1-*`, `Y-*` and `Z-*` are the trials of the revision after the first review. They ran through the pinned runner with the options of this version, on 26 December 2026. The unit that writes a test copies the programs it needs into the repository.
 
 ## Goal and scope
 
 A user can prove contracts of functions that take, read, write, create and pass arrays: ordinary dense JavaScript arrays whose length does not change. The capability is `heap.array`. Two array parameters can always be the same object.
 
-**M6 accepts:**
+**M6 accepts** (each with the group of its element type):
 
-*   Parameters and local variables of an array type: `T[]`, `Array<T>`, `readonly T[]`, `ReadonlyArray<T>`, and a tuple `[T, ..., T]` or `readonly [T, ..., T]` whose members have one type. `T` is `bigint`, `boolean`, `number`, `string`, a nullable value type of M5, or a record type of M3.
-*   `a.length`, `a[e]`, `a[e] = v`, and on number and bigint elements `a[e] += v`, `a[e]++` and the other forms of [viper-ts-updates-design.md](viper-ts-updates-design.md).
+*   Parameters and local variables of an array type: `T[]`, `Array<T>`, `readonly T[]`, `ReadonlyArray<T>`, and a tuple `[T, ..., T]` or `readonly [T, ..., T]` whose members have one type. `T` is `bigint`, `boolean`, `number`, `string`, a nullable value type of M5, a union of string literals, or a record type of M3. These form three groups, see "Three groups".
+*   `a.length`, `a[e]`, `a[e]!`, `a[e] = v`, and on number and bigint elements `a[e] += v`, `a[e]++` and the other forms of [viper-ts-updates-design.md](viper-ts-updates-design.md).
 *   `a === b`, `a !== b`, `p ? a : b`, `const c = a;`, `c = a;`.
 *   A literal `[e1, ..., en]`, also with `as const`, as the whole initial value of a variable or the whole right side of an assignment to a variable. `n` is 0 to 32.
 *   Array variables as arguments of a call.
@@ -37,6 +37,18 @@ A user can prove contracts of functions that take, read, write, create and pass 
 In a clause each of these gives `INVALID_CONTRACT`.
 
 `push`, `pop`, resizing, `delete`, spread, holes, coercive indexing and prototype behavior are outside the spec's array subset (§6.3). A method call and `for...of` read `Array.prototype`, which is prototype behavior.
+
+## Three groups
+
+The work is built and qualified in three groups. Each has its own capability and gate (spec 216 allows a gate until a part is qualified), and nothing is dropped.
+
+| Group | Element types | Capability | Needs |
+|---|---|---|---|
+| Plain | `bigint`, `boolean`, `number`, `string` | `heap.array` | `scalar.number`; `control.loop` for loops |
+| Tagged | `T \| null`, `T \| undefined`, both, and unions of string literals | `heap.array.tagged` | `heap.array`, `scalar.tagged` |
+| Records | a record type of M3, also with fields of M5 | `heap.array.record` | `heap.array`, `heap.record` |
+
+The plain group is complete without the two others: its sections, rules, corpus cases and steps name no tagged value and no record. It is built, reviewed and opened first. While a group's gate is closed, a target that needs it ends `UNSUPPORTED_TYPE` at the first such array type.
 
 ## Spec requirements
 
@@ -95,9 +107,12 @@ So reads of `number` arrays with a name or literal index come first, then loops,
 | D7 | Arrays of two different element representations that can hold a common value are refused as the types of two bindings of one target, and as argument and parameter of a call. | TypeScript passes a `number[]` where a `(number \| null)[]` is expected. With two fields, a write through the wider view would not be seen through the narrower one, which is a false proof. |
 | D8 | An array is never a result, and no record field holds one. | Spec 224. |
 | D9 | A literal allocates with `new()`, and a function of the prelude gives the new array its length and one permission for each element. The set of locations grows by these `n` locations. | No quantifier, and the old locations stay as they are. Proved (`K2-literal`). |
-| D10 | `a[e]!` is accepted on an element access only. `noUncheckedIndexedAccess` changes the written type that TypeScript gives an element, and the typed form follows it. | The `!` is not used as evidence: the obligation `index_bounds` proves the value (spec §2.1 refuses the other use). Open point O3. |
+| D10 | `!` on an element access is dropped in the lowering. `a[e]!` has the declared element type, so a tagged element used as its base value needs the M5 obligation `narrowing`. `!` anywhere else stays refused. | `!` changes what TypeScript believes and not what is stored: on `(bigint \| null)[]` it removes `null`, which no bound shows. For an element type without `null` and `undefined` the obligation `index_bounds` shows the value (spec 54, 108). |
 | D11 | `readonly` and `as const` promise nothing about other names of the array. | As D14 of the M3 design. |
 | D12 | No array method, no `for...of`. | Spec 240 (no prototype behavior, no `push`, `pop` or spread) and 54 (no unqualified library calls). |
+| D13 | Every loop keeps full permission and states by a line what it does not write. | Half a permission for a loop that only reads fails in a loop around it and around a call: the inner header asks for a whole one. |
+| D14 | In a target with an array of records, a read of a field needs the object to be in a ghost set of the readable objects, and a write needs it to satisfy a formula that says which objects the effects let the method write. The M3 clause "or none of the record parameters" is not used there. | An element read yields an object that is no parameter. With the M3 clause, `return a[0].value` would pass with an effect on the elements only. |
+| D15 | Only an object that was there at entry can be stored in an array of the caller. | Spec 224: object escape is deferred. |
 
 ## Types
 
@@ -107,9 +122,15 @@ Two array types are **the same representation** when their element types are equ
 
 A tuple of `n` members adds `js_length(a) == n` to the domain of its parameter.
 
+**The element type of the typed form is the declared one**, with or without `noUncheckedIndexedAccess`. With that option TypeScript writes `Cell | undefined` for `a[i]` on `Cell[]`; the typed form says `Cell`, as the obligation `index_bounds` shows that the element is there. So the source says `a[i]!.value` under the option, and `const c = a[i]!;` gives `c` the type `Cell`. Without `!`, the compiler refuses `a[i].value` itself. A test of `a[i]` against `undefined` on a record element is refused, as for any record.
+
+**Literal unions** (`("a" \| "b")[]`) are accepted in the tagged group: the element is a `string` with the domain of M5. Two element types with different sets of literals are different representations (D7).
+
 ## Prelude
 
-New file `semantics/array.vpr`. A program has it only when the target uses an array.
+Two new files. A program with an array has, in this order, `number.vpr`, `length.vpr` (for `js_num_u`), `math.vpr` (for `js_math_trunc`), `array.vpr` and `index.vpr`. The emitter adds them where it adds the other prelude files, and every list of prelude files that enters a digest gets the two new names.
+
+`semantics/array.vpr`:
 
 ```viper
 domain JSArray {
@@ -124,32 +145,51 @@ domain JSArray {
 }
 ```
 
-This is the only quantified axiom. It says that two locations are equal only when array and key are equal. It is consistent, as pairs are a model of it. Without it, a write to `a[0]` could not be told apart from `a[1]`.
+This is the only axiom. It says that two locations are equal only when array and key are equal. It is consistent, as pairs are a model of it. Without it, a write to `a[0]` could not be told apart from `a[1]`.
 
-`semantics/index.vpr` holds the two uninterpreted functions and their facts:
+`semantics/index.vpr`, the whole text (`4751297606873776128` is the bit pattern of `4294967295`):
 
 ```viper
 domain JSIndex {
   function js_of_index(k: Int): JSNumber
   function js_to_index(x: JSNumber): Int
 }
+define js_ix_rep(x) (js_num_eq(x, js_of_index(js_to_index(x))) && 0 <= js_to_index(x) && js_to_index(x) <= 4294967295)
+function js_ix_literal(k: Int): Bool
+  ensures result
+  ensures 0 <= k && k <= 4294967295 ==> js_of_index(k) == js_num_u(js_bits64(k)) && js_to_index(js_of_index(k)) == k
+function js_ix_length(n: Int): Bool
+  ensures result
+  ensures 0 <= n && n <= 4294967295 ==> js_num_eq(js_math_trunc(js_of_index(n)), js_of_index(n)) && js_num_geq(js_of_index(n), js_num(js_bits64(0))) && js_num_leq(js_of_index(n), js_num(js_bits64(4751297606873776128))) && js_to_index(js_of_index(n)) == n && js_num_lt(js_num(js_bits64(0)), js_of_index(n)) == (0 < n)
+function js_ix_whole(x: JSNumber): Bool
+  ensures result
+  ensures js_num_eq(js_math_trunc(x), x) && js_num_geq(x, js_num(js_bits64(0))) && js_num_leq(x, js_num(js_bits64(4751297606873776128))) ==> js_ix_rep(x)
+  ensures js_num_eq(x, js_num(js_bits64(0))) ==> js_to_index(x) == 0
+function js_ix_compare(x: JSNumber, n: Int): Bool
+  ensures result
+  ensures js_ix_rep(x) && 0 <= n && n <= 4294967295 ==> js_num_lt(x, js_of_index(n)) == (js_to_index(x) < n) && js_num_leq(x, js_of_index(n)) == (js_to_index(x) <= n)
+function js_ix_add(x: JSNumber, k: Int): Bool
+  ensures result
+  ensures js_ix_rep(x) && 0 <= k && js_to_index(x) + k <= 4294967295 ==> js_ix_rep(js_num_add(x, js_of_index(k))) && js_to_index(js_num_add(x, js_of_index(k))) == js_to_index(x) + k
+function js_ix_sub(x: JSNumber, k: Int): Bool
+  ensures result
+  ensures js_ix_rep(x) && 0 <= k && k <= js_to_index(x) ==> js_ix_rep(js_num_sub(x, js_of_index(k))) && js_to_index(js_num_sub(x, js_of_index(k))) == js_to_index(x) - k
+  ensures js_ix_rep(x) && js_to_index(x) < k && k <= 4294967295 ==> js_num_lt(js_num_sub(x, js_of_index(k)), js_num(js_bits64(0)))
 ```
 
-Each fact is a Viper function without a body that returns `true` and states one implication as a second postcondition. The emitter writes its application where the fact is needed: `assert js_ix_whole(i)` in a body, and as the first conjunct of a `requires`, `ensures` or `invariant`. So a fact is instantiated only for the values that stand in the application.
+Each fact is a Viper function without a body that returns `true` and states an implication as a further postcondition. The emitter writes its application where the fact is needed: `assert js_ix_whole(i)` in a body, and as the first conjunct of a `requires`, `ensures` or `invariant`. So a fact is instantiated only for the values that stand in the application. `rep(x)` below is `js_ix_rep(x)`.
 
-Below, `rep(x)` is `fp.eq(x, js_of_index(js_to_index(x))) && 0 <= js_to_index(x) <= 4294967295`, and `len(n)` is `0 <= n <= 4294967295`.
+**Justification and tests** (R-VIP-01). The model is `js_of_index(k) = to_fp_unsigned(k)` and `js_to_index(x) = fp.to_ubv(x)` toward zero.
 
-| Function | Fact |
+| Fact | What shows it in the model |
 |---|---|
-| `js_ix_literal(k)` | `len(k)` gives `js_of_index(k)` equal to the number of `k`, and `js_to_index(js_of_index(k)) == k` |
-| `js_ix_length(n)` | `len(n)` gives: `js_of_index(n)` is a whole number from `+0` to `4294967295`, `js_to_index(js_of_index(n)) == n`, and `+0 < js_of_index(n)` exactly when `0 < n` |
-| `js_ix_whole(x)` | `x` whole and `0 <= x <= 4294967295` gives `rep(x)`; `x` equal to `+0` (so also `-0`) gives `js_to_index(x) == 0` |
-| `js_ix_compare(x, n)` | `rep(x)` and `len(n)` give `x < js_of_index(n)` exactly when `js_to_index(x) < n`, and the same for `<=` |
-| `js_ix_next(x)`, `js_ix_prev(x)` | `rep(x)` with a key below the maximum (above 0) gives `rep(x + 1)` (`rep(x - 1)`) with the key plus (minus) 1 |
+| `js_ix_literal`, the `-0` part of `js_ix_whole` | Z3 4.13.3, `facts.smt2`: `unsat` |
+| `js_ix_length`, the rest of `js_ix_whole`, `js_ix_compare` | Z3, `lemmas2.smt2` and `lemmas3.smt2`: `unsat` |
+| `js_ix_add`, `js_ix_sub`, with a symbolic step | **Not Z3**: `unknown` after 600 s. The argument is IEEE 754: a sum or difference whose exact value is an integer of magnitude at most 2^53 is that value, without rounding, and both operands are integers below 2^32. |
+| `js_ix_add`, `js_ix_sub`, with a fixed step | Z3, `steps.smt2`: `unsat` for the steps 1, 2, 3, 7, 32 and 4294967295 |
+| `js_ix_sub` below zero, symbolic step | Z3, `facts.smt2`: `unsat` |
 
-The same form with a literal step `c` other than 1 is `js_ix_step(x, c)`.
-
-**Justification and tests** (R-VIP-01). These facts are theorems of IEEE 754 for `js_of_index(k) = to_fp_unsigned(k)` and `js_to_index(x) = fp.to_ubv(x)` toward zero, so a model exists. Z3 4.13.3 proved each of them in that form (`lemmas2.smt2`, `lemmas3.smt2`: `unsat` for every negation, and a `sat` check that the premises can hold). `tests/backend/index-facts.test.ts` runs these queries with the pinned Z3 and also compares each fact with Node at `0`, `-0`, `1`, `2^31`, `2^32 - 2`, `2^32 - 1`. The facts are trusted: each is listed in the TCB review of M6.
+`tests/backend/index-facts.test.ts` runs the queries with the pinned Z3, the step ones for 1, 2, 3, 7, 32 and 4294967295, and compares each fact with Node at `0`, `-0`, `1`, `2^31`, `2^32 - 2`, `2^32 - 1`. The facts are trusted and are listed in the TCB review of M6.
 
 ## Indexes
 
@@ -163,7 +203,7 @@ assert js_num_eq(t, js_of_index(js_to_index(t))) && 0 <= js_to_index(t)
 x := js_slot(a, js_to_index(t)).js_el_number
 ```
 
-For the read, fill, countdown, swap, literal and twelve-read programs, the same program with `assert false` at its end is rejected (`V-*`).
+With the text of the two files as above, read, fill, countdown, swap, literal and twelve reads are proved and their false forms rejected (`Z-*`, `out-Z.log`).
 
 *   **`-0`** is the key 0: `a[-0]` is `a[0]` (`ToString(-0)` is `"0"`).
 *   **A fraction, a negative number, NaN, an infinity** make the obligation false (`N-fraction_false`, `N-negative_false`).
@@ -173,7 +213,7 @@ For the read, fill, countdown, swap, literal and twelve-read programs, the same 
 
 **What a user can prove about an index.** Keys are known for literals; for a value that the preconditions or a branch show to be whole (`Math.trunc(i) === i`, from the M5 design) and in range; for a counter; for a counter or `a.length` plus or minus a literal. An index computed from two variables, such as `i * w + j`, has no key, so the access is `NOT_PROVED`. `doc/support.md` says this.
 
-**Counters.** A local of type `number` is a counter when every value written to it is a whole literal from 0 to `4294967295`, `a.length`, or itself plus or minus a whole literal (also by `++`, `--`, `+=`, `-=`). The syntax decides it. For a counter the emitter writes `js_ix_literal` or `js_ix_length` at each initialization, the step fact before each step, and for each loop that changes it the invariant `rep(i)`. A counter that leaves the range breaks that invariant, so the loop is not proved. The line is checked like every other; a wrong line can only lose a proof (M4 D3).
+**Counters.** A local of type `number` is a counter when every value written to it is a whole literal from 0 to `4294967295`, `a.length`, `a.length` plus or minus a whole literal, or itself plus or minus a whole literal (also by `++`, `--`, `+=`, `-=`). The syntax decides it. For a counter the emitter writes `js_ix_literal` or `js_ix_length` at each initialization, `js_ix_literal(c)` and `js_ix_add` or `js_ix_sub` before each step, and for each loop that changes it the invariant `rep(i) || js_num_lt(i, +0)`. So the countdown `for (let i = a.length - 1; i >= 0; i--)` is an ordinary loop: inside it `i >= 0` gives `rep(i)`, and after the last step `i` is below 0, also for an empty array. Trials: that loop with steps 1 and 2 is proved, and `assert false` in its body is rejected (`Y-sub1`, `Y-sub2`, `Y-add3` for a value plus 3). A counter that leaves the range upward breaks the invariant, so the loop is not proved. The line is checked like every other; a wrong line can only lose a proof (M4 D3).
 
 ## Permissions
 
@@ -189,21 +229,68 @@ ensures forall l: Ref :: {l.js_el_number} l in js_locs ==> acc(l.js_el_number)
 
 The second and third line stand once for each array parameter. `a != null` is one more line. Nothing says that two arrays differ. When `a` and `b` are one object, `js_slot(a, k)` and `js_slot(b, k)` are one term, and the set holds it once. When they differ, the axiom separates them.
 
-A write needs no new mechanism: `js_slot(a, k).js_el_number := v;`.
+A write of an element is a plain field write: `js_slot(a, k).js_el_number := v;`.
 
 Trials (`W-alias-*`, `N-alias*`, `N-six`): `a[0] = 1; return b[0];` is proved with the true two-case contract and rejected with `result === old(b[0])`, in 2 to 4 s. Six arrays, one of them written, are proved in 6 s. Twelve reads of three arrays through four index parameters take 7 s (`K2-twelve`).
 
+## Nullable and literal-union elements
+
+This is the tagged group. An element of type `T | null`, `T | undefined` or both is two fields, as a field of M5: `js_el_tag_<type>: Int` and `js_el_<type>_value`, with the tags of M5. Both fields have the permission line and the frame line of an element field, over the same set.
+
+| Where | Line |
+|---|---|
+| domain of an array parameter, and a callee's `requires` and `ensures` | `forall k: Int :: {js_slot(a, k)} 0 <= k && k < js_length(a) ==> <tag is 0 or one that the type has>` |
+| each loop that writes such elements of `a` | the same line, `declared_type_entry` and `declared_type_kept` |
+| the end, for each root with `write` | the same line, `declared_type` |
+| a literal | `declared_type` for each element |
+
+A written value is a tagged value of the static type, and the compiler's narrowing is not trusted, so these lines and not the types keep the domain. A read gives the pair; a use as the base value is `js_narrow_<type>(tag, value)` with the obligation `narrowing`, also after `!` (D10). A literal-union element has one field `js_el_string`, and its line says which strings it can be.
+
+Trials: `return a[0]!` on `(bigint | null)[]` is rejected and accepted with `requires` that the element is no `null` (`Y-null_bang_false`, `Y-null_bang`); a write of a value that can be `undefined` into a `(bigint | null)[]` fails the domain line (`Y-null_write_false`); a call and a loop keep the domain (`Y-null_loop`, with `assert false` rejected in the body and at the end).
+
 ## Arrays of records
 
-The elements are references: `js_slot(a, k).js_el_ref`. The fields of such objects need permissions too, and a record parameter can be one of the elements. So in a target with an array of records, the record fields also use the set form, one set for each field, in place of the conditional permissions of M3:
+This is the records group. The elements are references, `js_slot(a, k).js_el_ref`. A record parameter can be one of them, and two parameters can hold the same objects. So in a target with an array of records, **every** record access uses the sets and the formula below in place of the conditional permissions and the access check of M3. A target without one keeps its M3 program byte for byte.
+
+| Set | Holds at entry | Used for |
+|---|---|---|
+| `js_objs_<f>` | the record parameters that have `f`, and the elements of the array parameters that have it | permission: `forall o: Ref :: {o.f} o in js_objs_f ==> acc(o.f)` |
+| `js_readable_<f>` | at least the roots of an effect on `f`: record parameters, and the entry elements of roots with an `elements` effect on `f` | `assert o in js_readable_f` before each read |
+| `js_recs` | the record parameters and the entry elements of all array parameters | the escape check |
+
+**Writing** has no set. For each field the emitter has the formula `written_f(o)`, one part for each writer:
 
 ```viper
-requires forall o: Ref :: {o.value} o in js_objs_value ==> acc(o.value)
-requires p in js_objs_value
-requires forall k: Int :: {js_slot(a, k)} 0 <= k && k < js_length(a) ==> js_slot(a, k).js_el_ref in js_objs_value
+o == p                                                              // a record root with write
+|| (exists k: Int :: {js_slot(a, k)} 0 <= k && k < js_length(a)
+      && old(js_slot(a, k).js_el_ref) == o)                          // an elements field root with write
 ```
 
-A target without an array of records keeps its M3 program byte for byte. Trials: with `p.value = 1; return a[0].value;`, the contract with the case `a[0] === p` is proved and the one without it rejected (`N-record`, `N-record_false`, 3 s); a loop that writes and reads the field of each element is proved in 4 s (`N-record_loop`).
+*   **Before a write:** `assert written_f(x) || x in js_new`. `js_new` is a local set of the records that the method created, exactly: `Set[Ref]()` at the start and a union at each literal. A loop that creates records has the line `forall o: Ref :: {o in js_new} o in js_new ==> !(o in js_objs0_f) && o in js_objs_f`.
+*   **The frame**, in place of D6 of the M3 design: `ensures forall o: Ref :: {o.f} o in js_objs0_f && !written_f(o) ==> o.f == old(o.f)`, with `js_objs0_f` the set at entry. A loop has the same line since its label, a callee header has it over its own parameters. A loop that writes no field `f` has it without the second condition.
+*   **Entry:** besides the lines above, `forall k: Int :: {js_slot(a, k)} 0 <= k && k < js_length(a) ==> js_slot(a, k).js_el_ref in js_objs_f`, for each array parameter and each field, and the same for `js_recs`.
+*   **A new record** is added to the local `js_objs_f`, `js_readable_f` and `js_new`, and not to `js_recs`.
+*   **Storing** (`a[e] = r`, D15): `assert (a != p0 && a != p1) || r in js_recs`, with the array parameters of this element type. A new record is not in `js_recs`, so it cannot be stored in an array of the caller (`Y-store`, `Y-store_new_false`). It can be stored in an array that the function created. The obligation is `record_escape`.
+*   **A call** passes the caller's `js_objs_f` and `js_readable_f`. The header's `requires` says that what the callee reads is in the readable set, and the caller proves it. What the callee writes must be writable for the caller: for a record argument `r`, `assert written_f(r) || r in js_new`; for an array argument `c` of a root with `write`, the same for each element, **in a branch that ends there**, so that no quantified fact stays:
+
+```viper
+var nd: Bool        // never assigned
+if (nd) {
+  var j: Int
+  inhale 0 <= j && j < js_length(c)
+  assert written_f(js_slot(c, j).js_el_ref) || js_slot(c, j).js_el_ref in js_new
+  inhale false
+}
+```
+
+    With the same check as a plain `assert forall ... exists`, Z3 ran out of memory: the kept fact makes new slot terms without end. A callee that can write elements of `b` could also store into it any record that it gets, so when such an argument can be an array parameter of the caller, the caller asserts that every record argument and every element of every array argument is in `js_recs` (`Y-esc`, `Y-esc_new_false`). So a literal `[p]` with a new `p` can be passed only with arrays that the caller created.
+*   **What a callee gets for a literal:** the elements of a `[p]` that the callee builds are in its `js_objs_f` already, as `p` is.
+*   **After a call** the caller knows what the header says: the frame above, the element fields unchanged outside the written roots, and for each array parameter of the callee that its elements are in `js_objs_f` and `js_recs` again. Without these lines the next read of an element ends `insufficient.permission`.
+*   **A loop** states the permission lines, `js_objs0_f subset js_objs_f`, for each array that it reads or writes that its elements are in `js_objs_f` (and in `js_recs` for parameters), `x in js_objs_f` for each record variable that it assigns, and the frame. The formula speaks about the elements at entry, so a loop that writes no element keeps `js_slot(a, k).js_el_ref == old(...)` by its frame line. After a loop that writes `f`, the values of `f` in writable objects, also in new ones, are known only from invariants.
+*   **D4 of the M3 design** (`modeledFields`) gets the element record types of parameters and variables as record types of the target. So `{ value: number }[]` beside a `{ value: number | null }` parameter is `UNSUPPORTED_TYPE`.
+*   **The alias walk of the M4 design** gets one more place, E, for all array elements. E starts with every record parameter. `a[e] = r` and a literal add the pairs of `r` to E; `x = a[e]` gives `x` the pairs of E and E itself; a call that can write elements adds its record arguments to E. So the walk never says that a read element differs from an object that it can be.
+
+Trials: `p.value = 1; return a[0].value;` is proved with the case `a[0] === p` and rejected without it (`N-record`, `N-record_false`); a read of an element's field without a field effect is rejected (`Y-read_false`). With the formula, a loop that writes each element's field keeps a record that is no element, and the claim without that condition, a write of another record and `assert false` in the body are rejected (`Y-w-loop*`, `Y-w-check_false`, 3 to 4 s); the same with a call is proved in 3 s and its false forms rejected in 10 to 14 s (`Y-w-call*`); two written arrays with a new record in each round take 14 to 16 s (`Y-w-two*`).
 
 ## Literals
 
@@ -217,44 +304,57 @@ js_slot(c, 0).js_el_<type> := t1
 js_locs := js_locs union Set(js_slot(c, 0), ...)
 ```
 
-`new()` gives a reference that differs from all references that the method knows, so the array is a new object. A loop that allocates gets the automatic line `js_locs0 subset js_locs`, where `js_locs0` is the value before the loop. When the only elements that it writes are of arrays that it allocates, the frame line is `forall l :: {l.f} l in js_locs0 ==> l.f == old[l_loopN](l.f)`. Trial: a loop that allocates and writes an array in each round keeps the elements of a parameter, and `assert false` behind it is rejected (`U-loopalloc`, 4 s).
+`new()` gives a reference that differs from all references that the method knows, so the array is a new object. A loop that allocates gets the automatic line `js_locs0 subset js_locs`, where `js_locs0` is the value before the loop. Its frame lines are over `js_locs0`. When the only elements that it writes are of arrays that it allocates, the line is `forall l :: {l.f} l in js_locs0 ==> l.f == old[l_loopN](l.f)`. Trial: a loop that allocates and writes an array in each round keeps the elements of a parameter, and `assert false` behind it is rejected (`U-loopalloc`, 4 s).
 
 ## Effects
 
-`effects` entries for elements are a new form of the sidecar, in `contracts.json` with `"schemaVersion": 2` (spec 150). Version 1 keeps its meaning and its bytes.
+Effects on elements are new entries of `contracts.json`, in files with `"schemaVersion": 2` (spec 150). A version 1 file keeps its meaning and bytes and takes none of them. A version 2 file takes all three forms:
 
-```json
-{ "root": "a", "elements": true, "mode": "write" }
-{ "root": "a", "elements": true, "field": "value", "mode": "write" }
-```
+| Entry | Root | Allows | Since |
+|---|---|---|---|
+| `{ "root": "p", "field": "value", "mode": m }` | a record parameter | read, or read and write, of `p.value` | version 1, unchanged |
+| `{ "root": "a", "elements": true, "mode": m }` | an array parameter | read, or read and write, of `a[k]` | version 2 |
+| `{ "root": "a", "elements": true, "field": "value", "mode": m }` | an array of records | read, or read and write, of `a[k].value` for the objects that are elements of `a` at entry; and reading `a[k]` | version 2, records group |
 
-The first is an upper limit on access to the elements of the parameter `a`; `write` includes `read`. The second is one on the field `value` of the objects that are elements of `a` at entry. Checks, as D5 and D6 of the M3 design:
+So a write of `a[0].value` needs the third form with `write` and no second entry; storing into `a[0]` needs the second form with `write`. `a.length` and `a === b` need no effect.
 
-*   Before each element access, an `assert` that the array is a new array of the function, or is a root with the needed effect: `a == p0 || a == p2`.
-*   For each root with `read` only, `ensures` that its elements are unchanged, under the condition that it is none of the written roots: `a != w ==> forall k ... js_slot(a, k).f == old(js_slot(a, k).f)`.
-*   For element record fields, the ghost set `js_writable_value: Set[Ref]` with `requires` that the record roots with that effect and the entry elements of the roots with that effect are in it, and an `assert o in js_writable_value` before a write. The method knows nothing else about the set, so the assert holds only for those objects. Trial: a write through an element of the declared array passes and one through an element of another array is rejected (`U-effect`, `U-effect_false`, 3 s).
+| Contract | Error `INVALID_CONTRACT`, at |
+|---|---|
+| `elements` in a version 1 file, or `elements` not `true` | the entry (schema) |
+| a root that is no parameter, or neither record nor array | `root` |
+| `elements` on a record root | `root` |
+| `field` without `elements` on an array root | `field` |
+| `field` on an array whose elements are not records, or a field that M3 refuses | `field` |
+| the same `root`, `elements` and `field` twice, also with another `mode` | the second entry |
+
+**In a clause** `a[e]` needs an entry of the second or third form for `a`, and `a[e].value` one of the third form for `a` and `value`, as D7 of the M3 design. `claim.effects` lists each entry as in the file, with its `id`: `{ "id": "effects[1]", "root": "a", "elements": true, "field": "value", "mode": "write" }`.
+
+**Checks on elements**, as D5 of the M3 design:
+
+*   Before each element access, an `assert` that the array is an array that the function created, or is a root with the needed effect: `(a != p0 && a != p1) || a == p0`. Only a parameter, a copy, a conditional and a literal give an array, so "none of the parameters" means "created here".
+*   For each root with `read` only, `ensures` that its elements are unchanged when it is none of the written roots: `a != w ==> forall k ... js_slot(a, k).f == old(js_slot(a, k).f)`.
+*   Fields of element records: the sets of "Arrays of records".
 
 ## Clauses
 
-A clause can use `a.length`, `a[e]`, `old(a[e])`, `old(a.length)`, `a === b`, and `a[e].f`. `old(a.length)` equals `a.length`.
+A clause can use `a.length`, `a[e]`, `old(a[e])`, `old(a.length)`, `a === b`, and in the records group `a[e].f`. `old(a.length)` equals `a.length`.
 
 A clause that reads `a[e]` must be well-defined (spec 161): the index is inside the array in every state that satisfies the earlier clauses and the domain. This is the obligation `contract_index`, checked like `contract_division`. The emitter writes the index facts as the first conjuncts of the clause. So `requires i >= 0 && i < a.length && Math.trunc(i) === i` comes before a clause with `a[i]`.
 
-There is no quantifier. A contract can speak about single elements and not about all of them. A loop that writes `a[i]` for every `i` can prove that each access is in bounds, and nothing about the values afterwards. Open point O1.
+There is no quantifier. A contract can speak about single elements and not about all of them. A loop that writes `a[i]` for every `i` can prove that each access is in bounds, and nothing about the values afterwards. Open point O1: the design after M6, and `doc/support.md` names it as not supported.
 
 ## Loops
 
 A loop needs, in addition to the M4 lines:
 
-*   For each element field that it reads or writes: `forall l :: {l.f} l in js_locs_f ==> acc(l.f)`.
+*   For each element field that the target uses and that the loop or its callees access: `forall l :: {l.f} l in js_locs_f ==> acc(l.f)`, always a whole permission (D13).
 *   For each array root whose elements it reads or writes: the `within` line.
-*   `rep(i)` and the facts for each counter.
-*   For each element field that it writes: the frame line `forall l: Ref :: {l.f} l in js_locs_f && js_slot_a(l) != a && js_slot_a(l) != b ==> l.f == old[l_loopN](l.f)`, with `a`, `b` the array roots written in the loop. A variable that the loop assigns is not named; then there is no frame line for that field.
-*   A loop that writes no element of a field takes `acc(l.f, 1/2)` in its invariant. The other half stays outside, so the values are unchanged.
+*   For each counter that it changes: `rep(i) || js_num_lt(i, +0)`, and the facts.
+*   For each element field, a frame line since `label l_loopN` of M4. A loop that writes no element of the field: `forall l: Ref :: {l.f} l in js_locs_f ==> l.f == old[l_loopN](l.f)`. A loop that writes elements of the roots `a`, `b`, also through a callee: the same with `&& js_slot_a(l) != a && js_slot_a(l) != b`. A written variable that the loop assigns cannot be named; then there is no line for that field.
 
-`label l_loopN` is that of M4. All lines are checked at the start and after each round.
+All lines are checked at the start and after each round.
 
-Trials: a sum over `a.length` is proved and `i <= a.length` rejected (`L-sum`, `L-sum_offbyone_false`, 5 s); a loop that writes every `a[i]` leaves `b[0]` unchanged when `a != b` (`K2-fill`, 7 s) and the claim without `a != b` is rejected (`K2-fill_false`); a countdown from `a.length` and the last element are proved (`K2-down`, `K2-last`). With the half-permission line, an element is unchanged after a loop that only reads (`U-half`, 4 s).
+Trials: a sum over `a.length` is proved and `i <= a.length` rejected (`L-sum`, `L-sum_offbyone_false`); a loop that writes every `a[i]` leaves `b[0]` unchanged when `a != b` and the claim without `a != b` is rejected (`Z-fill`, `Z-fill_false`); a read-only loop inside a read-only loop, and a call of a reading function in a read-only loop, are proved with the frame line, in 10 and 7 s (`Y-nested`, `Y-loopcall`), and `assert false` in the inner body and after the call is rejected.
 
 ## Calls
 
@@ -264,32 +364,36 @@ The header of a callee gets the same ghost sets and lines. Its `ensures` must sa
 ensures forall l: Ref :: {l.f} l in js_locs_f && js_slot_a(l) != w ==> l.f == old(l.f)
 ```
 
-with `w` the written roots of the callee. The caller passes its set, which holds the locations of all its arrays, so no permission is lost and none is assumed. The call checks of M4 (`call_requires`, `call_effect`) apply to element effects. A literal is no argument; give it a name first. Trials: after `set0(a)`, `b[0]` is unchanged with `a != b` and the claim without it is rejected (`N-call`, `N-call_false`, 4 s).
+with `w` the written roots of the callee, and without the condition when it writes none. The caller passes its set, which holds the locations of all its arrays, so no permission is lost and none is assumed. The call checks of M4 (`call_requires`, `call_effect`) apply to element effects. A literal is no argument; give it a name first. Trials: after `set0(a)`, `b[0]` is unchanged with `a != b` and the claim without it is rejected (`N-call`, `N-call_false`, 4 s).
 
 ## Order of evaluation
 
-`a[e]` evaluates `a`, then `e`, then checks the bound, then reads. `a[e] = v` evaluates `a`, `e`, `v`, then checks and writes, so a call in `v` that writes `a` is seen by the write. `a[e] += v` evaluates `a`, `e`, reads, evaluates `v`, writes. A literal evaluates its elements from left to right before the allocation.
+`a[e]` evaluates `a`, then `e`, then checks the bound, then reads. An element read below `&&`, `||` or `?:` is one that JavaScript can skip, so `temporaries.ts` puts it and its check into the `if`, as a field read (`mustBeSkipped`): `i < a.length && a[i] > 0n` asks for the bound only when the left side holds. `a[e] = v` evaluates `a`, `e`, `v`, then checks and writes, so a call in `v` that writes `a` is seen by the write. `a[e] += v` evaluates `a`, `e`, reads, evaluates `v`, writes. A literal evaluates its elements from left to right before the allocation.
 
 ## Typed form and rules
 
-New IR nodes: `element` (array, index), `length`, `array-literal`; statements `write-element`; types `{ array: ElementType }`. An array variable is a `variable` node of array type.
+New IR nodes: `element` (array, index), `array-length`, `array-literal`; the statement `write-element`; types `{ array: ElementType }`. The name is `array-length` and not `length`, which is the string node of `ir.ts`; `comparesLengths` in `lengths.ts` also takes it, so that `a.length === b.length` is written on integers. An array variable is a `variable` node of array type.
 
-| Rule ID | Source | Viper |
-|---|---|---|
-| `read-element`, `read-element*` | `a[e]` | `js_slot(a, k).js_el_<type>` |
-| `write-element`, `write-element*` | `a[e] = v` | statement |
-| `array-length` | `a.length` | `js_of_index(js_length(a))` |
-| `allocate-array`, `initial-element*` | literal | statement |
-| `equal-array`, `not-equal-array`, `conditional-array` | `===`, `!==`, `? :` | `==`, `!=`, `? :` on `Ref` |
-| `argument-array` | argument | — |
+| Source | Plain group (`heap.array`) | Tagged group (`heap.array.tagged`) | Records group (`heap.array.record`) |
+|---|---|---|---|
+| `a[e]` | `read-element`, `read-element-boolean`, `read-element-number`, `read-element-string` | `read-element-tagged` | `read-element-record` |
+| `a[e] = v` | `write-element`, `write-element-boolean`, `write-element-number`, `write-element-string` | `write-element-tagged` | `write-element-record` |
+| literal | `allocate-array`, `initial-element`, `initial-element-boolean`, `initial-element-number`, `initial-element-string` | `initial-element-tagged` | `initial-element-record` |
+| `a.length` | `array-length` | — | — |
+| declaration, assignment | `declare-array`, `assign-array` | — | — |
+| `===`, `!==`, `? :` | `equal-array`, `not-equal-array`, `conditional-array` | — | — |
+| argument | `argument-array` | — | — |
 
-`*` stands for one ID for each element type, as for fields. All have the capability `heap.array`. The capability also needs `scalar.number`; `control.loop` for loops and `heap.record` for records.
+As for fields, an ID without a suffix is that of `bigint`. An update such as `a[e] += v` uses the rule of the update with `read-element*` and `write-element*`.
 
 ## Obligations and statuses
 
-New kinds: `index_bounds` (each access in a body), `contract_index` (each element read of a clause), and the loop lines `loop_index_entry` and `loop_index_kept` for `rep(i)`. `read_effect`, `write_effect`, `frame`, `permission_return` and the call kinds cover elements too.
+New kinds: `index_bounds` (each access in a body), `contract_index` (each element read of a clause), `record_escape`, and the loop lines `loop_index_entry` and `loop_index_kept` for counters. `read_effect`, `write_effect`, `frame`, `permission_return`, `declared_type`, `narrowing` and the call kinds cover elements too.
 
-A failed `index_bounds` is a failure to admit the domain (spec 240), not a violation: the status is `NOT_PROVED` with reason `INDEX_NOT_IN_BOUNDS`, and the message says `the index was not shown to be a whole number from 0 to below the length`. Replay runs the original code. It reports `VIOLATION` only when the run breaks a clause or an effect: an out-of-range read gives `undefined`, and an out-of-range write grows the array, and either can make a clause false. A failed `contract_index` never gives `VIOLATION`, as a clause that divides by zero does not.
+A failed `index_bounds` is a failure to admit the domain (spec 240), not a violation: the status is `NOT_PROVED` with reason `INDEX_NOT_IN_BOUNDS`, and the message says `the index was not shown to be a whole number from 0 to below the length`. A failed `record_escape` is `NOT_PROVED` / `OBLIGATION_REJECTED`, as nothing that replay can see is broken. Replay runs the original code and reports `VIOLATION` only when the run breaks a clause or an effect:
+
+*   **A clause that reads outside an array, or a hole, has no value** and never counts, as a clause that divides by zero. `evaluate.ts` gives it `no-value`. So a failed `contract_index` never gives `VIOLATION`.
+*   **A returned value outside the declared result type** (`undefined` from a read outside, `null` for `bigint` through `!`) is no usable result, as today (`judgeable` in `replay.ts`). The contract was never proved about such a value: its `index_bounds` or `narrowing` obligation is rejected first, so the target is `NOT_PROVED` with that reason and never `PROVED`.
 
 ## Assumptions
 
@@ -298,7 +402,7 @@ A failed `index_bounds` is a failure to admit the domain (spec 240), not a viola
 | `domain[0]` | `a is an ordinary array: not a proxy, a typed array or an instance of a subclass of Array. It may be the same object as another parameter` | `type-annotation` |
 | `domain[0].elements` | `every index below a.length is an own data property of a with a value of type number; a has no holes among them` | `type-annotation` |
 | `domain[0].elements.writable` | `the elements of a are writable` | `contract` |
-| `domain[0].elements.value` | the M3 text for each element object and each modeled field | `type-annotation` |
+| `domain[0].elements.value` | records group: the M3 text for each element object and each modeled field; tagged group: the M5 text for each element | `type-annotation` |
 | `no-interference` | the M3 text, with "arrays" beside "records" | `verifier` |
 
 TypeScript accepts callers that break this: a sparse array, `Object.freeze([1])`, a proxy, a getter at an index. The claim states the model on `PROVED` and on `VIOLATION` alike. Nothing is assumed about `Array.prototype`: an own data property is read without it, and no accepted form calls a method.
@@ -318,17 +422,20 @@ A reference keeps the form of M3. `checkInput` checks that an object has `elemen
 
 ## Replay
 
-The harness builds each array as `[]` with one `defineProperty` for each index: writable, enumerable and configurable. The second run wraps each array in one `Proxy` whose traps note the operation, the array and the index or `length`. After the run it reads, for each array, `length` and `Reflect.ownKeys`. A final array with a hole or a key that is no index below the length gives no usable result, unless a clause is false on the values that are there by the semantics of JavaScript (`evaluate.ts` then gives a read outside the array the value `undefined`).
+The harness builds each array as `[]` with one `defineProperty` for each index: writable, enumerable and configurable. The second run wraps each array in one `Proxy` whose traps note the operation, the array and the index or `length`. After the run it gives, for each array, `length` and the values at the indexes that are own keys below it.
 
-An access without an effect is `VIOLATION` / `EFFECT_VIOLATED`, as in M3. The eligibility of a file for replay is unchanged: the accepted forms call no code.
+*   An access without an effect is `VIOLATION` / `EFFECT_VIOLATED`, as in M3. An access of `length` needs no effect. A field access on an object is allowed by an entry for a root that is this object, or that held it as an element at entry.
+*   After a write outside the array, the clauses are read on what JavaScript then has: `a.length` is the new length, and a read of a missing index has no value (see "Obligations and statuses").
+
+The eligibility of a file for replay is unchanged: the accepted forms call no code.
 
 ## Receipt and `reproduce`
 
-`schemaVersion` of the receipt stays 2. A target with an array has the profile `m6`; other targets keep theirs, byte for byte. `claim.effects` lists element effects in the form of the contract. `inputDomain` lists an array parameter as `{ "type": "array", "element": "number" }`, with `"length": n` for a tuple. `reproduce` compares them as today. The bundle gets `array.vpr` and `index.vpr` inside the generated program, not as files.
+`schemaVersion` of the receipt stays 2. A target with an array has the profile `m6`, the sentence of `math.vpr`, and this sentence more in the assumption `trusted-tools`: `The same holds for the meaning of semantics/array.vpr and semantics/index.vpr, with the facts that relate array keys to numbers, and for the methods js_init_array_*, which give a new array its length and one permission for each element`. Other targets keep theirs, byte for byte. `claim.effects` lists element effects in the form of the contract. `inputDomain` lists an array parameter as `{ "type": "array", "element": "number" }`, with `"length": n` for a tuple. `reproduce` compares them as today. The bundle gets the prelude files inside the generated program, not as files.
 
 ## Capability
 
-`heap.array` is closed until its rules are qualified, by the procedure of M2. While it is closed, a target that needs it ends `UNSUPPORTED_TYPE` at the first array type, and shows no reason that only an open gate can give. `CapabilityId`, `rules.schema.json`, `qualification.schema.json`, `FOLDERS` (`built-ins/Array/length`, `language/expressions/array`, `language/expressions/property-accessors`, `language/expressions/strict-equals`) and `ALL_CAPABILITIES` learn it.
+Each of the three capabilities is closed until its rules are qualified, by the procedure of M2. While it is closed, a target that needs it ends `UNSUPPORTED_TYPE` at the first array type, and shows no reason that only an open gate can give. `CapabilityId`, `rules.schema.json`, `qualification.schema.json`, `FOLDERS` (`built-ins/Array/length`, `language/expressions/array`, `language/expressions/property-accessors`, `language/expressions/strict-equals`) and `ALL_CAPABILITIES` learn the three IDs.
 
 ## Limits of one target
 
@@ -361,6 +468,15 @@ The likely cause of the first row, not shown by a proof: with the pinned option 
 | Keys of the number itself (`js_slot(a, x)`, `x` binary64) | out of memory (`F-*`) | rejected |
 | An `Int` variable in place of a counter | not tried | rejected: spec 5.1 forbids an integer in place of `number` |
 
+**Who can be written, in the records group**
+
+| Form | Result | Verdict |
+|---|---|---|
+| A ghost set `js_writable` with the lower bound only | a true contract about a record that is no element is lost in a loop (the first run of `R3.py`, `out-Y2.log`) | rejected |
+| The set with both bounds, the upper one by `exists` or by a witness function | loop: out of memory (`Y-rloop`, `X1-rloop`); call: the prover crashes with `exists` (`Y-callup`) | rejected |
+| The formula as an `assert forall ... exists` at a call | out of memory (`Y-w-call`, first form) | rejected |
+| The formula in the check and the frame, the call check in a branch that ends | 3 to 16 s | chosen |
+
 **Not measured:** `smt.relevancy` other than 0 for the rejected forms. The options are the same for every run and the value 0 was set for `number` (M2 design), so a change would re-qualify every rule.
 
 ## Files
@@ -368,11 +484,11 @@ The likely cause of the first row, not shown by a proof: with the pinned option 
 | File | Change |
 |---|---|
 | `semantics/array.vpr`, `semantics/index.vpr` | New |
-| `src/frontend/records.ts`, `subset.ts`, `contracts.ts`, `capabilities.ts`, `replaced.ts` (unchanged) | Array types, accesses, literals, clauses, effects version 2, the gate |
-| `src/lower/ir.ts`, `lower.ts`, `loops.ts` | The new nodes and loop lines |
+| `src/frontend/records.ts`, `subset.ts`, `contracts.ts`, `effects.ts`, `capabilities.ts` | Array types, accesses, literals, clauses, effects version 2, the gates |
+| `src/lower/ir.ts`, `lower.ts`, `loops.ts`, `temporaries.ts`, `lengths.ts` | The new nodes, loop lines, skipped reads, length comparisons |
 | `src/silver/emit.ts`, `text.ts`, `obligations.ts`, `map.ts` | Viper text and obligations |
 | `src/values.ts`, `evaluate.ts`, `decision.ts`, `analysis.ts` | Values, statuses |
-| `src/evidence/input.ts`, `witness.ts`, `model.ts`, `replay.ts`, `harness.mjs`, `receipt.ts`, `bundle.ts`, `contract.ts` | Inputs, replay, receipt |
+| `src/evidence/input.ts`, `witness.ts`, `model.ts`, `replay.ts`, `trace.ts`, `container.ts`, `harness.mjs`, `harness-worker.mjs`, `receipt.ts`, `bundle.ts`, `contract.ts` | Inputs, replay, receipt |
 | `schemas/contracts.schema.json`, `resolved-contract`, `witnesses`, `replay`, `receipt`, `obligations`, `rules`, `qualification` | The new forms |
 | `semantics/rules.json`, `traceability.json`, `qualification.json` | Rules, links, gate |
 
@@ -383,51 +499,88 @@ The likely cause of the first row, not shown by a proof: with the pinned option 
 | Area | Must show |
 |---|---|
 | Wrong translations | a length not tied to the array; `a[-0]` as another key than `a[0]`; a loop frame that names the written root's locations as unchanged; a callee header without the unchanged line; two representations of one array accepted; a fact with `<` for `<=`; a literal that reuses an old location |
-| Vacuity | for each true backend program, the same program with `assert false` at its end is rejected. A permission taken twice is accepted by Silicon and proves everything; one trial generator made that mistake. |
+| Vacuity | for each true backend program, separate programs with `assert false` at its end, at the end of each loop body, in each branch, after each call and after each allocation; each is rejected. A contradiction inside a body or a branch is not seen at the end. A permission taken twice is accepted by Silicon and proves everything; one trial generator made that mistake. |
 | Against Node | every element rule over indexes `0`, `-0`, `1`, `0.5`, `-1`, NaN, `Infinity`, `length - 1`, `length`; element values as for their types |
 | Facts | `index-facts.test.ts`, see "Prelude" |
-| Unit | each refused row of "Goal and scope"; D7 for parameters, variables and arguments; `contract_index`; effects version 1 and 2; programs of targets without arrays unchanged byte for byte |
+| Unit | each refused row of "Goal and scope"; D7 for parameters, variables and arguments; `contract_index`; each row of the two tables of "Effects"; programs of targets without arrays unchanged byte for byte |
 | Replay | one shared array, `-0` and NaN as elements, an out-of-range write, an undeclared write, a hole |
 
-**Corpus.** At least these groups, each with true and false cases where they apply: same array through two parameters; length and index bounds, also `-0`; fraction and negative index; a loop with a frame of another array; literals; arrays of records with a record parameter; a call; a tuple; refused `push`, holes, `length` write, `for...of`, spread, typed array; an array result. Real functions: the four or more that the last step finds in the sources, with licence, by the procedure of `corpus/real-world.md`.
+**Corpus.** These cases and their expected results are fixed before the campaign (spec 341). `a`, `b` are `bigint[]` unless written; "read a" and "write a" are effects on the elements; every function with a literal index has `requires` that the array is long enough.
+
+| Case | Function body and effects | Contract | Expected |
+|---|---|---|---|
+| `true-get` | `(a, i: number) return a[i];` read a | requires `Math.trunc(i) === i && i >= 0 && i < a.length`; ensures `result === a[i]` | `PROVED` |
+| `true-negzero` | `return a[-0];` read a | ensures `result === a[0]` | `PROVED` |
+| `false-fraction` | `return a[0.5];` read a | ensures `a.length > 0` | `NOT_PROVED` / `INDEX_NOT_IN_BOUNDS` |
+| `false-past-end` | `return a[a.length];` read a | ensures `a.length > 0` | `NOT_PROVED` / `INDEX_NOT_IN_BOUNDS` |
+| `false-not-whole` | `true-get` without `Math.trunc` | the same | `NOT_PROVED` / `INDEX_NOT_IN_BOUNDS` |
+| `true-alias` | `a[0] = 1n; return b[0];` write a, read b | ensures `(a === b && result === 1n) \|\| (a !== b && result === old(b[0]))` | `PROVED` |
+| `false-alias` | the same | ensures `result === old(b[0])` | `VIOLATION` |
+| `true-frame-element` | `a[0] = 1n;` write a, length above 1 | ensures `a[1] === old(a[1])` | `PROVED` |
+| `false-frame-element` | the same | ensures `a[0] === old(a[0])` | `VIOLATION` |
+| `false-undeclared` | `a[0] = 1n;` read a | ensures `a.length > 0` | `VIOLATION` / `EFFECT_VIOLATED` |
+| `true-sum` | a loop to `i < a.length` that adds, read a | ensures `a.length === old(a.length)` | `PROVED` |
+| `false-sum-past-end` | the same with `i <= a.length` | the same | `NOT_PROVED` / `INDEX_NOT_IN_BOUNDS` |
+| `true-countdown` | the loop from `a.length - 1` down to 0, read a | the same, no condition on the length | `PROVED` |
+| `true-fill-other` | a loop that writes `a[i] = 0n`; write a, read b | requires `a !== b`; ensures `b[0] === old(b[0])` | `PROVED` |
+| `false-fill-alias` | the same without the `requires` | the same ensures | `VIOLATION` |
+| `true-literal` | `const c = [1n, 2n]; c[0] = a[0]; return c[1];` read a | ensures `result === 2n` | `PROVED` |
+| `false-literal` | the same | ensures `result === 1n` | `VIOLATION` |
+| `true-call` | `set0(a); return b[0];` write a, read b | requires `a !== b`; ensures `result === old(b[0])` | `PROVED` |
+| `false-call-alias` | the same without the `requires` | the same ensures | `VIOLATION` |
+| `true-tuple` | `(t: [bigint, bigint]) return t[1];` read t | ensures `result === t[1]` | `PROVED` |
+| `unsupported-*` | `push`; a literal with a hole; `a.length = 0`; `for...of`; spread; `Float64Array`; an array result; `number[]` beside `(number \| null)[]` | — | the code of "Goal and scope" |
+| `true-bang` (tagged) | `(a: (bigint \| null)[]) return a[0]!;` read a | requires `a[0] !== null`; ensures `result === a[0]` | `PROVED` |
+| `false-bang` (tagged) | the same; a witness with a `null` element | ensures `result < 0n \|\| result > 0n \|\| result === 0n` | `NOT_PROVED` (`narrowing`) |
+| `true-record` (records) | `(a: Cell[], p: Cell) p.value = 1n; return a[0]!.value;` write p.value, read a.value | ensures `(a[0] === p && result === 1n) \|\| (a[0] !== p && result === old(a[0].value))` | `PROVED` |
+| `false-record` (records) | the same | ensures `result === old(a[0].value)` | `VIOLATION` |
+| `false-element-field` (records) | `return a[0]!.value;` read a, and no field entry | ensures `a.length > 0` | `VIOLATION` / `EFFECT_VIOLATED` |
+| `false-escape` (records) | `a[0] = { value: 1n };` write a | ensures `a.length > 0` | `NOT_PROVED` (`record_escape`) |
+
+Further: the four or more real functions that the last step finds in the sources, with licence, by the procedure of `corpus/real-world.md`, each with its expected result fixed before its run.
 
 ## Order of work
 
-Each step is one commit or more, with RED and GREEN runs, gates closed until step 9. Done when the step's tests pass and `npm run test:unit` fails only where an earlier step failed.
+Each step is one commit or more, with RED and GREEN runs, gates closed until a group is qualified. Done when the step's tests pass and `npm run test:unit` fails only where an earlier step failed.
 
-1. Array types of parameters, `a.length`, `===`, the prelude, `heap.array` gate, unit tests of all refusals.
+**Plain group** (`heap.array`):
+
+1. Array types of parameters, `a.length`, `===`, the prelude, the gate, unit tests of all refusals.
 2. `a[e]` reads: index facts, `index_bounds`, `index-facts.test.ts`, backend tests against Node.
 3. Clauses with elements, `contract_index`, inputs, witness search and replay for arrays.
 4. Loops: counters, loop lines, frame.
 5. Writes and element effects, contracts version 2.
 6. Literals, also in loops.
-7. Arrays of records, with `js_writable_value`.
-8. Calls with arrays; receipt and `reproduce`.
-9. Corpus, reviews, Test262, `doc/support.md`, traceability, real functions, measurements, qualification; then the gate opens.
+7. Calls with arrays; receipt and `reproduce`.
+8. Corpus, reviews, Test262, `doc/support.md`, traceability, real functions, measurements, qualification; the gate `heap.array` opens.
 
-Steps 1 to 3 cover reading without loops, step 4 reading in loops (561 of the 875 only read, 247 have a loop), step 5 the 135 writers, step 6 the 155 with literals, step 7 those with record elements.
+**Then the tagged group:** 9. Tagged and literal-union elements, their corpus cases, qualification.
+
+**Then the records group:** 10. The sets and the formula, effects on element fields, `record_escape`, the alias walk and D4; 11. calls with element records, corpus, qualification.
+
+Steps 1 to 3 cover reading without loops, step 4 reading in loops (561 of the 875 only read, 247 have a loop), step 5 the 135 writers, step 6 the 155 with literals. Array parameters of numbers, strings and booleans are 160 of the typed ones and of a named type 89, which steps 10 and 11 cover.
 
 ## Open points
 
-These need the coordinator or the author. Nothing in the spec is lowered by them.
+Nothing in the spec is lowered by them. O3 of the first draft (`a[e]!`) is decided in D10.
 
 | | Point | Proposal |
 |---|---|---|
-| O1 | Contracts cannot speak about all elements. The spec allows quantifiers only "with a separately specified, well-defined logical syntax and qualification" (§4.2) and does not ask for them. Without them a loop that fills or sorts proves only bounds and single elements. | A design of its own after M6: a bounded `forall` over indexes of one array. |
+| O1 | Contracts cannot speak about all elements. The spec allows quantifiers only "with a separately specified, well-defined logical syntax and qualification" (§4.2) and does not ask for them. Without them a loop that fills or sorts proves only bounds and single elements. | Deferred: a design of its own after M6, a bounded `forall` over indexes of one array, named in `doc/support.md`. |
 | O2 | Array results, 216 functions with no other array blocker, need transfer of ownership, which the spec defers (224). | Keep refused in M6. |
-| O3 | D10 accepts `a[e]!`, because the proof and not the `!` shows the value. §2.1 refuses "non-null assertions used as evidence". | Accept; the reviewer checks the reading. |
 | O4 | Module constant arrays (`const T = [1, 2] as const`) stay refused by the M5 decision that a literal array is no literal initializer and can be changed through a cast. | No change in M6. |
 | O5 | D7 refuses `number[]` beside `(number \| null)[]`. A later version could prove the two cases apart. | Keep refused. |
 
 ## Changes to other documents
 
-`doc/viper-ts-design.md`: "Shared objects" names the set form for arrays; Alternative E is taken for arrays. `doc/support.md`: the accepted and refused forms, the index rule, the assumptions, the limits. `README.md`: the arrays row of the table and the plan line.
+`doc/viper-ts-design.md`: "Shared objects" names the set form for arrays; Alternative E is taken for arrays. `doc/support.md`: the accepted and refused forms, the index rule, the assumptions, the limits, and that no contract can speak about all elements (O1). `README.md`: the arrays row of the table and the plan line.
 
 ## Risks
 
 | Risk | Effect | Mitigation | What remains |
 |---|---|---|---|
-| A trusted fact is wrong | False proof | Each is proved by Z3 in a model, compared with Node, and reviewed | The reading of the model |
+| A trusted fact is wrong | False proof | Proved by Z3 in a model except the symbolic step facts, which rest on IEEE 754 exactness; compared with Node; reviewed | The reading of the model; the two step facts for a step that the tests do not try |
 | The quantified permission is incomplete for more arrays or larger functions | True contracts are not proved | Measure in the last step with 16 arrays; `INCONCLUSIVE`, never a weaker check | Sizes above the measured ones |
-| Z3 runs out of memory as in the rejected forms | No result | The chosen form made no inverse functions; the vacuity and backend tests run it | Allocation in loops, half permissions and element effects each had one small trial |
+| Z3 runs out of memory as in the rejected forms | No result | The chosen form made no inverse functions; the vacuity and backend tests run it | Allocation in loops and element effects each had few small trials |
+| In the records group, a small change of the emitted form makes Z3 instantiate without end (four forms did) | No result; never a proof | Emit the trialed forms; the backend tests run them | Larger targets than the trials |
 | A user cannot state that an index is whole without `Math.trunc` | Refused proofs | `scalar.math` is M5; `doc/support.md` shows the line | — |
