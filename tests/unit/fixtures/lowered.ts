@@ -77,8 +77,6 @@ async function run(
           assert.deepEqual(check.rejections, [], contract.symbol);
           const returnType = check.returnType!;
           assert.deepEqual(checkEffects(contract, check.parameters, check.records), [], contract.symbol);
-          const clauses = checkClauses(contract, { parameters: check.parameters, returnType, ...(check.returnNullable && { returnNullable: check.returnNullable }), ...(check.math && { math: true }) }, parsed);
-          assert.deepEqual(clauses.rejections, []);
           const signature = {
             parameters: check.parameters, returnType, fields: check.fields,
             ...(check.returnNullable && { returnNullable: check.returnNullable }),
@@ -86,7 +84,12 @@ async function run(
             ...(check.returnLiterals && { returnLiterals: check.returnLiterals }),
             ...(check.localDomains && { localDomains: check.localDomains }),
             ...(check.constants && { constants: check.constants }),
+            ...(check.math && { math: true }),
           };
+          // The clauses are typed by the same signature as the lowering, as in analysis.ts: a result that can be
+          // null or undefined is tagged, and no clause then wraps it.
+          const clauses = checkClauses(contract, signature, parsed);
+          assert.deepEqual(clauses.rejections, []);
           const fn = await lowerFunction(target, contract, signature, parsed);
           assertRules(fn, [...check.rules, ...clauses.rules]);
           return fn;
