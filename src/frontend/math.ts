@@ -408,6 +408,36 @@ function writesName(declaration: Node, member: boolean): boolean {
 // A file of a package or a declaration file.
 const isDeclarations = (path: string) => path.includes('/node_modules/') || /\.d(\.[^./]+)?\.[cm]?ts$/.test(path);
 
+/** The characters that `commentsIn` has passed over. */
+export const commentWork = { read: 0 };
+
+/**
+ * The comments of `text`, found in one pass. One that is not closed takes the rest: a pattern that looks for the
+ * end from every `/*` reads the text again and again, and no time limit stops it.
+ */
+export function commentsIn(text: string): string[] {
+  const found: string[] = [];
+  const lineEnd = /[\n\r\u2028\u2029]/g;
+  let at = 0;
+  for (let from = text.indexOf('/'); from >= 0; from = text.indexOf('/', at)) {
+    let end = from + 1;
+    // Where the search for the end of a comment stopped: it counts, also where the scan does not go on from there.
+    let searched = end;
+    if (text[from + 1] === '*') {
+      const closed = text.indexOf('*/', from + 2);
+      searched = end = closed < 0 ? text.length : closed + 2;
+      found.push(text.slice(from, end));
+    } else if (text[from + 1] === '/') {
+      lineEnd.lastIndex = from;
+      searched = end = lineEnd.exec(text)?.index ?? text.length;
+      found.push(text.slice(from, end));
+    }
+    commentWork.read += searched - at;
+    at = end;
+  }
+  return found;
+}
+
 /**
  * The first node for which the compiler writes a watched name that no line of the file names: an element, by its
  * factories, or with `emitDecoratorMetadata` the type of a decorated member, which it writes as a value.
@@ -416,7 +446,7 @@ async function writtenByCompiler(options: CompilerOptions, searched: Intrinsic, 
   // What the compiler calls or gives to a factory, from the options and from the comments before the first
   // statement. Only a plain path of names without a watched one is taken to be none of them: the compiler also reads
   // escapes, blanks, comments and tags in other capitals.
-  const leading = file.text.slice(0, file.statements[0]?.getStart(file)).match(/\/\*[\s\S]*?\*\/|\/\/.*/g) ?? [];
+  const leading = commentsIn(file.text.slice(0, file.statements[0]?.getStart(file)));
   const pragmas = leading.flatMap((comment) => [...comment.replace(/\*\/$/, '').matchAll(/@jsx(?:frag)?(?![a-z0-9_$])(?:[ \t]+(\S+))?/gi)]
     .map((found) => found[1] ?? ''));
   const names = [options.jsxFactory, options.jsxFragmentFactory, options.reactNamespace].filter((name) => name !== undefined);
