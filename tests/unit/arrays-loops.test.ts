@@ -178,3 +178,19 @@ test('an array that a branch may take from before the loop is not one of its new
     assert.ok(!frame.test(body), `${chosen}\n${body}`);
   }
 });
+
+// Without this fact the line of the counter is not kept: nothing says that one more is still a key.
+test('a comparison of a counter with a literal or a length has its fact', LIMIT, async () => {
+  const { body } = await programOf(`export function f(a: bigint[]): bigint {
+    let i = 0;
+    while (i < 3) { i++; }
+    let j = 0;
+    while (a.length >= j) { j++; }
+    let n = 0;
+    if (i === 3) n++;
+    return 0n;
+  }`, ['r a.[]'], 2);
+  assert.match(body, /\n +assert js_ix_literal\(3\) && js_ix_compare\(v1_i, 3\)\n +t\d+ := js_num_lt\(v1_i, /);
+  assert.match(body, /\n +assert js_ix_length\(js_length\(v0_a\)\) && js_ix_compare\(v2_j, js_length\(v0_a\)\)\n/);
+  assert.match(body, /\n +assert js_ix_literal\(3\) && js_ix_compare\(v1_i, 3\)\n +t\d+ := js_num_eq\(v1_i, /);
+});

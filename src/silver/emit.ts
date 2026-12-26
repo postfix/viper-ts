@@ -1110,6 +1110,14 @@ class Writer {
         this.from(s.span, 'access-check');
         this.write(`${indent}assert js_ix_literal(${n})\n`);
       }
+      // Behind a comparison, the line of a counter knows that one more step still gives a key.
+      for (const one of this.counters?.compared.get(s) ?? []) {
+        this.usesArrays = true;
+        this.from(s.span, 'access-check');
+        const length = 'array' in one ? `js_length(${viperName(one.array)})` : undefined;
+        const bound = length ?? String((one as { value: bigint }).value);
+        this.write(`${indent}assert ${length ? 'js_ix_length' : 'js_ix_literal'}(${bound}) && js_ix_compare(${viperName(one.counter)}, ${bound})\n`);
+      }
       const counter = s.kind === 'assign' ? this.counters?.values.get(s) : undefined;
       if (counter && s.kind === 'assign') {
         this.usesArrays = true;

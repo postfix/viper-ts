@@ -13,9 +13,15 @@ export type CounterValue =
 
 type Assign = Extract<Statement, { kind: 'assign' }>;
 
+/** A counter that a statement compares with a whole literal or with the length of an array. */
+export type Compared = { counter: Variable } & ({ value: bigint } | { array: Variable });
+const COMPARISONS = new Set(['===', '!==', '<', '<=', '>', '>=']);
+
 export interface Counters {
   /** The assignments to counters, each with what it gives. */
   values: Map<Assign, CounterValue>;
+  /** By statement, the counters that it compares: the fact of each comparison stands in front of it. */
+  compared: Map<Statement, Compared[]>;
   /** The counters that a loop changes and that have a value before it. */
   changedBy(loop: Extract<Statement, { kind: 'loop' }>): Variable[];
 }
@@ -58,8 +64,26 @@ export function countersOf(body: readonly Statement[]): Counters {
   // How many assignments each variable has, in all and in each loop.
   const total = new Map<Variable, number>();
   const inside = new Map<Statement, Map<Variable, number>>();
+  // Every comparison of a number variable; which of them are counters is known at the end.
+  const compared = new Map<Statement, Compared[]>();
+  const compare = (s: Statement, e: unknown): void => {
+    if (typeof e !== 'object' || e === null) return;
+    const one = e as Expression;
+    if (one.kind === 'binary' && COMPARISONS.has(one.operator)) {
+      for (const [side, other] of [[one.left, one.right], [one.right, one.left]] as const) {
+        if (side.kind !== 'variable' || side.variable.kind !== 'local') continue;
+        const value = literalOf(resolve(other));
+        const array = lengthOf(other);
+        const found = value !== undefined ? { value } : array && { array };
+        if (found) compared.set(s, [...(compared.get(s) ?? []), { counter: side.variable, ...found }]);
+      }
+    }
+    Object.values(e).forEach((part) => compare(s, part));
+  };
   const walk = (list: readonly Statement[], loops: readonly Map<Variable, number>[]): void => {
     for (const s of list) {
+      if (s.kind === 'if') compare(s, s.condition);
+      else if (s.kind !== 'loop' && 'value' in s) compare(s, s.value);
       if (s.kind === 'assign') {
         const { variable } = s;
         if (variable.kind === 'temporary') {
@@ -83,8 +107,11 @@ export function countersOf(body: readonly Statement[]): Counters {
   };
   walk(body, []);
   for (const [assign] of values) if (others.has(assign.variable)) values.delete(assign);
+  const counters = new Set([...values.keys()].map(({ variable }) => variable));
+  for (const [s, all] of compared) compared.set(s, all.filter(({ counter }) => counters.has(counter)));
   return {
     values,
+    compared,
     changedBy: (loop) => [...inside.get(loop) ?? []]
       .filter(([variable, count]) => !others.has(variable) && total.get(variable)! > count).map(([variable]) => variable),
   };
