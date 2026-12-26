@@ -2,11 +2,11 @@
 import { baseOf, type Nullish, type ValueType } from "../values.ts";
 import { setImmediate } from "node:timers/promises";
 import { readPrecondition, type ProgramRun } from "../decision.ts";
-import { argumentsOf, clauseValue, OutOfWork, Work, WORK_BUDGET } from "../evaluate.ts";
+import { argumentsOf, clauseValue, concrete, JS_NULL, JS_UNDEFINED, OutOfWork, Work, WORK_BUDGET } from "../evaluate.ts";
 import { JsonInputError, loadSchema, parseProjectJson } from "../json.ts";
 import type { Parameter } from "../frontend/subset.ts";
 import type { Clause, Expression, FunctionIr, Statement, Type } from "../lower/ir.ts";
-import { nextHigher, nextLower, numberOf, numberText, stringOf, stringText, type Value } from "../values.ts";
+import { nextHigher, nextLower, numberText, stringText, type Value } from "../values.ts";
 import { checkInput, fromFile, isTooLarge, toFile, type FileInput, type Input } from "./input.ts";
 import { readCounterexample, type ModelParameter } from "./model.ts";
 import type { NonVacuity } from "./receipt.ts";
@@ -191,18 +191,6 @@ function listsOf(fn: FunctionIr): (type: Type, literals?: readonly string[], nul
   };
 }
 
-// The value that a candidate stands for, as `===` of JavaScript takes it.
-function plain(value: Value): bigint | number | boolean | string | null | undefined {
-  switch (value.type) {
-    case "bigint": return BigInt(value.value);
-    case "number": return numberOf(value.value);
-    case "string": return stringOf(value.value);
-    case "boolean": return value.value;
-    case "null": return null;
-    case "undefined": return undefined;
-  }
-}
-
 const unwrapped = (e: Expression): Expression => (e.kind === "wrap" || e.kind === "narrow" ? unwrapped(e.operand) : e);
 
 // The name of the parameter or field that the expression reads: its index among the parameters, and the field.
@@ -221,40 +209,53 @@ function constantOf(e: Expression): { value: unknown } | undefined {
   return { value: -(read.operand.value as number) };
 }
 
-type Fits = (value: Value) => boolean;
+// The value of a literal as concrete() gives that of a candidate.
+const operand = (value: unknown): unknown => (value === null ? JS_NULL : value === undefined ? JS_UNDEFINED : value);
+
+// The literals that the preconditions say a parameter or field is, and those that they say it is not.
+interface Facts { is: Set<unknown>; isNot: Set<unknown> }
 
 /**
  * Takes from a list of values those that the preconditions rule out by themselves: each parameter or field that a
  * precondition, or a part of a `&&` in one, compares with a literal, or reads as a condition. An input with such a
  * value does not satisfy the preconditions, so no input that does is lost. A list that would be left empty stays,
  * and so does a list that loses nothing: it is the same array, so the order of the inputs does not change.
+ *
+ * Each value is looked up in sets, so the time does not grow with the number of preconditions times that of values.
  */
-function narrowing(requires: readonly Clause[]): (list: Value[], slot: string) => Value[] {
-  const facts = new Map<string, Fits[]>();
-  const add = (slot: string | undefined, fits: Fits) => {
+export function narrowing(requires: readonly Clause[]): (list: Value[], slot: string) => Value[] {
+  const facts = new Map<string, Facts>();
+  const add = (slot: string | undefined, equal: boolean, literal: unknown) => {
     if (slot === undefined) return;
-    const found = facts.get(slot);
-    if (found) found.push(fits);
-    else facts.set(slot, [fits]);
+    let found = facts.get(slot);
+    if (!found) facts.set(slot, (found = { is: new Set(), isNot: new Set() }));
+    // Nothing is `!==` to NaN by being it, and a set would say so.
+    if (equal) found.is.add(literal);
+    else if (literal === literal) found.isNot.add(literal);
   };
   const walk = (e: Expression): void => {
     if (e.kind === "binary" && e.operator === "&&") {
       walk(e.left);
       walk(e.right);
     } else if (e.kind === "binary" && (e.operator === "===" || e.operator === "!==")) {
-      const equal = e.operator === "===";
       for (const [read, other] of [[e.left, e.right], [e.right, e.left]] as const) {
         const constant = constantOf(other);
-        if (constant) add(slotOf(read), (value) => (plain(value) === constant.value) === equal);
+        if (constant) add(slotOf(read), e.operator === "===", operand(constant.value));
       }
-    } else if (e.kind === "unary" && e.operator === "!") add(slotOf(e.operand), (value) => plain(value) === false);
-    else add(slotOf(e), (value) => plain(value) === true);
+    } else if (e.kind === "unary" && e.operator === "!") add(slotOf(e.operand), true, false);
+    else add(slotOf(e), true, true);
   };
   for (const { expression } of requires) walk(expression);
   return (list, slot) => {
-    const fits = facts.get(slot);
-    if (!fits) return list;
-    const left = list.filter((value) => fits.every((one) => one(value)));
+    const found = facts.get(slot);
+    if (!found) return list;
+    const { is, isNot } = found;
+    // A value is one literal at most, so with two different ones nothing fits; `===` takes 0 and -0 as one.
+    const [only] = is;
+    const left = list.filter((value) => {
+      const read: unknown = concrete(value);
+      return (is.size === 0 || (is.size === 1 && read === only)) && !isNot.has(read);
+    });
     return left.length === 0 || left.length === list.length ? list : left;
   };
 }
@@ -356,11 +357,17 @@ function* recordCandidates(fn: FunctionIr): Generator<Input> {
   }
 
   // First different values: each slot takes the value that counts the earlier slots of its type.
-  const seen = new Map<Value[], number>();
+  // Of its own list, which can have lost values, the first one that no earlier slot of the type took.
+  const seen = new Map<Value[], { count: number; taken: Set<Value> }>();
   const different = slots.map(({ all }, i) => {
-    const earlier = seen.get(all) ?? 0;
-    seen.set(all, earlier + 1);
-    return earlier % lists[i]!.length;
+    let earlier = seen.get(all);
+    if (!earlier) seen.set(all, (earlier = { count: 0, taken: new Set() }));
+    const list = lists[i]!;
+    const free = list.findIndex((value) => !earlier.taken.has(value));
+    const at = free >= 0 ? free : earlier.count % list.length;
+    earlier.count += 1;
+    earlier.taken.add(list[at]!);
+    return at;
   });
   for (const cases of aliasCases(count)) yield* input(different, cases);
   for (const at of choices(lists.map((list) => list.length))) {

@@ -280,7 +280,7 @@ const strings = new WeakMap<Value, string>();
 // The largest value has this many decimal digits, so a longer text is over the limit without being read.
 const MAX_DIGITS = Math.ceil(MAX_BITS * Math.log10(2));
 
-function concrete(value: Value): Concrete {
+export function concrete(value: Value): Concrete {
   switch (value.type) {
     case "null": return JS_NULL;
     case "undefined": return JS_UNDEFINED;

@@ -3,8 +3,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { satisfies } from '../../src/evaluate.ts';
-import { candidates } from '../../src/evidence/witness.ts';
+import { candidates, narrowing } from '../../src/evidence/witness.ts';
 import type { FunctionIr } from '../../src/lower/ir.ts';
+import { stringText, type Value } from '../../src/values.ts';
 import { lower } from './fixtures/lowered.ts';
 
 const LIMIT = { timeout: 600_000 };
@@ -55,4 +56,24 @@ test('no input that satisfies the preconditions is left out', LIMIT, async () =>
     const of = (from: FunctionIr) => [...candidates(from)].filter((input) => satisfies(fn.requires, input)).map((input) => JSON.stringify(input)).sort();
     assert.deepEqual(of(fn), of({ ...fn, requires: [] }), names[i]);
   }
+});
+
+// code-review-25: in the first input each parameter or field takes a value that no earlier one of its type took.
+test('the first input has different values also where a list lost some', LIMIT, async () => {
+  const names = ['a', 'b', 'c', 'd', 'e'];
+  const pairs = names.flatMap((x, i) => names.slice(i + 1).map((y) => `${x}.id !== ${y}.id`));
+  const [fn] = await lower(`interface R { id: bigint }\nexport function f(${names.map((n) => `${n}: R`).join(', ')}): bigint { return 1n; }`,
+    [{ symbol: 'f', requires: ['b.id !== 5n', ...pairs], effects: names.map((n) => `r ${n}.id`) }]);
+  assert.equal(satisfied(fn!).indexOf(true), 0);
+});
+
+// code-review-26: many preconditions on one parameter must not cost their number times that of the values.
+test('each value is read once, however many preconditions speak of it', LIMIT, async () => {
+  const [fn] = await lower('export function f(s: string): boolean { return true; }',
+    [{ symbol: 'f', requires: [Array.from({ length: 100 }, (_, i) => `s !== "q${i}"`).join(' && '), 's !== ""'] }]);
+  let reads = 0;
+  const list = ['', 'a', 'q7', 'z'].map((text): Value => ({ type: 'string', get value() { reads += 1; return stringText(text); } }));
+  const left = narrowing(fn!.requires)(list, '0');
+  assert.equal(reads, list.length);
+  assert.deepEqual(left, [list[1], list[3]]);
 });
