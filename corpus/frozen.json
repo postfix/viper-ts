@@ -1764,6 +1764,191 @@
    "id": "manifest",
    "sha256": "173f9aba7e2455fbf5e3ba9d47ec9fc37431222322b27bcf90af0fc57e8015a3",
    "reason": "join of the operators with function values: the manifest holds the cases of both"
+  },
+  {
+   "id": "reject-number-nan-name",
+   "sha256": "f006f1ac6fcfb46df71c709c9d69073b483bdd2384ad90375fce24494202e2de",
+   "reason": "the global NaN is a built-in now (R-SEM-01), so the refused case uses Number.NaN, which is not one"
+  },
+  {
+   "id": "manifest",
+   "sha256": "7c1b50a41156c089caf562a9c654cc6f2fbeaff38f11f95513da32388cec0711",
+   "reason": "reject-number-nan-name: the independent record of its new source"
+  },
+  {
+   "id": "manifest",
+   "sha256": "ca42803ecdd5bb2dc917b7b49516f0c1117e8366b16f21e7ef35753486ac2482",
+   "reason": "built-ins: a true and a false case for each new rule (R-SEM-01)"
+  },
+  {
+   "id": "true-global-nan",
+   "sha256": "3da76115c0c8945cb418b5ed1786e90f1ea8c7a04c637018e9b8f5d44138a77f",
+   "reason": "built-ins: a true and a false case for each new rule (R-SEM-01)"
+  },
+  {
+   "id": "false-global-nan",
+   "sha256": "5776d7d3c90572755bb49a61ffed00a1cf904c375e21df8bf80f4f1c0162f45d",
+   "reason": "built-ins: a true and a false case for each new rule (R-SEM-01)"
+  },
+  {
+   "id": "true-global-infinity",
+   "sha256": "a6869af76dd423cd961acd95f7ca1afb69bddd857b5d7f50ff71ac501d97a1ea",
+   "reason": "built-ins: a true and a false case for each new rule (R-SEM-01)"
+  },
+  {
+   "id": "false-global-infinity",
+   "sha256": "c0065988d624e17d8ead37604df3d0d79ad2ead5e620f3ab304be9ed16dced13",
+   "reason": "built-ins: a true and a false case for each new rule (R-SEM-01)"
+  },
+  {
+   "id": "true-number-max-safe-integer",
+   "sha256": "0426fa280dee415081d05d9c644fdda3c0c9af1b5aab0352b1690f58f7fb8121",
+   "reason": "built-ins: a true and a false case for each new rule (R-SEM-01)"
+  },
+  {
+   "id": "false-number-max-safe-integer",
+   "sha256": "96115fdf76269c1cc5e16da5adedc9e4426dc2fcc77702b756b142685f22dbb4",
+   "reason": "built-ins: a true and a false case for each new rule (R-SEM-01)"
+  },
+  {
+   "id": "true-number-is-nan",
+   "sha256": "ea514ec214b5a37b3bfbc78c5b147850e303cbe9948fe98c77742d53b0b62741",
+   "reason": "built-ins: a true and a false case for each new rule (R-SEM-01)"
+  },
+  {
+   "id": "false-number-is-nan",
+   "sha256": "107bbee076dbacdda24e81a9fa926062d3d9a0c618399c52cd40d4652d8d9d9a",
+   "reason": "built-ins: a true and a false case for each new rule (R-SEM-01)"
+  },
+  {
+   "id": "true-number-is-finite",
+   "sha256": "da10ad69db4eb6ac857207a101f8e2145a64c6f3f502a04f5f2d146ebc80c8ba",
+   "reason": "built-ins: a true and a false case for each new rule (R-SEM-01)"
+  },
+  {
+   "id": "false-number-is-finite",
+   "sha256": "0b69fa58bbaf46b7ebc406f8d064c9117fc5e3c94a9ef9a53642882a26b16f1a",
+   "reason": "built-ins: a true and a false case for each new rule (R-SEM-01)"
+  },
+  {
+   "id": "true-number-is-integer",
+   "sha256": "6d07d7e605af69198e7c7af948269836ca1259af528a9d07af6fdbabec319a68",
+   "reason": "built-ins: a true and a false case for each new rule (R-SEM-01)"
+  },
+  {
+   "id": "false-number-is-integer",
+   "sha256": "b15feebf270a9ec5dea7419c1c6a315ba8bec58bda63017a20be4a14dd850b52",
+   "reason": "built-ins: a true and a false case for each new rule (R-SEM-01)"
+  },
+  {
+   "id": "true-number-is-safe-integer",
+   "sha256": "dc137d4dceb64572863dd8f2976f4cbdbf96f7a2019b6adf42c213f581307473",
+   "reason": "built-ins: a true and a false case for each new rule (R-SEM-01)"
+  },
+  {
+   "id": "false-number-is-safe-integer",
+   "sha256": "9036ae42f6d21ffe9e8b5a2866abc797baae53d6faed7d4fbfde1662118e7878",
+   "reason": "built-ins: a true and a false case for each new rule (R-SEM-01)"
+  },
+  {
+   "id": "true-object-is-number",
+   "sha256": "7505ea99db78f766dfaf4ed812057d19fe7700cb71d922cf7507e1c81c39f7e2",
+   "reason": "built-ins: a true and a false case for each new rule (R-SEM-01)"
+  },
+  {
+   "id": "false-object-is-number",
+   "sha256": "cd14df8b678571c54d389fa27ea0ed660940d1173b0e189999d0bc0a73bf6d66",
+   "reason": "built-ins: a true and a false case for each new rule (R-SEM-01)"
+  },
+  {
+   "id": "true-object-is-bigint",
+   "sha256": "90d69399212be0d2021ab598ae06e6b1596df1de56a4bba9c1de75e08814b3ba",
+   "reason": "built-ins: a true and a false case for each new rule (R-SEM-01)"
+  },
+  {
+   "id": "false-object-is-bigint",
+   "sha256": "a977a5a2ab0ddcca64bded0615261bb6f812b0f4cd0f9544a7eb9049490dc237",
+   "reason": "built-ins: a true and a false case for each new rule (R-SEM-01)"
+  },
+  {
+   "id": "true-object-is-boolean",
+   "sha256": "9c7ec9dcd1d8abd81939572437456a323d67c2d277c22d9490ed7162900b5b10",
+   "reason": "built-ins: a true and a false case for each new rule (R-SEM-01)"
+  },
+  {
+   "id": "false-object-is-boolean",
+   "sha256": "a5f37131b3582175da3de69935439cb202009daf1150a506cea18ed07d880dba",
+   "reason": "built-ins: a true and a false case for each new rule (R-SEM-01)"
+  },
+  {
+   "id": "true-object-is-string",
+   "sha256": "97f5ed57624dcc0b0b22d32fc82765023bd0724bab0d3c4f9319fa1504e2ab99",
+   "reason": "built-ins: a true and a false case for each new rule (R-SEM-01)"
+  },
+  {
+   "id": "false-object-is-string",
+   "sha256": "260e067cd3c9605dc09e792ac69f080288a1cbac7d35b6c9880c4c7d76951aa1",
+   "reason": "built-ins: a true and a false case for each new rule (R-SEM-01)"
+  },
+  {
+   "id": "true-object-is-record",
+   "sha256": "fb63f786b342f954d07fe6e113af23d6d1d3c1e7e3b0533609284dd07aafa054",
+   "reason": "built-ins: a true and a false case for each new rule (R-SEM-01)"
+  },
+  {
+   "id": "false-object-is-record",
+   "sha256": "cdb0a997a3d1789f9a3c6782b1fdd0653c4a8166dfd5b4ff5fdae149b78c48f5",
+   "reason": "built-ins: a true and a false case for each new rule (R-SEM-01)"
+  },
+  {
+   "id": "true-object-is-tagged",
+   "sha256": "c7152c3acf621f02c13026547da7d7134d921408cd6deee1a9632954e4bd6e04",
+   "reason": "built-ins: a true and a false case for each new rule (R-SEM-01)"
+  },
+  {
+   "id": "false-object-is-tagged",
+   "sha256": "a9d796c6a623c2a56de286b0df382a45a9adc2773550b032833575df9c4ae223",
+   "reason": "built-ins: a true and a false case for each new rule (R-SEM-01)"
+  },
+  {
+   "id": "manifest",
+   "sha256": "910b10f0b26178642b48be43f11bcebe262352634abb7e74619f22f4ec40a91b",
+   "reason": "built-ins: three true cases also reject a wrong translation, and a predicate on a value that can be undefined (R-SEM-01)"
+  },
+  {
+   "id": "true-number-is-safe-integer",
+   "sha256": "1b83d0cc52a9b5c35c047b067a8627f85d24529c572070c20e250b77ea69805a",
+   "reason": "built-ins: three true cases also reject a wrong translation, and a predicate on a value that can be undefined (R-SEM-01)"
+  },
+  {
+   "id": "true-object-is-number",
+   "sha256": "77f427fe76b0199c699ad2064f0f527a7bd1860cc00454cff90f4f8c5afe1963",
+   "reason": "built-ins: three true cases also reject a wrong translation, and a predicate on a value that can be undefined (R-SEM-01)"
+  },
+  {
+   "id": "true-object-is-tagged",
+   "sha256": "4b87da8ab423add428bca0afc723d3bc451530fd126638060c935cbcc5def4d0",
+   "reason": "built-ins: three true cases also reject a wrong translation, and a predicate on a value that can be undefined (R-SEM-01)"
+  },
+  {
+   "id": "true-number-is-nan-tagged",
+   "sha256": "7173cf2dfe25735b839278c728b299a9176a7ca14305befb6a7d73e4ba59c150",
+   "reason": "built-ins: three true cases also reject a wrong translation, and a predicate on a value that can be undefined (R-SEM-01)"
+  },
+  {
+   "id": "false-number-is-nan-tagged",
+   "sha256": "aba39d02df3564f6c389a8b721c217c06d00f665b6b18f98a08479b47741acac",
+   "reason": "built-ins: three true cases also reject a wrong translation, and a predicate on a value that can be undefined (R-SEM-01)"
+  },
+  {
+   "id": "manifest",
+   "sha256": "a64fca556ce23fa0f1d089643ec7117e6c4202233fd95348dce2e3fcb76f5e69",
+   "reason": "built-ins: the records of the pair for a value that can be undefined (R-SEM-01)"
+  },
+  {
+   "id": "manifest",
+   "sha256": "f2ed5439f0509f5f586cac1bd3b112776b91d4b393350448769ccfb66237043a",
+   "reason": "merge of operators and built-ins; manifest union with existing case reviews"
   }
  ]
 }

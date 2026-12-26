@@ -70,6 +70,10 @@
   {
    "id": "scalar.bigint-power",
    "gate": "closed"
+  },
+  {
+   "id": "scalar.builtins",
+   "gate": "closed"
   }
  ],
  "evidence": {

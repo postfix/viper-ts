@@ -62,7 +62,8 @@ const HELPER_FILES: Partial<Record<string, string>> = {
 export function preludeFiles({ id, capability, helper }: Rule): string[] {
   // The length is a number too.
   const own = id === "length-string" ? ["string.vpr", "length.vpr"] : PRELUDES[capability];
-  const files = own ?? (helper === null ? [] : [HELPER_FILES[capability]].filter((file) => file !== undefined));
+  const files = own ?? (capability === "scalar.builtins" && helper !== null ? ["number.vpr", "builtins.vpr"]
+    : helper === null ? [] : [HELPER_FILES[capability]].filter((file) => file !== undefined));
   if (helper !== null && !files.some((file) => read(`semantics/${file}`).toString().includes(`function ${helper}(`))) {
     throw new Error(`no file is named that holds ${helper} of ${id} (${capability})`);
   }

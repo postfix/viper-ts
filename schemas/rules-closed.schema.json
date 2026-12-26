@@ -60,7 +60,8 @@
               "module.constant",
               "function.value",
               "scalar.number-bits",
-              "scalar.number-shift", "scalar.bigint-bits", "scalar.number-remainder", "scalar.bigint-power"
+              "scalar.number-shift", "scalar.bigint-bits", "scalar.number-remainder", "scalar.bigint-power",
+              "scalar.builtins"
             ]
           },
           "representation": {
@@ -71,6 +72,7 @@
               "boolean",
               "number",
               "string",
+              "record",
               "tagged"
             ]
           },
@@ -118,6 +120,7 @@
               "js_math_min",
               "js_math_round", "js_math_trunc",
               "js_math_sign",
+              "js_number_is_nan", "js_number_is_finite", "js_number_is_integer", "js_number_is_safe_integer", "js_object_is_number",
               null
             ]
           }

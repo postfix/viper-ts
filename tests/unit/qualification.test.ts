@@ -11,7 +11,7 @@ import type { Rule } from "../../src/lower/lower.ts";
 import { reviewHash, testedHash, treeHashes } from "./helpers/content.ts";
 import { entriesOf, expectedCorpus, inputs, linkedOf, preludeFiles, read, REQUIRED_RUNS, ruleDigest, type Inputs } from "./helpers/qualification.ts";
 
-const CAPABILITIES = ["scalar.bool", "scalar.bigint", "scalar.number", "scalar.string", "scalar.tagged", "heap.record", "control.loop", "call.closed", "function.inferred-result", "scalar.math", "module.constant", "function.value", "scalar.number-bits", "scalar.number-shift", "scalar.bigint-bits", "scalar.number-remainder", "scalar.bigint-power"];
+const CAPABILITIES = ["scalar.bool", "scalar.bigint", "scalar.number", "scalar.string", "scalar.tagged", "heap.record", "control.loop", "call.closed", "function.inferred-result", "scalar.math", "module.constant", "function.value", "scalar.number-bits", "scalar.number-shift", "scalar.bigint-bits", "scalar.number-remainder", "scalar.bigint-power", "scalar.builtins"];
 const committed = inputs();
 const lock = JSON.parse(read("toolchain.lock.json").toString());
 

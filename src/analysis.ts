@@ -279,7 +279,7 @@ interface Resolved { found?: ProjectTarget; refused?: ProjectError; calls: Call[
 // What the callers of a target need of it. `ir` is there when it was lowered, which depends on the input alone.
 // `math`: the target, or a function that it calls, uses `Math`. `reads`: it, or a function that it calls, reads
 // a module constant. `files`: those of the target and of what it calls.
-interface Judged { signature?: Omit<CalleeSignature, "target">; ir?: FunctionIr; claim?: Claim; digest?: string; math?: boolean; reads?: boolean; held?: boolean; files?: ReadonlySet<string> }
+interface Judged { signature?: Omit<CalleeSignature, "target">; ir?: FunctionIr; claim?: Claim; digest?: string; math?: boolean; number?: boolean; object?: boolean; reads?: boolean; held?: boolean; files?: ReadonlySet<string> }
 
 // The capabilities whose gate is judged before everything that a loop or a call can bring.
 const LOOPS_AND_CALLS: readonly CapabilityId[] = ["control.loop", "call.closed"];
@@ -296,7 +296,7 @@ function gated(
   const math = open.has("scalar.math") ? undefined
     : check.places.get(check.rules.find((rule) => capabilityOf(rule) === "scalar.math") ?? "") ?? check.mathAt;
   const ofMath = math ? [{ message: closedMessage("scalar.math"), span: position(math) }] : [];
-  return [...ofMath, ...[...LOOPS_AND_CALLS, "module.constant" as const, "function.value" as const].flatMap((id) => {
+  return [...ofMath, ...[...LOOPS_AND_CALLS, "module.constant" as const, "function.value" as const, "scalar.builtins" as const].flatMap((id) => {
     if (open.has(id)) return [];
     const used = check.rules.some((rule) => capabilityOf(rule) === id);
     if (!used && !(id === "control.loop" && contract.invariants.length > 0)) return [];
@@ -754,7 +754,8 @@ async function checkTargetSource(run: TargetRun): Promise<Ended | Checked> {
   const parsed = await parse();
   const named = await project.analyze(() => namedConstants(found, contract, parsed, check.loops, open.has("function.value")));
   const clauseCheck = checkClauses(contract, { moduleNames: named, parameters: check.parameters, returnType: check.returnType!,
-    ...(check.returnNullable && { returnNullable: check.returnNullable }), ...(check.undefinedHidden && { undefinedHidden: true }), ...(check.math && { math: true }) }, parsed, check.loops);
+    ...(check.returnNullable && { returnNullable: check.returnNullable }), ...(check.undefinedHidden && { undefinedHidden: true }), ...(check.math && { math: true }),
+    ...(check.globals && { globals: check.globals }) }, parsed, check.loops);
   // The type check of a clause also refuses a comparison with `null` or `undefined` of a value that can be neither.
   // While tagged values are closed, such a target ends at their gate, below, as every target that uses them.
   const nullishClosed = !open.has("scalar.tagged") && clauseCheck.rules.some((rule) => rule === "literal-null" || rule === "literal-undefined");
@@ -805,13 +806,15 @@ async function checkTargetSource(run: TargetRun): Promise<Ended | Checked> {
     used.push("function-value");
     needs = capabilitiesOf(used, [...check.places.keys()].filter(isType));
   }
-  // Design "A changed Math": the project is searched for each target that uses `Math`, itself or in a callee.
-  const math = needs.capabilities.includes("scalar.math") || calls.some((call) => judged[call.index]!.math);
-  if (math) {
-    judged[index]!.math = true;
-    const change = await project.analyze(() => found.mathChange());
+  // Design "A changed Math": the project is searched for each target that uses `Math`, itself or in a callee;
+  // and in the same way for `Number` (built-ins design "Shadowed and replaced globals").
+  if (needs.capabilities.includes("scalar.math") || calls.some((call) => judged[call.index]!.math)) judged[index]!.math = true;
+  if (used.some((rule) => rule.startsWith("number-")) || calls.some((call) => judged[call.index]!.number)) judged[index]!.number = true;
+  if (used.some((rule) => rule.startsWith("object-is-")) || calls.some((call) => judged[call.index]!.object)) judged[index]!.object = true;
+  for (const [name, needed] of [["Math", judged[index]!.math], ["Number", judged[index]!.number], ["Object", judged[index]!.object]] as const) {
+    const change = needed ? await project.analyze(() => found.changeOf(name)) : undefined;
     if (change) {
-      return { ended: rejected(target, "UNSUPPORTED_SYNTAX", [{ message: `Math may be changed at ${change.file}:${change.line}`, span: null }]) };
+      return { ended: rejected(target, "UNSUPPORTED_SYNTAX", [{ message: `${name} may be changed at ${change.file}:${change.line}`, span: null }]) };
     }
   }
   const problem = checkWitnesses(userInputs, check.parameters);

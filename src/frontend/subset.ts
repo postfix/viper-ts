@@ -3,6 +3,7 @@
 import { dirname, relative } from 'node:path';
 import type { Checker } from 'typescript/async';
 import { otherUndefineds, undefinedIsHidden } from './global-undefined.ts';
+import { GLOBAL_NUMBERS, globalsAt, libraryGlobals, NUMBER_PREDICATES } from './builtins.ts';
 import { libraryMaths, MATH_CONSTANTS, MATH_FUNCTIONS, mathIsHidden, refusedCall } from './math.ts';
 import {
   NodeFlags, SyntaxKind, type BinaryExpression, type Block, type CallExpression, type ConditionalExpression, type ExpressionStatement,
@@ -83,6 +84,8 @@ export interface FunctionCheck {
    * its clauses, and a closed one points here.
    */
   places: ReadonlyMap<string, { start: number; end: number }>;
+  /** The global values that a clause can name: `NaN` and `Infinity` of the library. */
+  globals?: string[];
   /** The first use of the library's `Math` in the function. */
   mathAt?: { start: number; end: number };
   /** The loops of the body. */
@@ -200,6 +203,8 @@ export interface ExpressionContext {
   globalUndefined(node: Identifier): boolean;
   /** Whether this `Math` is that of the library, and is read. */
   math(node: Identifier): boolean;
+  /** Whether this `Number.<name>` or `Object.<name>` is that of the library, and is read. */
+  builtin(access: PropertyAccessExpression): boolean;
 }
 
 interface Variable {
@@ -224,6 +229,8 @@ interface Scope { parent?: Scope; variables: Map<string, Variable> }
 interface Walk extends Pick<ExpressionContext, 'reject' | 'rejectType' | 'used' | 'printsSeparatedLiterals'> {
   /** The positions of the identifiers `undefined` of the target that are not the global one. */
   otherUndefineds: ReadonlySet<number>;
+  /** The positions of the identifiers of the target that mean a global value of the library. */
+  globals: ReadonlySet<number>;
   /** The positions of the identifiers `Math` of the target that mean that of the library. */
   maths: ReadonlyMap<number, Identifier>;
   /** By the position of its name, each identifier of the target that names a variable of a module. */
@@ -328,6 +335,8 @@ function unsupportedCompound(node: Node): string | undefined {
   return operator && `the operator ${operator} is not supported`;
 }
 
+const CHECK_BELOW_TAG = 'a division, a power or a use of such a value as its base type is not supported where a value can be null or undefined';
+
 // The type of an accepted expression. Undefined means that it, or a part of it, was rejected.
 export function checkExpression(context: ExpressionContext, node: Node, depth: number): ExpressionType | undefined {
   node = unwrapped(context, node);
@@ -397,6 +406,47 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
   };
   // `Math.f(…)`, `access` being `Math.f`. The arguments of `max` and `min` are folded from the left, so each one
   // after the second is one level deeper.
+  // `Number.isNaN(x)` and its kind. On a tagged value the answer is false for `null` and `undefined`, so there
+  // is no narrowing and no obligation, and nothing with an obligation may stand below the tag.
+  function numberCall(node: CallExpression, access: PropertyAccessExpression): ExpressionType | undefined {
+    const { questionDotToken, typeArguments, arguments: args } = node;
+    const { text } = access.name as Identifier;
+    if (questionDotToken || access.questionDotToken) return refuse('Number?. is not supported');
+    if (typeArguments) return refuse('type arguments are not supported');
+    if (!Object.hasOwn(NUMBER_PREDICATES, text)) {
+      return refuse(text === 'MAX_SAFE_INTEGER' ? `Number.${text} is not a function` : `Number.${text} is not supported`);
+    }
+    const rule = NUMBER_PREDICATES[text]!;
+    if (args.length !== 1) return refuse(`Number.${text} is supported only with 1 argument`);
+    if (depth >= MAX_DEPTH) return refuse(`more than ${MAX_DEPTH} nested levels`);
+    const checked = context.checks.count;
+    const type = checkExpression(context, args[0]!, depth + 1);
+    if (type === undefined) return undefined;
+    const kind = kindOf(type);
+    const tagged = kind !== 'record' && kind !== 'nullish' && isTagged(kind);
+    if ((tagged ? baseOf(kind) : kind) !== 'number') {
+      context.rejectType(node, `${rule} does not accept ${words(kind)}`);
+      return undefined;
+    }
+    if (tagged && !context.sameRecords && context.checks.count > checked) return refuse(CHECK_BELOW_TAG);
+    context.used.add(rule, node);
+    return 'boolean';
+  }
+  const builtinOf = (global: string) => (access: Node): access is PropertyAccessExpression =>
+    access.kind === SyntaxKind.PropertyAccessExpression && ((access as PropertyAccessExpression).expression as Identifier).text === global
+      && context.builtin(access as PropertyAccessExpression);
+  const ofNumber = builtinOf('Number');
+  const ofObject = builtinOf('Object');
+  // `Object.is(a, b)`: an operation with its own rules, on the operands that `===` takes.
+  function sameValue(node: CallExpression, access: PropertyAccessExpression): ExpressionType | undefined {
+    const { questionDotToken, typeArguments, arguments: args } = node;
+    if (questionDotToken || access.questionDotToken) return refuse('Object?. is not supported');
+    const { text } = access.name as Identifier;
+    if (text !== 'is') return refuse(`Object.${text} is not supported`);
+    if (typeArguments) return refuse('type arguments are not supported');
+    if (args.length !== 2) return refuse('Object.is is supported only with 2 arguments');
+    return operation('Object.is', [...args]);
+  }
   function mathCall(node: CallExpression, access: PropertyAccessExpression): ExpressionType | undefined {
     const { questionDotToken, typeArguments, arguments: args } = node;
     const { text } = access.name as Identifier;
@@ -457,7 +507,7 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
   const taggedOperation = (
     syntax: string | null, operands: Node[], kinds: (ScalarType | 'record')[], checkedInside: boolean,
   ): ExpressionType | undefined | null => {
-    const equality = syntax === '===' || syntax === '!==';
+    const equality = syntax === '===' || syntax === '!==' || syntax === 'Object.is';
     const values = syntax === null ? kinds.slice(1) : kinds;
     if ((!equality && syntax !== null) || !values.some(isTagged)) return null;
     // A conditional of one type needs no conversion.
@@ -478,13 +528,14 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
     // In a clause the check of a division or of a narrowing anywhere inside would stand under the tag of its
     // value, where the program cannot state it. That holds also for the condition of a tagged conditional.
     if (!context.sameRecords && (checkedInside || (syntax === null && kinds[0] !== 'boolean'))) {
-      context.reject(node, 'a division, a power or a use of such a value as its base type is not supported where a value can be null or undefined');
+      context.reject(node, CHECK_BELOW_TAG);
       return undefined;
     }
     if (syntax === null && kinds[0] !== 'boolean') narrow();
     const joint: ScalarType = base === undefined ? 'nullish' : `${base}?`;
     if (values.some((value) => value !== joint && base !== undefined)) context.used.add('wrap-tagged', node);
-    context.used.add(syntax === '===' ? 'equal-tagged' : syntax === '!==' ? 'not-equal-tagged' : 'conditional-tagged', node);
+    context.used.add(syntax === 'Object.is' ? 'object-is-tagged'
+      : syntax === '===' ? 'equal-tagged' : syntax === '!==' ? 'not-equal-tagged' : 'conditional-tagged', node);
     return equality ? 'boolean' : joint;
   };
   const literal = (type: ValueType) => {
@@ -527,6 +578,19 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
         context.used.add('math-constant-number', node);
         return 'number';
       }
+      if (ofObject(node)) {
+        const { text } = node.name as Identifier;
+        return refuse(text === 'is' ? 'Object.is is supported only as a call' : `Object.${text} is not supported`);
+      }
+      if (ofNumber(node)) {
+        const { text } = node.name as Identifier;
+        if (node.questionDotToken) return refuse('Number?. is not supported');
+        if (text !== 'MAX_SAFE_INTEGER') {
+          return refuse(Object.hasOwn(NUMBER_PREDICATES, text) ? `Number.${text} is supported only as a call` : `Number.${text} is not supported`);
+        }
+        context.used.add('number-max-safe-integer', node);
+        return literal('number');
+      }
       // A field read is one level of nesting.
       if (depth >= MAX_DEPTH) {
         context.reject(node, `more than ${MAX_DEPTH} nested levels`);
@@ -559,6 +623,8 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
     case SyntaxKind.CallExpression: {
       const { expression: callee } = node as CallExpression;
       if (ofMath(callee)) return mathCall(node as CallExpression, callee);
+      if (ofNumber(callee)) return numberCall(node as CallExpression, callee);
+      if (ofObject(callee)) return sameValue(node as CallExpression, callee);
       if (context.call) return context.call(node as CallExpression, depth);
     }
   }
@@ -610,11 +676,19 @@ function useConstant(walk: Walk, node: Identifier, constant: Constant): Expressi
   return type;
 }
 
+// A global value is written into the program as a number literal.
+export function useGlobal(used: { add(rule: string, node: Node): unknown }, name: string, node: Node): 'number' {
+  used.add(GLOBAL_NUMBERS[name]!.rule, node);
+  used.add(ruleFor(null, [], 'number')!.rule.id, node);
+  return 'number';
+}
+
 // An expression in a function body, where names are the parameters, the local variables and the constants.
 function typeOf(walk: Walk, node: Node, scope: Scope, depth: number): ExpressionType | undefined {
   const identifier = (name: Identifier) => {
     const constant = walk.constants.get(name.pos);
     if (constant && !('problem' in constant) && !lookup(scope, name.text)) return useConstant(walk, name, constant);
+    if (walk.globals.has(name.pos) && Object.hasOwn(GLOBAL_NUMBERS, name.text) && !lookup(scope, name.text)) return useGlobal(walk.used, name.text, name);
     return resolve(walk, name, scope)?.type;
   };
   const property = (access: PropertyAccessExpression) => {
@@ -627,7 +701,10 @@ function typeOf(walk: Walk, node: Node, scope: Scope, depth: number): Expression
   const checks = { count: 0 };
   const globalUndefined = (node: Identifier) => !walk.otherUndefineds.has(node.pos);
   const math = (node: Identifier) => walk.maths.has(node.pos);
-  const context = { reject, rejectType, used, identifier, property, call, sameRecords: true, printsSeparatedLiterals, checks, globalUndefined, math,
+  // The position is in the set only where the member too is the library's; a local of this name is a variable.
+  const builtin = ({ expression }: PropertyAccessExpression) => expression.kind === SyntaxKind.Identifier
+    && walk.globals.has(expression.pos) && !lookup(scope, (expression as Identifier).text);
+  const context = { reject, rejectType, used, identifier, property, call, sameRecords: true, printsSeparatedLiterals, checks, globalUndefined, math, builtin,
     differs: (name: string, node: Node) => { walk.differing.push({ name, node }); } };
   return checkExpression(context, node, depth);
 }
@@ -1226,6 +1303,7 @@ export async function checkFunction(
   const walk: Walk = {
     otherUndefineds: await otherUndefineds(checker, fn),
     // `Math` is looked up also while its gate is closed, so that the refusal can name the gate.
+    globals: target.isLibrary ? await libraryGlobals(checker, target.isLibrary, fn) : new Set(),
     maths: target.isLibrary ? await libraryMaths(checker, target.isLibrary, fn) : new Map(),
     constants: extensions.constants ? await target.constants!(extensions.functionValues ?? true) : new Map(),
     reject: reject(1, 'UNSUPPORTED_SYNTAX'),
@@ -1471,6 +1549,7 @@ export async function checkFunction(
     ...(returnNullable && { returnNullable }),
     ...(await undefinedIsHidden(checker, fn) && { undefinedHidden: true as const }),
     ...(target.isLibrary && !await mathIsHidden(checker, target.isLibrary, fn) && { math: true as const }),
+    ...(target.isLibrary && { globals: await globalsAt(checker, target.isLibrary, fn) }),
     ...(firstMath && { mathAt: { start: firstMath.getStart(file), end: firstMath.end } }),
     ...(returnLiterals && { returnLiterals }),
     ...(walk.localDomains.size > 0 && { localDomains: walk.localDomains }),

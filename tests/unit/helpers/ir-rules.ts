@@ -9,6 +9,7 @@ import { isTagged } from '../../../src/values.ts';
 // Math, which is a number literal there, or of where a result type comes from.
 const UPDATES = ['++', '--', '+=', '-=', '*=', '/=', '%=', '&&=', '||=', '&=', '|=', '^=', '<<=', '>>=', '>>>=', '**='];
 const UNSEEN = new Set(['block', 'import-function', 'math-constant-number', 'function-value', 'default-import',
+  'global-nan', 'global-infinity', 'number-max-safe-integer', 'number-is-nan', 'number-is-finite', 'number-is-integer', 'number-is-safe-integer', 'object-is-bigint', 'object-is-boolean', 'object-is-number', 'object-is-record', 'object-is-string', 'object-is-tagged',
   ...['bigint', 'boolean', 'number', 'string'].map((type) => `inferred-result-${type}`),
   ...rules.filter(({ syntax }) => syntax !== null && UPDATES.includes(syntax)).map(({ id }) => id)]);
 
@@ -34,7 +35,10 @@ export function loweredRules(fn: FunctionIr): Set<string> {
       case 'unary': used.add(operation(e.operator, [e.operand])); return expression(e.operand);
       case 'binary': {
         const tagged = (e.operator === '===' || e.operator === '!==') && isTagged(e.left.type as 'bigint');
-        used.add(tagged ? (e.operator === '===' ? 'equal-tagged' : 'not-equal-tagged') : operation(e.operator, [e.left, e.right]));
+        // The rules of `Object.is` are unseen, and those of a tagged and a record operand have no signatures.
+        if (e.operator !== 'Object.is') {
+          used.add(tagged ? (e.operator === '===' ? 'equal-tagged' : 'not-equal-tagged') : operation(e.operator, [e.left, e.right]));
+        }
         return [e.left, e.right].forEach(expression);
       }
       case 'conditional': {

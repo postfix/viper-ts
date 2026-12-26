@@ -68,6 +68,9 @@ const AXIOM_AT = REMAINDER.indexOf('// Number::remainder.');
 const POWER = readFileSync(new URL('../../semantics/power.vpr', import.meta.url), 'utf8');
 // The literal exponents that have a product of their own in power.vpr.
 const MAX_LITERAL_EXPONENT = 64n;
+// The exact built-ins of number, in the same way.
+const BUILTINS = readFileSync(new URL('../../semantics/builtins.vpr', import.meta.url), 'utf8');
+const BUILTINS_PRELUDE = BUILTINS.slice(0, BUILTINS.indexOf('\nfunction ') + 1);
 // One file on a line, so that a new one is one new line.
 const HELPER_TEXTS = [
   semantics,
@@ -77,6 +80,7 @@ const HELPER_TEXTS = [
   MATH,
   BITS,
   REMAINDER.slice(0, AXIOM_AT),
+  BUILTINS,
 ];
 const HELPERS = new Map([...HELPER_TEXTS.join('').matchAll(/^function (\w+)\([^]*?^}\n/gm)].map((found) => [found[1]!, found[0]]));
 HELPERS.set('js_num_rem', REMAINDER.slice(AXIOM_AT));
@@ -143,7 +147,7 @@ type Operation = Exclude<Expression, { kind: 'variable' | 'allocate' | 'call' | 
 type Equality = Extract<Expression, { kind: 'binary' }>;
 // `===` or `!==` on tagged values, which no rule writes: it compares the tags, and the payloads of two values.
 const isTaggedEquality = (e: Expression): boolean =>
-  e.kind === 'binary' && (e.operator === '===' || e.operator === '!==') && isTagged(e.left.type);
+  e.kind === 'binary' && (e.operator === '===' || e.operator === '!==' || e.operator === 'Object.is') && isTagged(e.left.type);
 
 function ruleOf(e: Operation): Rule {
   const syntax = e.kind === 'unary' || e.kind === 'binary' ? e.operator : null;
@@ -306,6 +310,7 @@ class Writer {
   usesMath = false;
   usesBits = false;
   usesRemainder = false;
+  usesBuiltins = false;
   /** The function whose text is written: the target, or the callee whose header is written. */
   fn: FunctionIr;
   private readonly fields: string;
@@ -511,7 +516,7 @@ class Writer {
   // Equal tags, and of two values also equal payloads. Written as `? :`: Silicon reports a part of a
   // conjunction, which is no obligation. A clause has no bigint division in it, see subset.ts.
   private equality({ operator, left, right }: Equality, clauseId?: string): number {
-    const equal = operator === '===';
+    const equal = operator !== '!==';
     const type = left.type;
     this.write('(');
     const start = this.text.length;
@@ -528,6 +533,7 @@ class Writer {
       const base = payload(type) as ValueType;
       const { rule } = ruleFor(operator, [base, base])!;
       if (rule.helper !== null) this.helpers.add(rule.helper);
+      this.usesBuiltins ||= rule.capability === 'scalar.builtins' && rule.helper !== null;
       for (const [i, piece] of rule.viper!.split(/\{(\d)\}/).entries()) {
         if (i % 2 === 0) this.write(piece);
         else this.part(piece === '0' ? left : right, false, type, clauseId);
@@ -573,6 +579,7 @@ class Writer {
     if (comparesLengths(e)) return this.lengthComparison(e as Equality, clauseId);
     this.usesLength ||= e.kind === 'length';
     if (isTaggedEquality(e)) return this.equality(e as Equality, clauseId);
+    if (e.kind === 'unary' && e.operator.startsWith('Number.') && isTagged(e.operand.type)) return this.taggedPredicate(e, clauseId);
     if (e.kind === 'field') {
       // In the body a field is read only by its own assignment, behind its check.
       if (clauseId === undefined) throw new TypeError('a field read without a check');
@@ -584,6 +591,7 @@ class Writer {
     this.usesMath ||= rule.capability === 'scalar.math' && rule.viper !== null && e.kind !== 'literal';
     this.usesBits ||= helper !== null && BITS.includes(`function ${helper}(`);
     this.usesRemainder ||= helper !== null && REMAINDER.includes(`function ${helper}(`);
+    this.usesBuiltins ||= rule.capability === 'scalar.builtins' && rule.helper !== null;
     // Behind the form's own bracket, which Silicon leaves out.
     const start = this.text.length + (viper.startsWith('(') ? 1 : 0);
     let leftmost = start;
@@ -609,6 +617,22 @@ class Writer {
       this.mark({ kind, ...clause, sourceSpan: e.span }, leftmost, e);
     }
     return leftmost;
+  }
+
+  // A predicate of Number on a tagged value: the tag is that of the number, and the payload passes.
+  private taggedPredicate(e: Extract<Expression, { kind: 'unary' }>, clauseId?: string): number {
+    const { helper } = ruleOf(e);
+    this.usesNumber = true;
+    this.usesBuiltins = true;
+    this.helpers.add(helper!);
+    this.helpers.add(`${helper}_tagged`);
+    const start = this.text.length;
+    this.write(`${helper}_tagged(`);
+    this.part(e.operand, true, e.operand.type, clauseId);
+    this.write(', ');
+    this.part(e.operand, false, e.operand.type, clauseId);
+    this.write(')');
+    return start;
   }
 
   // `a.f`, or `old(a.f)` for the value at entry. Returns where it starts.
@@ -945,7 +969,9 @@ class Writer {
     // The conversion takes a string's length as a number, so it needs both.
     const prefix = (this.usesNumber || this.usesLength ? `${PRELUDE}\n` : '')
       + (this.usesString || this.usesLength ? `${STRING_PRELUDE}\n` : '') + (this.usesLength ? `${LENGTH_PRELUDE}\n` : '')
-      + (this.usesMath ? `${MATH_PRELUDE}\n` : '') + (this.usesBits ? `${BITS_PRELUDE}\n` : '') + (this.usesRemainder ? `${REMAINDER_PRELUDE}\n` : '') + used.map(([, text]) => `${text}\n`).join('') + this.fields;
+      + (this.usesMath ? `${MATH_PRELUDE}\n` : '') + (this.usesBits ? `${BITS_PRELUDE}\n` : '')
+      + (this.usesRemainder ? `${REMAINDER_PRELUDE}\n` : '') + (this.usesBuiltins ? `${BUILTINS_PRELUDE}\n` : '')
+      + used.map(([, text]) => `${text}\n`).join('') + this.fields;
     const members = [...used.map(([name]) => name).filter((name) => name !== 'js_num_rem'), method];
     if (prefix.length + this.text.length > this.limit) throw new ProgramLimitError(this.limit);
 
@@ -965,6 +991,7 @@ class Writer {
     if (this.usesMath) block(MATH_PRELUDE, 'semantics/math.vpr');
     if (this.usesBits) block(BITS_PRELUDE, 'semantics/bits.vpr');
     if (this.usesRemainder) block(REMAINDER_PRELUDE, 'semantics/remainder.vpr');
+    if (this.usesBuiltins) block(BUILTINS_PRELUDE, 'semantics/builtins.vpr');
     for (const [name, text] of used) {
       headers.push({ name, line: lines.length + 1 });
       block(text, NARROWING.includes(text) ? 'semantics/tagged.vpr' : MATH.includes(text) ? 'semantics/math.vpr'
@@ -972,6 +999,7 @@ class Writer {
         : REMAINDER.includes(text) ? 'semantics/remainder.vpr'
         : BIGINT_SHIFT.includes(text) ? 'semantics/bigint-shift.vpr'
         : POWER.includes(text) ? 'semantics/power.vpr'
+        : BUILTINS.includes(text) ? 'semantics/builtins.vpr'
         : 'semantics/bigint.vpr');
     }
     for (const _ of this.target.fields.flatMap(({ name }) => this.parts(name))) lines.push({ span: this.target.span, origin: 'generated', reason: 'field-declaration' });

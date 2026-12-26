@@ -13,6 +13,7 @@ import { stripNodes } from "../../../src/silver/map.ts";
 import { verify } from "../../../src/verify.ts";
 import { createWorkspace, parentFolder, type CorpusCase, type Manifest } from "../../corpus/harness.ts";
 import { launcher } from "../launcher.ts";
+import { undefinedNames } from "./defined.ts";
 import { ALL_CAPABILITIES } from "./gates.ts";
 import { HANG_MS } from "./hang.ts";
 
@@ -23,11 +24,15 @@ const REFUSED = new Set(["UNSUPPORTED", "INPUT_ERROR"]);
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 const h = (text: string) => createHash("sha256").update(text).digest("hex");
 
+// What the programs of the case that runs now use and do not define.
+const missing: string[] = [];
+
 // A runner that finds every program correct, but for the `assert false` that asks whether a precondition can hold.
 export async function standIn(input: RunnerInput): Promise<RunnerRun> {
   const program = stripNodes(readFileSync(input.programPath, "utf8"));
   const members = [...program.matchAll(/^(?:method|function) (\w+)/gm)].map((found) => found[1]!)
     .filter((name) => !/^m\d+_/.test(name) && name !== "js_num_rem");
+  missing.push(...undefinedNames(program));
   const errors = program.includes("assert false")
     ? [{ kind: "assert.failed", reason: "assertion.false", member: members.at(-1)!, start: null, end: null, message: "" }] : [];
   const outcome = errors.length > 0 ? "verification_failure" as const : "success" as const;
@@ -77,6 +82,7 @@ export async function differences(c: CorpusCase, workspace: ReturnType<typeof cr
   const project = mkdtempSync(join(parentFolder(c, workspace), `${c.id}-`));
   const out = join(mkdtempSync(join(workspace.dir, "out-")), "bundle");
   try {
+    missing.length = 0;
     cpSync(join(root, "corpus/cases", c.id), project, { recursive: true });
     const witnesses = join(project, "witnesses.json");
     const at = c.args?.indexOf("--timeout-ms") ?? -1;
@@ -87,6 +93,7 @@ export async function differences(c: CorpusCase, workspace: ReturnType<typeof cr
     });
     const targets = output.receipt === null ? undefined : (await readBundle(out)).receipt.targets;
     const found: string[] = [];
+    if (missing.length > 0) found.push(`a program does not define ${[...new Set(missing)].join()}`);
     const listed = (all: { file?: string; symbol: string }[]) => all.map(({ file, symbol }) => `${file ?? "src.ts"}:${symbol}`).join();
     if (listed(output.targets) !== listed(c.expected.targets)) {
       found.push(`targets: recorded ${listed(c.expected.targets)}, the front end has ${listed(output.targets)}`);

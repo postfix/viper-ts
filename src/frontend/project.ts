@@ -27,7 +27,7 @@ import { refusal } from "../terminal.ts";
 import { clientOptions, type CompilerStart } from "../confine.ts";
 import { crashesCompiler } from "./precheck.ts";
 import { replacements, exportsValue } from "./replaced.ts";
-import { count, declaredNames, due, globalTypes, mathChangeIn, turn } from "./math.ts";
+import { count, declaredNames, due, globalTypes, mathChangeIn, turn, type Intrinsic } from "./math.ts";
 import { createTree, procIsOwn, type Tree } from "../cgroup.ts";
 import { kernelPath, shortPath, SnapshotError, SourceSnapshot, unsaveablePath, type SavedSource } from "./snapshot.ts";
 
@@ -90,7 +90,7 @@ export interface ProjectTarget {
   // Whether a file of the program is a library file of the compiler. Inside analyze().
   isLibrary(path: string): Promise<boolean>;
   // The first place in the TypeScript sources of the project that can change `Math`. Inside analyze().
-  mathChange(): Promise<{ file: string; line: number } | undefined>;
+  changeOf(name: Intrinsic): Promise<{ file: string; line: number } | undefined>;
   // By the position of its name, each identifier of the function that names a variable of the own file: the
   // constant, or why it is none. Inside analyze().
   constants(functionValues?: boolean): Promise<ReadonlyMap<number, ConstantUse>>;
@@ -1348,8 +1348,8 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
 
   // Design "A changed Math": every TypeScript source file of every program of the run that is no declaration file
   // and is in no package. The same answer for every target, so it is found once.
-  let mathSearch: Promise<{ file: string; line: number } | undefined> | undefined;
-  async function searchMath() {
+  const searched = new Map<Intrinsic, Promise<{ file: string; line: number } | undefined>>();
+  async function searchFor(intrinsic: Intrinsic) {
     const sources = new Map<string, { own: Project; source: SourceFile | undefined }>();
     for (const own of projects) {
       for (const name of await own.program.getSourceFileNames()) {
@@ -1375,7 +1375,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
       let search = searches.get(own);
       if (!search) {
         const library = (path: string) => isLibrary(own, path);
-        searches.set(own, search = { options: own.program.getCompilerOptions(), checker: own.checker, isLibrary: library, isGlobalType: globalTypes(own.checker, library), declared: declared.get(own)! });
+        searches.set(own, search = { name: intrinsic, options: own.program.getCompilerOptions(), checker: own.checker, isLibrary: library, isGlobalType: globalTypes(own.checker, library), declared: declared.get(own)! });
       }
       const found = await mathChangeIn(search, source);
       if (found) return { file: written, line: source.text.slice(0, found.getStart(source)).split(/\r\n|[\r\n\u2028\u2029]/).length };
@@ -1482,7 +1482,11 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
       packageOf,
       runsAsCommonJs: (used) => runsAsCommonJs(own.program, used),
       isLibrary: (path) => isLibrary(own, path),
-      mathChange: () => (mathSearch ??= searchMath()),
+      changeOf: (name) => {
+        let found = searched.get(name);
+        if (!found) searched.set(name, found = searchFor(name));
+        return found;
+      },
       ...constantsFor(own, source, node, printsSeparatedLiterals), calledEarly,
       ...(javascript === undefined ? {} : { javascript }),
     };

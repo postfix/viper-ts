@@ -452,6 +452,7 @@ test('with one gate closed at a time, a function is read unless it needs that ca
     'function.inferred-result': every,
     'module.constant': every,
     'function.value': every,
+    'scalar.builtins': every,
     'call.closed': every,
     'scalar.number-bits': every,
     'scalar.number-shift': every,

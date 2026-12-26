@@ -16,8 +16,7 @@ import { watched, type ProjectTarget } from './project.ts';
 import type { SourcePosition } from './snapshot.ts';
 import type { RecordType } from './records.ts';
 import {
-  checkExpression, listed, staticType, objectName, only, type ExpressionContext, type ExpressionType, type LoopCheck, type Parameter,
-} from './subset.ts';
+  checkExpression, listed, staticType, objectName, only, type ExpressionContext, type ExpressionType, type LoopCheck, type Parameter, useGlobal } from './subset.ts';
 
 export type ContractReasonCode = 'INVALID_CONTRACT' | 'INPUT_TOO_LARGE';
 
@@ -203,9 +202,10 @@ interface Names {
 /** The content rules. Every rejection is INVALID_CONTRACT for the target. checkEffects comes first. */
 export function checkClauses(
   contract: TargetContract,
-  { parameters, returnType, returnNullable, undefinedHidden, math, moduleNames }: {
+  { parameters, returnType, returnNullable, undefinedHidden, math, globals, moduleNames }: {
     parameters: Parameter[]; returnType: ValueType; returnNullable?: readonly Nullish[]; undefinedHidden?: boolean;
     math?: boolean;
+    globals?: readonly string[];
     /** Of namedConstants: the constants that each clause names. Without it a constant is an unknown name. */
     moduleNames?: ReadonlyMap<Clause, ReadonlyMap<string, ConstantUse>>;
   },
@@ -287,6 +287,9 @@ export function checkClauses(
       // A parameter or a local of the name is what the clause means by it.
       globalUndefined: () => !undefinedHidden && names.type('undefined', insideOld) === undefined,
       math: () => math === true && names.type('Math', insideOld) === undefined,
+      builtin: ({ expression, name }) => expression.kind === SyntaxKind.Identifier
+        && names.type((expression as Identifier).text, insideOld) === undefined
+        && globals?.includes(`${(expression as Identifier).text}.${(name as Identifier).text}`) === true,
       // A clause is not compiled, so no name of the compiler's can change it.
       printsSeparatedLiterals: false,
       sameRecords: false,
@@ -302,6 +305,10 @@ export function checkClauses(
         }
         const type = names.type(text, insideOld);
         if (type) return type;
+        if (globals?.includes(text)) {
+          // The place of the rules is not needed: a closed gate names the clause.
+          return useGlobal({ add: (rule) => used.add(rule) }, text, node);
+        }
         const constant = names.constant(text);
         if (!constant) reject(`${text} is not allowed here`);
         else if ('problem' in constant) reject(constant.problem);

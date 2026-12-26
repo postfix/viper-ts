@@ -206,7 +206,7 @@ One rule ID per token and operand representation, as in the strings design.
 | `module.constant` | `constant-bigint`, `constant-boolean`, `constant-number`, `constant-string`, `constant-null`, `constant-undefined` |
 | `function.inferred-result` | `inferred-result-bigint`, `inferred-result-boolean`, `inferred-result-number`, `inferred-result-string` |
 
-`qualification.schema.json` lists the capabilities: twelve, with `function.value` of the functions design. The three gates stay closed until the last step. A target that uses one of them has profile `m5`; other receipts do not change.
+`qualification.schema.json` lists the capabilities: thirteen, with `function.value` of the functions design and `scalar.builtins` of the built-ins design. The three gates stay closed until the last step. A target that uses one of them has profile `m5`; other receipts do not change.
 
 The claim of a target lists `constants`: for each, name, file relative to the project, value in the file form, and the declaration's span. They are part of the contract digest when there are any, so a changed value changes the claim. `reproduce` reads them again from the saved source.
 

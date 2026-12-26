@@ -4,7 +4,7 @@ Viper-TS checks that a TypeScript function meets a contract that you write. It p
 
 To install it, see [README.md](../README.md) and [toolchain.md](toolchain.md). It runs on Linux x64 only. The toolchain is pinned but not qualified yet.
 
-There are seventeen capabilities: `scalar.bool`, `scalar.bigint`, `scalar.number`, `scalar.string`, `scalar.tagged`, `heap.record`, `control.loop`, `call.closed`, `function.inferred-result`, `scalar.math`, `module.constant`, `function.value`, `scalar.number-bits`, `scalar.number-shift`, `scalar.bigint-bits`, `scalar.number-remainder` and `scalar.bigint-power`. A capability is open when each of its rules is qualified; `semantics/qualification.json` has the gate of each. What this document says about loops holds when `control.loop` is open, and what it says about calls when `call.closed` is open. What it says about strings holds when `scalar.string` is open, and about values that can be `null` or `undefined` when `scalar.tagged` is open. `scalar.string`, `scalar.tagged`, `function.inferred-result`, `scalar.math`, `module.constant`, `function.value`, `scalar.number-bits`, `scalar.number-shift`, `scalar.bigint-bits`, `scalar.number-remainder` and `scalar.bigint-power` are closed in this version. A target that needs a closed capability ends with `UNSUPPORTED` and a message such as `the capability scalar.number is closed: its rules are not qualified, see semantics/qualification.json`. No setting opens a capability.
+There are eighteen capabilities: `scalar.bool`, `scalar.bigint`, `scalar.number`, `scalar.string`, `scalar.tagged`, `heap.record`, `control.loop`, `call.closed`, `function.inferred-result`, `scalar.math`, `module.constant`, `function.value`, `scalar.number-bits`, `scalar.number-shift`, `scalar.bigint-bits`, `scalar.number-remainder`, `scalar.bigint-power` and `scalar.builtins`. A capability is open when each of its rules is qualified; `semantics/qualification.json` has the gate of each. What this document says about loops holds when `control.loop` is open, and what it says about calls when `call.closed` is open. What it says about strings holds when `scalar.string` is open, and about values that can be `null` or `undefined` when `scalar.tagged` is open. `scalar.string`, `scalar.tagged`, `function.inferred-result`, `scalar.math`, `module.constant`, `function.value`, `scalar.number-bits`, `scalar.number-shift`, `scalar.bigint-bits`, `scalar.number-remainder`, `scalar.bigint-power` and `scalar.builtins` are closed in this version. A target that needs a closed capability ends with `UNSUPPORTED` and a message such as `the capability scalar.number is closed: its rules are not qualified, see semantics/qualification.json`. No setting opens a capability.
 
 ## Example
 
@@ -165,7 +165,7 @@ A number is written as the 16 lowercase hexadecimal digits of its 64 bits, for e
 
 A `number` is the exact 64-bit value that JavaScript uses. A contract holds for every value of the type, also NaN, Infinity and `-0`, unless `requires` excludes it.
 
-The names `NaN` and `Infinity` and functions such as `Number.isNaN` cannot be used. Write instead:
+While `scalar.builtins` is closed, the names `NaN` and `Infinity` and functions such as `Number.isNaN` cannot be used (see "Built-ins of `Number` and `Object`"). Write instead:
 
 | Meaning | Write |
 |---|---|
@@ -562,6 +562,16 @@ A body, a clause and an invariant may name a module constant, of the file of the
 - **Names:** a parameter or a local variable of the same name wins. In a clause `result` and `old` never name a constant.
 
 The claim of a target lists its constants with their values, so another value is another claim. A reader of a bundle holds each name to its place in the saved source; the value is what `reproduce` checks, which reads the source again. And the receipt has the assumption `module-resolution`, see "Calls". Replay runs such files: a `const` statement with literals runs nothing.
+
+### Built-ins of `Number` and `Object`
+
+This holds when `scalar.builtins` is open. `scalar.builtins` is closed in this version.
+
+A body and a clause can use `NaN`, `Infinity`, `Number.MAX_SAFE_INTEGER`, `Number.isNaN(x)`, `Number.isFinite(x)`, `Number.isInteger(x)`, `Number.isSafeInteger(x)` and `Object.is(a, b)`. A predicate is false for a value that is not a number. `Object.is` compares two numbers as SameValue does: NaN is NaN, and `0` is not `-0`. On two bigints, booleans, strings or records it is `===`.
+
+The names have to be those of the library of the compiler: a parameter, a local, an import, a constant, a `declare global` or an added member of the same name is another thing. Another number of arguments, `...`, `?.`, `Number["isNaN"]` and a predicate as a value are refused.
+
+`Number` and `Object` can be changed by any code of the project, so a target that uses one of them, itself or through a callee, has the project searched, as for `Math`. A use of the name as a value anywhere (also `x instanceof Object`), and any read of a member `constructor`, refuse the target with `Number may be changed at <file>:<line>` or the same for `Object`; `Number(x)` and `new Number(x)` change nothing. The receipt then has the assumption `intrinsic.number` or `intrinsic.object`. `NaN` and `Infinity` cannot be replaced, so they need no search and no assumption.
 
 ### Function values and default exports
 

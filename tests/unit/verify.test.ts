@@ -2818,3 +2818,89 @@ test("targets that together would give too long a receipt end one by one, and th
   assert.deepEqual(reasons, [...names.map((_, i) => (i < kept ? reasons[0] : "UNSUPPORTED_SYNTAX")), null]);
   assert.match(receipt.targets[kept]!.diagnostics[0]!.message, /more than 83886080 bytes in the receipt together/);
 });
+
+test("NaN and Infinity reach the program as the literals of their bits, and the claim names their rules", LIMIT, async (t) => {
+  const s = setup(t, { files: { "src/a.ts": "export function f(x: number): number { return x < 0 ? NaN : -Infinity; }\n" },
+    targets: [{ file: "src/a.ts", symbol: "f", ensures: ["result !== result || result === -Infinity"] }] });
+  const [first] = (await run(s.options)).receipt!.targets;
+  assert.equal(first!.status, "PROVED", JSON.stringify(first));
+  assert.deepEqual(first!.claim!.features.filter((feature) => feature.startsWith("global-") || feature === "scalar.builtins"),
+    ["global-infinity", "global-nan", "scalar.builtins"]);
+  assert.equal(first!.claim!.profile, "m5");
+  const program = readFileSync(join(s.options.out, "targets/0/program.vpr"), "utf8");
+  assert.match(program, /js_bits64\(9221120237041090560\)/);
+  assert.match(program, /js_bits64\(9218868437227405312\)/);
+  const closed = new Set([...ALL_CAPABILITIES].filter((id) => id !== "scalar.builtins"));
+  const [refused] = (await run({ ...setup(t, { files: { "src/a.ts": "export function f(): number { return NaN; }\n" },
+    targets: [{ file: "src/a.ts", symbol: "f", ensures: [] }] }).options, openCapabilities: closed })).receipt!.targets;
+  assert.deepEqual([refused!.status, refused!.diagnostics[0]!.message],
+    ["UNSUPPORTED", "the capability scalar.builtins is closed: its rules are not qualified, see semantics/qualification.json"]);
+});
+
+test("a clause that names NaN or Infinity is refused while the gate is closed", LIMIT, async (t) => {
+  const closed = new Set([...ALL_CAPABILITIES].filter((id) => id !== "scalar.builtins"));
+  const s = setup(t, { files: { "src/a.ts": "export function f(x: number): number { return x; }\n" },
+    targets: [{ file: "src/a.ts", symbol: "f", requires: ["x < Infinity"], ensures: [] }] });
+  const [refused] = (await run({ ...s.options, openCapabilities: closed })).receipt!.targets;
+  assert.deepEqual([refused!.status, refused!.diagnostics[0]!.message],
+    ["UNSUPPORTED", "the capability scalar.builtins is closed: its rules are not qualified, see semantics/qualification.json"]);
+});
+
+test("the predicates of Number are functions of the program, on a number and on a tagged value", LIMIT, async (t) => {
+  const source = "export function f(x: number, y: number | undefined): boolean {\n  return Number.isSafeInteger(x) && Number.isNaN(y) && x <= Number.MAX_SAFE_INTEGER;\n}\n";
+  const s = setup(t, { files: { "src/a.ts": source },
+    targets: [{ file: "src/a.ts", symbol: "f", requires: ["Number.isFinite(x)"], ensures: ["Number.isInteger(x) || !result"] }] });
+  const [first] = (await run(s.options)).receipt!.targets;
+  assert.equal(first!.status, "PROVED", JSON.stringify(first));
+  const program = readFileSync(join(s.options.out, "targets/0/program.vpr"), "utf8");
+  for (const call of [/js_number_is_safe_integer\(v0_x\)/, /js_number_is_nan_tagged\(\w+, v1_y\)/, /js_number_is_finite\(v0_x\)/, /domain JSBuiltins/]) assert.match(program, call);
+  const assumed = first!.claim!.assumptions.find(({ id }) => id === "intrinsic.number");
+  assert.match(assumed!.text, /^`Number` and the functions that the target takes from it/);
+  assert.match(first!.claim!.assumptions.find(({ id }) => id === "trusted-tools")!.text, /semantics\/builtins\.vpr/);
+});
+
+const CHANGES_NUMBER: Record<string, string> = {
+  "an assignment of the global": "(globalThis as any).Number = 1;",
+  "an assignment of a member": "(Number as any).isNaN = () => true;",
+  "defineProperty": "Object.defineProperty(Number, 'isNaN', { value: () => true });",
+  "Number as a value": "export const n: unknown = Number;",
+  "prototype": "export const p: object = Number.prototype;",
+  "constructor of a literal": "export const c: Function = (0).constructor;",
+  "constructor by a key": "export const c: unknown = ({})['constructor'];",
+  "constructor in a pattern": "export const { constructor: C } = 5;",
+  "constructor of a variable": "interface HasMaker { constructor: Function }\nconst x: HasMaker = 5;\nexport const c = x.constructor;",
+  "constructor of a parameter": "export interface HasMaker { constructor: Function }\nexport const c = (x: HasMaker) => x.constructor;",
+  "constructor of Object(1)": "export const c: unknown = Object(1).constructor;",
+  "constructor of the prototype": "export const c: unknown = Number.prototype.constructor;",
+};
+for (const [name, change] of Object.entries(CHANGES_NUMBER)) {
+  test(`a target that uses a member of Number is refused: ${name}`, LIMIT, async (t) => {
+    const s = setup(t, { files: { "src/a.ts": "export function f(x: number): boolean { return Number.isNaN(x); }\n", "src/b.ts": `export {};\n${change}\n` },
+      targets: [{ file: "src/a.ts", symbol: "f", ensures: [] }] });
+    const [first] = (await run(s.options)).receipt!.targets;
+    assert.equal(first!.status, "UNSUPPORTED", JSON.stringify(first));
+    assert.match(first!.diagnostics[0]!.message, /^Number may be changed at src\/b\.ts:/);
+  });
+}
+
+test("Number(x), new Number(x) and reads of its members change nothing", LIMIT, async (t) => {
+  const s = setup(t, { files: { "src/a.ts": "export function f(x: number): boolean { return Number.isNaN(x); }\n",
+    "src/b.ts": "export const a = Number('1') + Number.parseInt('2');\nexport const b: object = new Number(1);\n" },
+    targets: [{ file: "src/a.ts", symbol: "f", ensures: [] }] });
+  const [first] = (await run(s.options)).receipt!.targets;
+  assert.equal(first!.status, "PROVED", JSON.stringify(first));
+});
+
+test("Object.is is SameValue on numbers, compares tags and payloads, and needs an unchanged Object", LIMIT, async (t) => {
+  const source = "export function f(x: number, m: number | undefined, a: bigint): boolean {\n  return Object.is(x, -0) || Object.is(m, x) || Object.is(a, 1n);\n}\n";
+  const s = setup(t, { files: { "src/a.ts": source }, targets: [{ file: "src/a.ts", symbol: "f", ensures: ["result === result && (Object.is(x, x) || !result)"] }] });
+  const [first] = (await run(s.options)).receipt!.targets;
+  assert.equal(first!.status, "PROVED", JSON.stringify(first));
+  const program = readFileSync(join(s.options.out, "targets/0/program.vpr"), "utf8");
+  for (const text of [/js_object_is_number\(v0_x, /, /js_object_is_number\(\w+, v0_x\)|js_object_is_number\(v1_m, v0_x\)/, /function js_object_is_number\(/]) assert.match(program, text);
+  assert.ok(first!.claim!.assumptions.some(({ id }) => id === "intrinsic.object"));
+  const changed = setup(t, { files: { "src/a.ts": source, "src/b.ts": "export {};\n(Object as any).is = () => true;\n" },
+    targets: [{ file: "src/a.ts", symbol: "f", ensures: [] }] });
+  const [refused] = (await run(changed.options)).receipt!.targets;
+  assert.match(refused!.diagnostics[0]!.message, /^Object may be changed at src\/b\.ts:2$/);
+});

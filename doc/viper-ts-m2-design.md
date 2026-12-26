@@ -571,7 +571,7 @@ M2 adds 42 cases, so the manifest had 100. It now has 157: 4 more written cases,
 |---|---|---|
 | `reject-number-remainder` | `return (r %= y)`, the assignment used as a value. Until `%` on `number` got its rules: `return x % y`, `UNSUPPORTED_TYPE` | `UNSUPPORTED_SYNTAX` |
 | `reject-number-condition` | `return x ? 1 : 2` | `UNSUPPORTED_TYPE` |
-| `reject-number-nan-name` | `return x < 0 ? NaN : x` | `UNSUPPORTED_SYNTAX` |
+| `reject-number-nan-name` | `return x < 0 ? Number.NaN : x`; the global `NaN` is a built-in (`viper-ts-builtins-design.md`) | `UNSUPPORTED_SYNTAX` |
 | `reject-number-literal-digits` | `return x + 9007199254740993.00001` | `UNSUPPORTED_SYNTAX` |
 | `reject-number-separator-infinity` | The parameter is named `Infinity`. `return 1_0e400`. `tsconfig.json` has no `target`. | `UNSUPPORTED_SYNTAX` |
 | `reject-number-literal-start` | The file starts with `const MAX=1e18;`, without a comment before it. The function is `return x`. | `UNSUPPORTED_SYNTAX` |

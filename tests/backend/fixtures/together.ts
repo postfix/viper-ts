@@ -17,10 +17,12 @@ const bits = readFileSync(new URL('../../../semantics/bits.vpr', import.meta.url
 const power = readFileSync(new URL('../../../semantics/power.vpr', import.meta.url), 'utf8');
 const remainder = readFileSync(new URL('../../../semantics/remainder.vpr', import.meta.url), 'utf8');
 const axiomAt = remainder.indexOf('// Number::remainder.');
-// The narrowing functions, those of Math, of the bit operators and of the bigint shifts, each of which a program has only if it uses it.
 const shifts = readFileSync(new URL('../../../semantics/bigint-shift.vpr', import.meta.url), 'utf8');
-const narrowing = [...(readFileSync(new URL('../../../semantics/tagged.vpr', import.meta.url), 'utf8') + math + bits + shifts + power + remainder.slice(0, axiomAt))
-  .matchAll(/^function (\w+)\([^]*?^}\n/gm)].map((found) => [found[1]!, found[0]] as const)
+const builtins = readFileSync(new URL('../../../semantics/builtins.vpr', import.meta.url), 'utf8');
+const domainOf = (file: string) => file.slice(0, file.indexOf('\nfunction ') + 1);
+const functionsOf = (text: string) => [...text.matchAll(/^function (\w+)\([^]*?^}\n/gm)].map((found) => [found[1]!, found[0]] as const);
+// The narrowing functions and helpers, each of which a program includes only if it uses it.
+const narrowing = functionsOf(readFileSync(new URL('../../../semantics/tagged.vpr', import.meta.url), 'utf8') + math + bits + shifts + power + remainder.slice(0, axiomAt) + builtins)
   .concat([['js_num_rem', remainder.slice(axiomAt)]]);
 
 export interface Together {
@@ -39,8 +41,8 @@ const fieldsOf = (text: string) => [...text.matchAll(/^field (\w+): \w+$/gm)].ma
  */
 export function together(programs: FunctionIr[], edit = (method: string, _fn: FunctionIr) => method): Together {
   const emitted = programs.map((fn) => emitProgram(fn));
-  const front = [prelude, strings, lengths, math.slice(0, math.indexOf('\nfunction ') + 1),
-    bits.slice(0, bits.indexOf('\nfunction ') + 1), remainder.slice(0, remainder.indexOf('\nfunction ') + 1)].filter((one) => emitted.some((program) => program.text.includes(one)));
+  const front = [prelude, strings, lengths, domainOf(math), domainOf(bits), domainOf(remainder), domainOf(builtins)]
+    .filter((one) => emitted.some((program) => program.text.includes(one)));
   const used = narrowing.filter(([name]) => emitted.some((program) => program.text.includes(`${name}(`)));
   let text = `${front.map((one) => `${one}\n`).join('')}${semantics}\n${used.map(([, body]) => `${body}\n`).join('')}`;
   const fields = new Map<string, string>();

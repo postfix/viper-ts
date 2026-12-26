@@ -312,6 +312,11 @@ function parameterAssumptions(
 // (M4 design "Assumptions"). `loops` names each loop by file and line, and `more` counts those not named.
 // Design "A changed Math": what the search of the project leaves open.
 const INTRINSIC_MATH = "`Math` and the functions that the target takes from it are those of ECMAScript whenever the target runs. If other code replaces one of them, the proof does not hold. The TypeScript source files that the compiler loads for the project, without those in `node_modules`, were searched for uses of `Math` and of the global object by name or by type. Not searched: JavaScript files, packages, files that the compiler does not load, code made from text (`eval`, `Function`), values of type `any` or `unknown`, the global object where its type does not say so, such as `this` in a function or the target of an event, and the program that loads the project.";
+// The same for `Number`, whose constructor can be reached without its name.
+const INTRINSIC_NUMBER = INTRINSIC_MATH.replaceAll("`Math`", "`Number`")
+  .replace("values of type `any` or `unknown`", "values of type `any` or `unknown`, through which the constructor can be reached, a property read by a computed key");
+const INTRINSIC_OBJECT = INTRINSIC_NUMBER.replaceAll("`Number`", "`Object`");
+const TRUSTED_BUILTINS = "The same holds for the meaning of semantics/builtins.vpr";
 // Added to trusted-tools for such a target.
 const TRUSTED_MATH = "The same holds for the meaning of semantics/math.vpr";
 // Added for a target with a bitwise operator or a shift on numbers.
@@ -320,7 +325,10 @@ const TRUSTED_BITS = "The same holds for the meaning of semantics/bits.vpr, Z3's
 const TRUSTED_REMAINDER = "The same holds for the postconditions of js_num_rem in semantics/remainder.vpr, which the proof takes as given and does not prove, and for Z3's bvurem and its fp.to_ieee_bv";
 const BIT_FEATURES: ReadonlySet<string> = new Set(["scalar.number-bits", "scalar.number-shift"]);
 
-export interface Closure { loops: readonly string[]; more?: number; imports: boolean; constants?: boolean; called?: boolean; math?: boolean; bits?: boolean; remainder?: boolean }
+export interface Closure {
+  loops: readonly string[]; more?: number; imports: boolean; constants?: boolean; called?: boolean; math?: boolean;
+  bits?: boolean; remainder?: boolean; number?: boolean; object?: boolean;
+}
 const MAX_LOOPS_NAMED = 100;
 
 export interface ClosureMember { file: string; symbol: string; claim?: Pick<Claim, "constants" | "invariants" | "callees"> & { features?: readonly string[] } | undefined }
@@ -332,6 +340,8 @@ export function closureOf(index: number, member: (index: number) => ClosureMembe
   let more = 0;
   let imports = false;
   let math: boolean = false;
+  let number: boolean = false;
+  let object: boolean = false;
   let constants: boolean = false;
   let called: boolean = false;
   let bits: boolean = false;
@@ -354,6 +364,12 @@ export function closureOf(index: number, member: (index: number) => ClosureMembe
     math ||= found.claim?.features?.includes("scalar.math") === true;
     bits ||= found.claim?.features?.some((feature) => BIT_FEATURES.has(feature)) === true;
     remainder ||= found.claim?.features?.includes("scalar.number-remainder") === true;
+    // One pass: a receipt that has not passed its checks can list any number of features.
+    for (const feature of found.claim?.features ?? []) {
+      math ||= feature === "scalar.math";
+      number ||= feature.startsWith("number-");
+      object ||= feature.startsWith("object-is-");
+    }
     const invariants = found.claim?.invariants ?? [];
     const named = invariants.slice(0, MAX_LOOPS_NAMED - loops.length);
     for (const { loop } of named) loops.push(`${found.file}:${loop.startLine} in ${found.symbol}`);
@@ -361,14 +377,15 @@ export function closureOf(index: number, member: (index: number) => ClosureMembe
     for (const { target } of found.claim?.callees ?? []) walk(target);
   };
   walk(index);
-  return { loops, more, imports, ...(constants ? { constants } : {}), ...(called ? { called } : {}), ...(math ? { math } : {}), ...(bits ? { bits } : {}), ...(remainder ? { remainder } : {}) };
+  return { loops, more, imports, ...(constants ? { constants } : {}), ...(called ? { called } : {}), ...(math ? { math } : {}),
+    ...(bits ? { bits } : {}), ...(remainder ? { remainder } : {}), ...(number ? { number } : {}), ...(object ? { object } : {}) };
 }
 
 // The contract of a function, as the claim of a caller links it.
 export const contractDigestOf = ({ inputDomain, preconditions, postconditions, effects, constants }: Claim) =>
   sha256(Buffer.from(stableStringify({ inputDomain, preconditions, postconditions, effects, ...(constants && { constants }) })));
 
-function closureAssumptions({ loops, more = 0, imports, constants, called, math }: Closure): Assumption[] {
+function closureAssumptions({ loops, more = 0, imports, constants, called, math, number, object }: Closure): Assumption[] {
   const found: Assumption[] = [];
   const own = (id: string, text: string) => found.push({ id, text, source: "viper-ts", origin: "verifier" });
   if (loops.length > 0) {
@@ -384,6 +401,8 @@ function closureAssumptions({ loops, more = 0, imports, constants, called, math 
       `and nothing changes how modules are loaded${constants || called ? early : ""}`);
   }
   if (math) own("intrinsic.math", INTRINSIC_MATH);
+  if (number) own("intrinsic.number", INTRINSIC_NUMBER);
+  if (object) own("intrinsic.object", INTRINSIC_OBJECT);
   return found;
 }
 
@@ -400,6 +419,7 @@ export function assumptionsOf(
     ...(closure.bits ? [TRUSTED_BITS] : []),
     ...(closure.remainder ? [TRUSTED_REMAINDER] : []),
   ];
+  if (closure.number || closure.object) trusted.push(TRUSTED_BUILTINS);
   return [
     ...ASSUMPTIONS.map((assumption) =>
       (records && assumption.id === "typed-callers" ? { ...assumption, text: TYPED_RECORD_CALLERS }

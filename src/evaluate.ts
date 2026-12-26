@@ -32,8 +32,15 @@ export const isNegativeExponent = ({ name, message }: { name: string; message: s
 
 // The functions of Math as they are when the verifier starts: a replayed function can replace them.
 const { abs, sqrt, floor, ceil, trunc, round, sign, max, min } = Math;
+const { is: sameValue } = Object;
+const { isNaN: isNaNumber, isFinite: isFiniteNumber, isInteger, isSafeInteger } = Number;
 const MATH: Record<string, (x: number) => number> = {
   "Math.abs": abs, "Math.sqrt": sqrt, "Math.floor": floor, "Math.ceil": ceil, "Math.trunc": trunc, "Math.round": round, "Math.sign": sign,
+};
+
+// The predicates of Number, taken at the same time. They do not convert: of `null` or `undefined` they are false.
+const PREDICATES: Record<string, (x: unknown) => boolean> = {
+  "Number.isNaN": isNaNumber, "Number.isFinite": isFiniteNumber, "Number.isInteger": isInteger, "Number.isSafeInteger": isSafeInteger,
 };
 
 const MAX_BITS = 1_048_576;
@@ -144,6 +151,8 @@ function power(x: bigint, e: bigint): bigint | undefined {
 
 function binary(operator: Exclude<BinaryOperator, "&&" | "||">, a: Operand, b: Operand): Concrete | undefined {
   if (operator === "===") return a === b;
+  // Records, `null` and `undefined` are the values that `===` compares here.
+  if (operator === "Object.is") return sameValue(a, b);
   if (operator === "!==") return a !== b;
   if (typeof a === "number") return numberBinary(operator, a, b as number);
   // `+` is the only operator left on two strings.
@@ -247,6 +256,8 @@ export function evaluate(expression: Expression, environment: Environment, work:
       // The minus of a bigint and of a number; TypeScript has no type for "either of the two".
       if (expression.operator === "!") return !operand;
       if (expression.operator === "~") return ~(operand as number);
+      const predicate = PREDICATES[expression.operator];
+      if (predicate) return predicate(operand);
       return expression.operator === "-" ? -(operand as number) : MATH[expression.operator]!(operand as number);
     }
     case "conditional": {
