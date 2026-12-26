@@ -520,12 +520,12 @@ function neededByExpression(e: Expression, callees: FunctionIr["callees"]): Need
     case "binary": return all(e.left, e.right);
     case "conditional": return all(e.condition, e.whenTrue, e.whenFalse);
     case "field": return [{ kind: "read_effect", sourceSpan: e.span }];
-    case "allocate": return all(...e.fields.map(({ value }) => value));
+    case "allocate": return e.fields.flatMap(({ value }) => neededByExpression(value, callees));
     case "call": {
       const { fn } = callees[e.callee]!;
       const index = e.callee;
       return [
-        ...all(...e.arguments),
+        ...e.arguments.flatMap((argument) => neededByExpression(argument, callees)),
         ...fn.effects.map(({ id, parameter }): Needed =>
           ({ kind: "call_effect", sourceSpan: e.arguments[parameter]!.span, callee: { index, id } })),
         ...domainIds(fn).map((id): Needed => ({ kind: "call_requires", sourceSpan: e.span, callee: { index, id } })),
@@ -621,8 +621,8 @@ function dividing(e: Expression, clauseId?: string): Division[] {
       return [...inside, { ...found, sourceSpan: e.span }];
     }
     case "conditional": return all(e.condition, e.whenTrue, e.whenFalse);
-    case "allocate": return all(...e.fields.map(({ value }) => value));
-    case "call": return all(...e.arguments);
+    case "allocate": return e.fields.flatMap(({ value }) => dividing(value, clauseId));
+    case "call": return e.arguments.flatMap((argument) => dividing(argument, clauseId));
   }
 }
 

@@ -1202,7 +1202,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     const searches = new Map<Project, Parameters<typeof mathChangeIn>[0]>();
     const declared = new Map<Project, Set<number>>(projects.map((own) => [own, new Set<number>()]));
     for (const { own, source } of sources.values()) {
-      const names = source ? declaredNames(source) : [];
+      const names = source ? await declaredNames(source) : [];
       for (const symbol of names.length > 0 ? await own.checker.getSymbolAtLocation(names) : []) {
         if (symbol) declared.get(own)!.add(symbol.id);
       }
