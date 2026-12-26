@@ -178,6 +178,9 @@ const CHANGES: Record<string, string> = {
   'a key in an assignment pattern that can be a window': 'declare const o: { self: Window | null }; let self: unknown; ({ self } = o); export { self };',
   'the opener as a value': 'export const o = opener;',
   'the opener of the window': 'export const o = window.opener;',
+  // The type of the global object is found twice: what was passed on the way to it is not kept as none of it.
+  'a value of the type of the global object after another use of that type':
+    'export const a = window.innerWidth; declare function view(): Window; export const v = view();',
   // Programs of the review of 73f9be6: the global object as this or as the target of an event, under a type of
   // the project that declares Math.
   'this of a function that is called through the global object':
@@ -317,6 +320,10 @@ const branching = (levels: number) => ['const u0 = { p: { Math: 1 } };', ...Arra
 
 const BOUNDED: Record<string, [string, number]> = {
   'nested types': [`export type A = number${'[]'.repeat(DEPTH)};`, DEPTH],
+  // `@ts-ignore` lets `declare` stand inside `declare`, which TS1038 refuses otherwise.
+  'nested declared namespaces': [`export {};\n${'// @ts-ignore\ndeclare namespace self {\n'.repeat(300)}${'}'.repeat(300)}`, 300],
+  'a chain of interfaces of the global object': [Array.from({ length: 300 }, (_, i) =>
+    `interface W${i} extends ${i ? `W${i - 1}` : 'Window'} {} declare const w${i}: W${i}; export const v${i} = typeof w${i};`).join('\n'), 1000],
   'casts around the global object': [`export const t = typeof (window${' as Window'.repeat(DEPTH)});`, DEPTH],
   'this under many blocks': [`${'{ typeof this; '.repeat(DEPTH)}${'}'.repeat(DEPTH)}`, 3 * DEPTH],
   'reads of Math under many patterns': [`export const a = ${'['.repeat(DEPTH)}${'Math.PI, '.repeat(DEPTH)}${']'.repeat(DEPTH)};`, 4 * DEPTH],
