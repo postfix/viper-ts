@@ -2,7 +2,7 @@
 // contract (design "Replay eligibility" and "Replay").
 import { isDeepStrictEqual } from "node:util";
 import { baseOf, type Nullish } from "../values.ts";
-import { NO_CONTAINER, type Start } from "./invocations.ts";
+import { NOT_RUN, type Start } from "./invocations.ts";
 import { setImmediate } from "node:timers/promises";
 import { API } from "typescript/async";
 import {
@@ -444,10 +444,10 @@ export async function replayTarget(options: ReplayOptions): Promise<ReplayReport
   const unavailable = (problem: string): ReplayReport => ({ replay: { status: "unavailable" }, inputs, outcomes, problem });
   const failed = (problem: string): ReplayReport => ({ replay: { status: "failed" }, inputs, outcomes, problem });
   const unconfined = (problem: string) => ({ ...failed(problem), confinementFailure: problem });
-  if (!run && !options.broken) return unavailable(NO_CONTAINER);
+  if (!run && !options.broken) return unavailable("Replay needs a container program and its image");
   // M3 knows neither of the two. A run of another target without an imported file stays as it was.
   const inM4 = hasLoopOrCall(fn);
-  const notEligible = (reason: string) => unavailable(`Replay does not run this file: ${reason}`);
+  const notEligible = (reason: string) => unavailable(`${NOT_RUN}${reason}`);
   let modules: ReplayModules | undefined;
   let eligible: Eligibility | undefined;
   if (options.modules && importsFiles(options.target.node.getSourceFile())) {

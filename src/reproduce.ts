@@ -21,7 +21,7 @@ import {
   toolchainUsed, type LockFile,
 } from "./toolchain.ts";
 import type { CapabilityId } from "./frontend/capabilities.ts";
-import { invocationsDiffer, NO_CONTAINER, proofFor, type InvocationFile, type Repeat } from "./evidence/invocations.ts";
+import { invocationsDiffer, NOT_RUN, proofFor, type InvocationFile, type Repeat } from "./evidence/invocations.ts";
 import { verify, type Recorded, type VerifyOptions } from "./verify.ts";
 
 export interface Difference {
@@ -320,10 +320,11 @@ function confinementDifference(recorded: Bundle["receipt"]["confinement"], repea
 const unfinishedIn = (a: Bundle["receipt"], b: Bundle["receipt"]) => new Set(a.targets.flatMap(({ replay }, index) =>
   (lacking(replay?.status) && lacking(b.targets[index]?.replay?.status) ? [index] : [])));
 
-// The targets of a run whose record allows that its replay started the compiler: all but those that say that they
-// had no container program.
+// The targets of a run whose record is known to allow that its replay started the compiler: one that failed, and
+// one that the checks of the file refused. A diagnostic of another wording allows none. Where diagnostics were left
+// out for the size of the bundle, the record cannot say, so it allows one.
 const mayCompile = ({ targets }: Bundle["receipt"]) => new Set(targets.flatMap(({ replay, diagnostics }, index) =>
-  (replay?.status === "unavailable" && diagnostics.some(({ message }) => message.startsWith(NO_CONTAINER)) ? [] : [index])));
+  (replay?.status === "failed" || diagnostics.some((one) => one.message.startsWith(NOT_RUN) || isLeftOutNote(one)) ? [index] : [])));
 
 const startsOf = ({ files }: Bundle) => readStrict<InvocationFile>(files.get("invocations.json"));
 
