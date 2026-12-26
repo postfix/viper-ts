@@ -1569,6 +1569,16 @@
    "id": "false-max",
    "sha256": "8aba5d95a76ab5be3c4e30ff0f5a5ce9f0d9937bc4027c0f4590fe3394e5501c",
    "reason": "Add five probed loop quantifier cases"
+  },
+  {
+   "id": "manifest",
+   "sha256": "c3bd68735c323be6291f9deb6fcf1e0f0dc83ab9bf873bb2de3e54e059e6a495",
+   "reason": "Add probed true-search case with index-integrality lemma"
+  },
+  {
+   "id": "true-search",
+   "sha256": "a5e330e7486ae6bb30d438a064e083be49f2c946e42a8d7fc440c74c49114895",
+   "reason": "Add probed true-search case with index-integrality lemma"
   }
  ]
 }
