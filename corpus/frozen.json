@@ -1449,6 +1449,11 @@
    "id": "false-number-is-nan-tagged",
    "sha256": "aba39d02df3564f6c389a8b721c217c06d00f665b6b18f98a08479b47741acac",
    "reason": "built-ins: three true cases also reject a wrong translation, and a predicate on a value that can be undefined (R-SEM-01)"
+  },
+  {
+   "id": "manifest",
+   "sha256": "a64fca556ce23fa0f1d089643ec7117e6c4202233fd95348dce2e3fcb76f5e69",
+   "reason": "built-ins: the records of the pair for a value that can be undefined (R-SEM-01)"
   }
  ]
 }
