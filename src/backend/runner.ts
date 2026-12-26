@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import { environment, type Start } from "../evidence/invocations.ts";
 import { JsonInputError, loadSchema, parseJson } from "../json.ts";
 import { run, type RunResult } from "../process.ts";
-import { portableMessage } from "../terminal.ts";
+import { portableMessage, refusal } from "../terminal.ts";
 
 export interface RunnerInput {
   javaPath: string;
@@ -113,11 +113,16 @@ function judge(ran: RunResult, file: ResultFile): Pick<RunnerRun, "outcome" | "r
   const unusable = (outcome: Outcome, failure: string) => ({ outcome, result: null, failure });
   if (ran.ended === "timeout") return unusable("timeout", "The runner was stopped at its time limit");
   if (ran.ended === "output_limit") return unusable("internal_error", "The runner wrote too much output");
+  const how = ran.exitCode === null ? `signal ${ran.signal}` : `exit code ${ran.exitCode}`;
+  const refused = () => refusal(Buffer.concat([ran.stdout, ran.stderr]));
   if (ran.exitCode !== 0 && ran.exitCode !== 3) {
-    const how = ran.exitCode === null ? `signal ${ran.signal}` : `exit code ${ran.exitCode}`;
-    return unusable("internal_error", `The runner ended with ${how}`);
+    const why = refused();
+    return unusable("internal_error", `The runner ended with ${how}${why ? `: ${why}` : ""}`);
   }
   if (file.result !== null) return { outcome: file.result.outcome, result: file.result, failure: null };
+  // A thread that was refused also ends Java as a full heap does.
+  const why = refused();
+  if (why) return unusable("internal_error", `The runner ended with ${how}: ${why}`);
   return unusable(ran.exitCode === 3 && file.bytes === null ? "out_of_memory" : "internal_error", file.problem!);
 }
 
@@ -182,7 +187,7 @@ export async function runRunner(input: RunnerInput): Promise<RunnerRun> {
       const what = spawnFailed ? "Java cannot be started (javaPath in the host configuration)" : "The runner could not run";
       return {
         outcome: "internal_error", result: null, resultBytes: null,
-        failure: `${what}: ${portableMessage(error)}`,
+        failure: `${what}: ${refusal(error) ?? portableMessage(error)}`,
         exitCode: null, elapsedMs: Math.round(performance.now() - started), budget, options, log: Buffer.alloc(0), start,
       };
     }
@@ -224,13 +229,14 @@ export async function probeRunner(
         // As for a run: the runner stops when its input closes.
         ran = await run({ program, args, cwd: folder, timeoutMs, maxOutputBytes: MAX_OUTPUT_BYTES, stdin: "open" });
       } catch (error) {
-        return `${name}: ${portableMessage(error)}`;
+        return `${name}: ${refusal(error) ?? portableMessage(error)}`;
       }
       if (ran.ended === "timeout") return `${name}: no end within ${timeoutMs / 1000} s`;
       if (good(ran)) return undefined;
       const how = ran.exitCode === null ? `signal ${ran.signal}` : `exit code ${ran.exitCode}`;
       const said = ran.stderr.toString().split("\n").find((line) => line.trim() !== "");
-      return `${name}: ${how}${said === undefined ? "" : `: ${short(said.trim())}`}`;
+      const refused = refusal(Buffer.concat([ran.stdout, ran.stderr]));
+      return `${name}: ${how}${refused ? `: ${refused}` : said === undefined ? "" : `: ${short(said.trim())}`}`;
     };
     return await why("Java and the runner JAR do not start", javaPath, javaArguments(folder, runnerJarPath),
       (ran) => ran.exitCode === 1 && ran.stderr.includes("requirement failed: usage: --input "))

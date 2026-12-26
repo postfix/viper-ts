@@ -502,6 +502,8 @@ Only the proof time is a setting.
 
 The limit of work counts operations, not seconds, so it ends at the same place on every computer. Only very large contracts, or clauses that compute with numbers of many thousand digits, reach it. When the search for an input stops there, the target is `INCONCLUSIVE` / `PRECONDITION_INHABITATION_UNKNOWN`; make the preconditions smaller, or give an input in the witness file. A witness that needs more work than the limit is not used, and a message names it. A replay that cannot check all its inputs or results, and finds no violation, is `failed`. A result that is too much work for its postconditions is no violation of them; an access that the effects do not allow still is one. A bundle made before these limits existed can give `mismatch` in `reproduce` when its witness needs more work.
 
+When the system refuses Java a thread, a process or memory, as at a limit of tasks, or refuses to start the compiler, the failure says `the system refused a new thread, process or memory`. What a compiler that has started writes to standard error is discarded, so when the system refuses it a thread the failure says only that the compiler process ended. With no free tasks at all, Node can wait for ever while it starts, before any code of Viper-TS runs, and no limit of Viper-TS can end it then. A caller that runs Viper-TS automatically should set a time limit of its own.
+
 ## Before you share a bundle
 
 **A bundle contains your source code.** Look through it before you send it to anyone. To pass on results without the source, send the file that `report` writes instead. A bundle reveals:
