@@ -249,6 +249,10 @@ const GATED = [
     source: "export function abs(x: bigint | null): bigint | null {\n  return x;\n}\n" },
   { closed: "scalar.math", by: "a rule", reasonCode: "UNSUPPORTED_SYNTAX", ensures: [], at: "Math.abs(x)",
     source: "export function abs(x: number): number {\n  return Math.abs(x);\n}\n" },
+  { closed: "scalar.number-bits", by: "a rule", reasonCode: "UNSUPPORTED_SYNTAX", ensures: [], at: "x & 1",
+    source: "export function abs(x: number): number {\n  return x & 1;\n}\n" },
+  { closed: "scalar.number-shift", by: "a rule", reasonCode: "UNSUPPORTED_SYNTAX", ensures: [], at: "x >>> 1",
+    source: "export function abs(x: number): number {\n  return x >>> 1;\n}\n" },
   // The advice stays beside the gate.
   { closed: "function.inferred-result", by: "an unwritten result type", reasonCode: "UNSUPPORTED_TYPE", ensures: [],
     at: "export function abs(x: bigint) {\n  return x;\n}", advice: ["the result type must be written"],

@@ -4,7 +4,7 @@ Viper-TS checks that a TypeScript function meets a contract that you write. It p
 
 To install it, see [README.md](../README.md) and [toolchain.md](toolchain.md). It runs on Linux x64 only. The toolchain is pinned but not qualified yet.
 
-There are eleven capabilities: `scalar.bool`, `scalar.bigint`, `scalar.number`, `scalar.string`, `scalar.tagged`, `heap.record`, `control.loop`, `call.closed`, `function.inferred-result`, `scalar.math` and `module.constant`. A capability is open when each of its rules is qualified; `semantics/qualification.json` has the gate of each. What this document says about loops holds when `control.loop` is open, and what it says about calls when `call.closed` is open. What it says about strings holds when `scalar.string` is open, and about values that can be `null` or `undefined` when `scalar.tagged` is open. `scalar.string`, `scalar.tagged`, `function.inferred-result`, `scalar.math` and `module.constant` are closed in this version. A target that needs a closed capability ends with `UNSUPPORTED` and a message such as `the capability scalar.number is closed: its rules are not qualified, see semantics/qualification.json`. No setting opens a capability.
+There are thirteen capabilities: `scalar.bool`, `scalar.bigint`, `scalar.number`, `scalar.string`, `scalar.tagged`, `heap.record`, `control.loop`, `call.closed`, `function.inferred-result`, `scalar.math`, `module.constant`, `scalar.number-bits` and `scalar.number-shift`. A capability is open when each of its rules is qualified; `semantics/qualification.json` has the gate of each. What this document says about loops holds when `control.loop` is open, and what it says about calls when `call.closed` is open. What it says about strings holds when `scalar.string` is open, and about values that can be `null` or `undefined` when `scalar.tagged` is open. `scalar.string`, `scalar.tagged`, `function.inferred-result`, `scalar.math` and `module.constant` are closed in this version. A target that needs a closed capability ends with `UNSUPPORTED` and a message such as `the capability scalar.number is closed: its rules are not qualified, see semantics/qualification.json`. No setting opens a capability.
 
 ## Example
 
@@ -566,6 +566,12 @@ This holds when `function.inferred-result` is open. `function.inferred-result` i
 A function without a written result type is accepted when it has at least one `return` with a value, every `return` expression has the same type, and that type is `bigint`, `boolean`, `number` or `string` (a `string` also needs `scalar.string`). Every path must still return, and a caller has the inferred type. Where TypeScript infers a type predicate (`x is bigint`), Viper-TS does not take it: the result is a `boolean`, and a caller has to prove what it narrows.
 
 Refused with `UNSUPPORTED_TYPE`, `the result type must be written`: returns of two types, a `null`, `undefined` or nullable return, and a record. Async functions and generators stay refused. A literal union gives no domain to an inferred result: it is a `string`.
+
+## Bitwise operators and shifts
+
+This holds when `scalar.number-bits` (`&`, `|`, `^`, `~`) or `scalar.number-shift` (`<<`, `>>`, `>>>`) is open. `scalar.number-bits` and `scalar.number-shift` are closed in this version, where a target that uses one of these operators ends with `UNSUPPORTED`.
+
+The operators and their compound assignments are supported on two `number` values, as ECMAScript defines them: each operand is converted to 32 bits, and the count of a shift is its low 5 bits. On `bigint` they are not supported.
 
 ## Before you share a bundle
 

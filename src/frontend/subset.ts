@@ -144,6 +144,9 @@ const OPERATORS = new Map<SyntaxKind, string>([
   [SyntaxKind.GreaterThanGreaterThanGreaterThanToken, '>>>'],
 ]);
 
+// The operators that convert their operands to 32 bits.
+const BIT_OPERATORS = new Set(['&', '|', '^', '~', '<<', '>>', '>>>']);
+
 type Reject = (node: Node, message: string) => void;
 
 /** What the check of an expression needs; function bodies and contract clauses share that check. */
@@ -338,7 +341,9 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
     const found = ruleFor(syntax, bases);
     if (found && bases.some((base, i) => base !== kinds[i])) narrow();
     if (!found) {
-      context.rejectType(node, `${first.id} does not accept ${kinds.map(words).join(' and ')}`);
+      // The bit operators and shifts on bigint have no rule yet: that is the operator, not the types.
+      if (BIT_OPERATORS.has(syntax!) && bases.includes('bigint')) context.reject(node, `the operator ${syntax} on bigint values is not supported`);
+      else context.rejectType(node, `${first.id} does not accept ${kinds.map(words).join(' and ')}`);
       return undefined;
     }
     context.used.add(found.rule.id, node);
@@ -970,6 +975,7 @@ function checkUpdate(
   const found = ruleFor(operator, kinds);
   if (found && [type, other].some((of) => kindOf(of) !== baseKind(of))) walk.used.add('narrow', expression);
   if (!found) {
+    if (BIT_OPERATORS.has(operator) && kinds.includes('bigint')) return walk.reject(at, `the operator ${token} is not supported`);
     const first = rules.find((rule) => rule.syntax === operator && rule.signatures.some((s) => s.operands.length === 2))!;
     return walk.rejectType(expression, `${first.id} does not accept ${kinds.map(words).join(' and ')}`);
   }

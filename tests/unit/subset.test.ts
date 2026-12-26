@@ -1185,7 +1185,6 @@ test('a refused statement or a misplaced literal says what is supported', LIMIT,
 // `++`, `--` and compound assignments on a type that their operator does not take, and on a const. TypeScript
 // reports most of these too: this check keeps its own refusal (doc/viper-ts-updates-design.md).
 const UPDATE_REFUSALS: [body: string, reasonCode: string, span: string, message: string][] = [
-  ['let z = 1; z >>>= 1; return 0n;', 'UNSUPPORTED_SYNTAX', 'z >>>= 1;', 'the operator >>>= is not supported'],
   ['let q = a.open; q++; return 0n;', 'UNSUPPORTED_TYPE', 'q++', '++ needs a bigint or a number, not a boolean'],
   ['a.open--; return 0n;', 'UNSUPPORTED_TYPE', 'a.open--', '-- needs a bigint or a number, not a boolean'],
   ['let c = a; c++; return 0n;', 'UNSUPPORTED_TYPE', 'c++', '++ needs a bigint or a number, not a record'],
@@ -1320,7 +1319,7 @@ const REFUSED: [string, 'UNSUPPORTED_SYNTAX' | 'UNSUPPORTED_TYPE' | 'UNSUPPORTED
   ...['!x', 'x && y', 'x || y']
     .map((e): [string, 'UNSUPPORTED_TYPE', string] => [e, 'UNSUPPORTED_TYPE', num(`const a = ${e}; return x;`)]),
   ['a number condition', 'UNSUPPORTED_TYPE', num('if (x) { return x; } return y;')],
-  ...['x ** y', '+x', '++x', '--x', 'x++', 'x--', 'x == y', 'x != y', 'x & y', 'x | y', 'x ^ y', '~x', 'x << y', 'x >> y', 'x >>> y',
+  ...['x ** y', '+x', '++x', '--x', 'x++', 'x--', 'x == y', 'x != y',
     'Object.is(x, y)', 'Number.isNaN(x)', 'Number.MAX_VALUE', 'Math.abs(x)', 'NaN', 'Infinity']
     .map((e): [string, 'UNSUPPORTED_SYNTAX', string] => [e, 'UNSUPPORTED_SYNTAX', num(`const a = ${e}; return x;`)]),
   // As a value: as a statement of its own, `x += y` is accepted (doc/viper-ts-updates-design.md).

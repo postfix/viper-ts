@@ -5,6 +5,8 @@ import { test } from 'node:test';
 import { clauseEnvironment, evaluate } from '../../src/evaluate.ts';
 import type { BinaryOperator, Expression } from '../../src/lower/ir.ts';
 import { emitProgram } from '../../src/silver/emit.ts';
+import { rules } from '../../src/lower/lower.ts';
+import { EDGES, randomNumbers } from '../backend/fixtures/bit-values.ts';
 import { lower } from './fixtures/lowered.ts';
 import { checked } from './helpers/loops.ts';
 
@@ -60,15 +62,18 @@ test('each compound form on a number counts under its own ID and that of the ope
   }
 });
 
-test('on bigint the operators and their compound forms stay refused', LIMIT, async (t) => {
+test('on bigint the operators and their compound forms stay refused, by name', LIMIT, async (t) => {
   // TypeScript itself refuses `>>>` on bigint.
   for (const [value] of ACCEPTED.filter(([value]) => !value.includes('>>>'))) {
     const found = await checked(t, body(value, 'bigint'), {}, {});
-    assert.match(found.rejections.map((one) => one.message).join(), /does not accept bigint/, value);
+    const operator = /[~&|^<>]+/.exec(value)![0];
+    assert.deepEqual(found.rejections.map((one) => [one.reasonCode, one.message]),
+      [['UNSUPPORTED_SYNTAX', `the operator ${operator} on bigint values is not supported`]], value);
   }
   for (const [token] of COMPOUND.filter(([token]) => token !== '>>>=')) {
     const found = await checked(t, statements(`r ${token} y;`, 'bigint'), {}, {});
-    assert.match(found.rejections.map((one) => one.message).join(), /does not accept bigint/, token);
+    assert.deepEqual(found.rejections.map((one) => [one.reasonCode, one.message]),
+      [['UNSUPPORTED_SYNTAX', `the operator ${token} is not supported`]], token);
   }
 });
 
@@ -91,4 +96,33 @@ test('a program holds the functions of its bit operators, with those that they c
   const other = emitProgram(plain!);
   assert.deepEqual(other.members.slice(0, -1), []);
   assert.doesNotMatch(other.text, /BitVec 32|js_to_int32/);
+});
+
+// The conversion of semantics/bits.vpr, step by step in Node: the cases of its exponent against ToInt32, on the
+// edges and on random numbers. Silicon is held to the same in tests/backend/operators-prelude.test.ts.
+function fromBits(x: number): number {
+  if (Number.isNaN(x)) return 0;
+  const view = new DataView(new ArrayBuffer(8));
+  view.setFloat64(0, x);
+  const word = view.getBigUint64(0);
+  const e = (word >> 52n) & 2047n;
+  const m = (word & 4503599627370495n) | 4503599627370496n;
+  const low = e >= 1075n ? (e >= 1107n ? 0n : BigInt.asUintN(64, m << (e - 1075n))) : (e >= 1023n ? m >> (1075n - e) : 0n);
+  const magnitude = Number(BigInt.asIntN(32, low));
+  return (word >= 2n ** 63n ? -magnitude : magnitude) | 0;
+}
+
+test('the cases of the exponent give ToInt32, on the edges and on random numbers', () => {
+  for (const x of [...EDGES, ...randomNumbers(200_000, 7)]) assert.equal(fromBits(x), x | 0, String(x));
+});
+
+test('the rules of the bit operators use functions of bits.vpr, and each domain function there is used', () => {
+  const text = bits();
+  const domain = [...text.matchAll(/^ {2}function (js_\w+)\([^()]*\): \w+ interpretation "[^"]+"$/gm)].map((found) => found[1]!);
+  const bodies = [...text.matchAll(/^function (js_\w+)\(/gm)].map((found) => found[1]!);
+  const used = rules.filter((rule) => rule.capability === 'scalar.number-bits' || rule.capability === 'scalar.number-shift')
+    .flatMap((rule) => rule.viper?.match(/js_\w+/g) ?? []);
+  assert.deepEqual([...used, 'js_to_int32', 'js_int32_magnitude'].sort(), [...bodies].sort());
+  const code = text.slice(text.indexOf('\nfunction '));
+  for (const name of domain) assert.ok(code.includes(`${name}(`), name);
 });
