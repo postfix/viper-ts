@@ -335,7 +335,12 @@ const concreteFields = (fields: Record<string, Value>) =>
 // The elements of an array of an input, or of a heap, which has its own length and can have holes.
 function concreteElements(object: InputObject | HeapObject): (Concrete | undefined)[] {
   if (Array.isArray(object.elements)) return object.elements.map(concrete);
-  const list = new Array<Concrete>("length" in object ? object.length : 0);
+  const list: Concrete[] = [];
+  // An index far behind the others makes the list sparse; the length alone would take 8 bytes for each index.
+  if ("length" in object && object.length > 0) {
+    list[object.length - 1] = JS_NULL;
+    delete list[object.length - 1];
+  }
   for (const [index, value] of Object.entries(object.elements ?? {})) list[Number(index)] = concrete(value);
   return list;
 }

@@ -455,10 +455,15 @@ function* judged(fn: FunctionIr, limit: number): Generator<undefined, Slot[]> {
 
 const prepared = new WeakMap<FunctionIr, Slot[]>();
 
+// Whether the tuples of the parameters have more elements than an input can: then no candidate could be used,
+// and none is built.
+const tooLong = ({ parameters }: FunctionIr) =>
+  parameters.reduce((sum, { length }) => sum + (length ?? 0), 0) > MAX_ELEMENTS;
+
 // judged() with a turn of the event loop at each yield: a signal is handled from the event loop. candidates()
 // then takes these lists. Without this call it makes the same ones in one go.
 export async function prepareCandidates(fn: FunctionIr, limit = WORK_BUDGET): Promise<void> {
-  if (prepared.has(fn)) return;
+  if (prepared.has(fn) || tooLong(fn)) return;
   const steps = judged(fn, limit);
   let step = steps.next();
   for (; !step.done; step = steps.next()) await setImmediate();
@@ -508,17 +513,31 @@ function* choices(lengths: readonly number[]): Generator<readonly number[]> {
   }
 }
 
-// Every way in which `count` reference parameters can be the same object: the first gets 0, and each next one a
-// number from 0 to one more than the greatest before it. The greatest list comes first. It gives the same array
-// each time, and it does not recurse, because a function can have thousands of parameters.
-function* aliasCases(count: number): Generator<readonly number[]> {
+// What the objects of a reference parameter are: two parameters can be one object only of one representation,
+// and two tuples only of one length. An array of any length and a tuple can be one.
+interface Shape { type: string; length?: number }
+
+// Every way in which the reference parameters can be the same object: the first gets 0, and each next one a
+// number from 0 to one more than the greatest before it, of an object that it can be. The greatest list comes
+// first. It gives the same array each time, and it does not recurse, because a function can have thousands of
+// parameters.
+export function* aliasCases(shapes: readonly Shape[]): Generator<readonly number[]> {
+  const count = shapes.length;
   const objects = Array.from({ length: count }, (_, i) => i);
+  // Whether the parameter can be the object with those before it that are. A wrong beginning is left at once:
+  // made and refused afterwards, such cases would neither count to the limit of candidates nor end in time.
+  const joins = (at: number, object: number) => shapes.every(({ type, length }, i) => i >= at || objects[i] !== object ||
+    (type === shapes[at]!.type && (length === undefined || shapes[at]!.length === undefined || length === shapes[at]!.length)));
   for (;;) {
     yield objects;
     let at = count - 1;
-    while (at > 0 && objects[at] === 0) at--;
+    let next = -1;
+    for (; at > 0; at--) {
+      for (next = objects[at]! - 1; next >= 0 && !joins(at, next); next--);
+      if (next >= 0) break;
+    }
     if (at <= 0) return;
-    objects[at]! -= 1;
+    objects[at] = next;
     let greatest = 0;
     for (let i = 0; i <= at; i++) greatest = Math.max(greatest, objects[i]!);
     for (let i = at + 1; i < count; i++) objects[i] = ++greatest;
@@ -528,16 +547,17 @@ function* aliasCases(count: number): Generator<readonly number[]> {
 // The inputs of a target with record or array parameters. A slot is a scalar parameter, one modeled field of a
 // record parameter, or the length or one element of an array parameter. An input that was already given is left out.
 function* objectCandidates(fn: FunctionIr): Generator<Input> {
+  if (tooLong(fn)) return;
   const slots = slotsOf(fn);
   const lists = slots.map(({ list }) => list);
   // What the objects of each reference parameter are: two parameters can be one object only of one representation.
-  const shapes = fn.parameters.filter(({ type }) => type === "record" || isArray(type)).map(({ type }) => type);
+  const shapes = fn.parameters.filter(({ type }) => type === "record" || isArray(type))
+    .map(({ type, length }): Shape => ({ type: String(type), ...(length !== undefined && { length }) }));
   const given = new Set<string>();
 
   // The input of one choice of values and one alias case, or nothing when it was given before or when the two
   // parameters of one array differ in their length.
   function* input(at: readonly number[], cases: readonly number[]): Generator<Input> {
-    if (cases.some((number, i) => shapes[i] !== shapes[cases.indexOf(number)])) return;
     const objects: ({ fields: Map<string, Value> } | { length: number; elements: Value[] })[] = [];
     // The positions that count: a shared object takes a part from the first parameter that has it.
     const used: number[] = [];
@@ -599,9 +619,9 @@ function* objectCandidates(fn: FunctionIr): Generator<Input> {
     earlier.taken.add(list[at]!);
     return at;
   });
-  for (const cases of aliasCases(shapes.length)) yield* input(different, cases);
+  for (const cases of aliasCases(shapes)) yield* input(different, cases);
   for (const at of choices(lists.map((list) => list.length))) {
-    for (const cases of aliasCases(shapes.length)) yield* input(at, cases);
+    for (const cases of aliasCases(shapes)) yield* input(at, cases);
   }
 }
 

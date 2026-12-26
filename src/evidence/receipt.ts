@@ -696,9 +696,15 @@ export function effectObligationsFit(
   const fits = (kind: ObligationKind, expected: typeof effects) => isDeepStrictEqual(
     obligations.filter((o) => o.kind === kind).map((o) => o.clauseId).sort(), expected.map(({ id }) => id).sort());
   const sets = new Set<string>();
+  // The first parameter of a name is the one that an effect means.
+  const places = new Map<string, Claim["inputDomain"][number]>();
+  for (const parameter of domain) {
+    const { name } = parameter;
+    if (!places.has(name)) places.set(name, parameter);
+  }
   const returned = effects.filter(({ root, elements }) => {
     if (!elements) return true;
-    const parameter = domain.find(({ name }) => name === root);
+    const parameter = places.get(root);
     const type = parameter?.type === "array" ? parameter.element : root;
     return !sets.has(type) && sets.add(type) !== undefined;
   });
@@ -741,7 +747,9 @@ function checkParts({ target, status, reasonCode, claim, obligations, backend, n
 function effectsProblem({ effects, inputDomain }: Claim): string | null {
   // The fields of each record parameter. The first parameter of a name is the one that an effect means.
   const fields = new Map<string, ReadonlySet<string>>();
+  const types = new Map<string, string>();
   for (const parameter of inputDomain) {
+    if (!types.has(parameter.name)) types.set(parameter.name, parameter.type);
     if (!fields.has(parameter.name)) {
       fields.set(parameter.name, new Set(parameter.type === "record" ? parameter.fields.map(({ name }) => name) : []));
     }
@@ -750,7 +758,7 @@ function effectsProblem({ effects, inputDomain }: Claim): string | null {
   for (const [i, { id, root, field, elements }] of effects.entries()) {
     if (id !== `effects[${i}]`) return "the IDs of the effects are not in order";
     if (elements) {
-      const array = inputDomain.find(({ name }) => name === root)?.type === "array";
+      const array = types.get(root) === "array";
       if (!array || field !== undefined) return `${id} of the effects names no elements of an array parameter`;
     } else if (field === undefined || !fields.get(root)?.has(field)) {
       return `${id} of the effects names no field of a record parameter`;

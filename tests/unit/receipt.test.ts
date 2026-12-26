@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
-import { ADDED_KINDS, assumptionsOf, PERMISSION_POLICY, exitCode, explained, obligationsFile, validateReceipt, type Obligation, type ObligationKind, type ReasonCode, type Receipt, type Status, type TargetResult } from "../../src/evidence/receipt.ts";
+import { ADDED_KINDS, assumptionsOf, effectObligationsFit, PERMISSION_POLICY, exitCode, explained, obligationsFile, validateReceipt, type Obligation, type ObligationKind, type ReasonCode, type Receipt, type Status, type TargetResult } from "../../src/evidence/receipt.ts";
 import { fileListDigest } from "../../src/hash.ts";
 import { stableStringify } from "../../src/json.ts";
 import { loadSchema } from "../../src/json.ts";
@@ -1894,4 +1894,13 @@ test('a target with an array trusts the meaning of its three semantics files', (
   const [trusted] = assumptionsOf('a.ts', [], [], [], { loops: [], imports: false }, false, true)
     .filter(({ id }) => id === 'trusted-tools');
   assert.ok(trusted!.text.includes('The same holds for the meaning of semantics/array.vpr, semantics/element.vpr and semantics/index.vpr, with the facts that relate array keys to numbers'), trusted!.text);
+});
+
+test("effectObligationsFit looks at each array parameter a few times, not once for each effect on elements", () => {
+  const n = 2000;
+  const domain = Array.from({ length: n }, (_, i) => watched({ name: `a${i}`, type: "array" as const, element: "bigint" as const }, ["name"]));
+  const effects = domain.map((_, i) => ({ id: `effects[${i}]`, root: `a${i}`, elements: true as const, mode: "write" as const }));
+  reads = 0;
+  effectObligationsFit([{ kind: "permission_return", clauseId: "effects[0]" }], effects, domain);
+  assert.ok(reads <= 8 * n, `${reads} reads`);
 });

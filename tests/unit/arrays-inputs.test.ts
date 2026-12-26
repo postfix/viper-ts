@@ -7,7 +7,7 @@ import { loadSchema } from '../../src/json.ts';
 import { checkInput, inputText, type Input } from '../../src/evidence/input.ts';
 import { readCounterexample } from '../../src/evidence/model.ts';
 import { traceFunction, traceTarget } from '../../src/evidence/trace.ts';
-import { candidates } from '../../src/evidence/witness.ts';
+import { aliasCases, candidates } from '../../src/evidence/witness.ts';
 import { emitProgram, modelParameters } from '../../src/silver/emit.ts';
 import { textProblem } from '../../src/silver/text.ts';
 import { numberText, type Value } from '../../src/values.ts';
@@ -170,4 +170,39 @@ test('the candidates have the lengths that a clause names, and elements that fit
     for (const input of candidates(fn!)) found ||= satisfies(fn!.requires, input);
     assert.ok(found, requires.join());
   }
+});
+
+test('the alias cases join only parameters that can be one array', () => {
+  const joined = (shapes: Parameters<typeof aliasCases>[0]) => {
+    let made = 0;
+    for (const cases of aliasCases(shapes)) {
+      assert.ok(++made <= 100, 'more alias cases than there are');
+      for (const [i, object] of cases.entries()) {
+        const first = shapes[cases.indexOf(object)]!;
+        assert.deepEqual([shapes[i]!.type, shapes[i]!.length], [first.type, first.length], cases.join());
+      }
+    }
+    return made;
+  };
+  // Twelve tuples of as many lengths are twelve arrays.
+  assert.equal(joined(Array.from({ length: 12 }, (_, i) => ({ type: 'number[]', length: i + 1 }))), 1);
+  // Two types of two parameters each: each pair is one object or two.
+  assert.equal(joined(['bigint[]', 'number[]', 'bigint[]', 'number[]'].map((type) => ({ type }))), 4);
+});
+
+test('a tuple longer than an input can hold has no candidates', LIMIT, async () => {
+  const [fn] = await lower(`export function f(t: [${Array(1311).fill('boolean').join(', ')}]): boolean { return true; }`,
+    [{ symbol: 'f' }]);
+  assert.equal(candidates(fn!).next().done, true);
+});
+
+// The list of an array with a written index far behind its others: the length alone must not cost 8 bytes each.
+test('a heap with a very long array takes memory for its elements, not for its length', () => {
+  const input: Input = { arguments: [ref('o0')], objects: [array('o0')] };
+  const length = 33_554_431;
+  const before = process.memoryUsage().heapUsed;
+  const [made] = argumentsOf(input, [{ id: 'o0', length, elements: { [length - 1]: big(1) } }]);
+  const taken = process.memoryUsage().heapUsed - before;
+  assert.equal((made as unknown as { current: unknown[] }).current.length, length);
+  assert.ok(taken < 50_000_000, `${taken} bytes`);
 });
