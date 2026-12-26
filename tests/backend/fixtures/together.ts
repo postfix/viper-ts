@@ -13,7 +13,7 @@ const prelude = readFileSync(new URL('../../../semantics/number.vpr', import.met
 const strings = readFileSync(new URL('../../../semantics/string.vpr', import.meta.url), 'utf8');
 const lengths = readFileSync(new URL('../../../semantics/length.vpr', import.meta.url), 'utf8');
 const math = readFileSync(new URL('../../../semantics/math.vpr', import.meta.url), 'utf8');
-const arrays = ['array', 'index'].map((name) => readFileSync(new URL(`../../../semantics/${name}.vpr`, import.meta.url), 'utf8'));
+const arrays = ['array', 'index', 'quantifier'].map((name) => readFileSync(new URL(`../../../semantics/${name}.vpr`, import.meta.url), 'utf8'));
 const elements = readFileSync(new URL('../../../semantics/element.vpr', import.meta.url), 'utf8');
 // The narrowing functions, those of Math and those that read elements, each of which a program has only if it uses it.
 const narrowing = [...(readFileSync(new URL('../../../semantics/tagged.vpr', import.meta.url), 'utf8') + math + elements)
