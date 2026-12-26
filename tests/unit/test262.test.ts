@@ -162,7 +162,8 @@ test('the files of the pinned commit that apply to a scalar rule have a case', (
   assert.equal(files.filter((one: { file: string }) => /language\/(types\/boolean|expressions\/grouping)\//.test(one.file)).length, 14);
   const found = inputs();
   const listed = (rule: string) => entryOf(found.rules.find((one) => one.id === rule)!, found).test262.files.join(' ');
-  assert.match(listed('return'), /block-scope\/return-from\/block-let\.js/);
+  const returns = ['return', 'return-boolean', 'return-number'].map(listed).join(' ');
+  assert.match(returns, /block-scope\/return-from\/block-let\.js/);
   assert.match(listed('literal-boolean'), /types\/boolean\/S8\.3_A3\.js/);
   assert.match(listed('not'), /types\/boolean\/S8\.3_A3\.js/);
 });

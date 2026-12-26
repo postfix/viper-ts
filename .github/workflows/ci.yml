@@ -17,6 +17,9 @@ env:
   Z3_ZIP_SHA256: 32c7377026733c9d7b33c21cd77a68f50ba682367207b031a6bfd80140a8722f
   NODE_URL: https://nodejs.org/dist/v24.24.0/node-v24.24.0-linux-x64.tar.xz
   NODE_SHA256: e18f625c59096773a08eabc889e41a9b44a265478ca3ad36441b66f8216dde17
+  # Builds confine/confine.c (R-SEC-03). The build must give the hash in toolchain.lock.json.
+  ZIG_URL: https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz
+  ZIG_SHA256: 3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
 
 jobs:
   unit:
@@ -38,6 +41,15 @@ jobs:
           echo "$RUNNER_TEMP/node/bin" >> "$GITHUB_PATH"
       - name: Check Node against the lock file
         run: echo "$(jq -r .tools.node.sha256 toolchain.lock.json)  $(command -v node)" | sha256sum -c -
+      # The unit tests build viper-confine with it, and compare its hash with the lock file.
+      - name: Install zig
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL -o zig.tar.xz "$ZIG_URL"
+          echo "$ZIG_SHA256  zig.tar.xz" | sha256sum -c -
+          mkdir zig
+          tar -xJf zig.tar.xz -C zig --strip-components=1
+          echo "VIPER_TS_ZIG=$RUNNER_TEMP/zig/zig" >> "$GITHUB_ENV"
       - run: npm ci
       - run: npm run build
       - run: npm run test:unit
@@ -119,7 +131,7 @@ jobs:
           image=$(jq -r .replayImage toolchain.lock.json)
           podman pull "$image"
           docker pull "$image"
-      - name: Install the JDK, Z3 and the runner JAR, and write the host configuration
+      - name: Install the JDK, Z3, the runner JAR and viper-confine, and write the host configuration
         run: .github/install-tools.sh
       - run: npm ci
       # The package of `npm pack`, installed outside the checkout, in a network namespace of its own.

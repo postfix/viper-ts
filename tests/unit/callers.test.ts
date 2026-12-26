@@ -5,13 +5,15 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { stripNodes } from "../../src/silver/map.ts";
 import type { Outcome, RunnerError, RunnerInput, RunnerRun } from "../../src/backend/runner.ts";
 import type { VerifyOptions } from "../../src/verify.ts";
 import type { CapabilityId } from "../../src/frontend/capabilities.ts";
 import { ALL_CAPABILITIES } from "./helpers/gates.ts";
+import { launcher } from "./launcher.ts";
 
 const { verify } = await import("../../src/verify.ts");
 const { readBundle } = await import("../../src/evidence/bundle.ts");
@@ -24,7 +26,9 @@ after(() => rmSync(root, { recursive: true, force: true }));
 const LIMIT = { timeout: 600_000 };
 
 // A runner that answers as Silicon would, with the outcome that `decide` gives for the member of a program.
-function standIn(decide: (member: string) => Outcome | undefined = () => undefined) {
+// "gave_up" and "canceled" stand for a failed proof on which Z3 gave up, and one that reached a resource limit.
+type Answer = Outcome | "gave_up";
+function standIn(decide: (member: string) => Answer | undefined = () => undefined) {
   // An error at the postcondition, at the position that Silicon gives: without the outermost parentheses. The
   // headers of the callees stand before the checked method.
   const refused = (program: string, member: string): RunnerError[] => program.split("\n").flatMap((line, n, all) =>
@@ -33,14 +37,16 @@ function standIn(decide: (member: string) => Outcome | undefined = () => undefin
       start: { line: n + 1, column: line.indexOf("(") + 2 }, end: { line: n + 1, column: line.length },
     }] : []));
   return async (input: RunnerInput): Promise<RunnerRun> => {
-    const program = readFileSync(input.programPath, "utf8");
+    const program = stripNodes(readFileSync(input.programPath, "utf8"));
     // Silicon does not check a method without a body, which is the header of a callee, `m<number>_<name>`.
     const members = [...program.matchAll(/^(?:method|function) (\w+)/gm)].map((found) => found[1]!).filter((name) => !/^m\d/.test(name));
     const precondition = program.includes("assert false");
-    const given = members.map(decide).find((one) => one !== undefined);
+    const answer = members.map(decide).find((one) => one !== undefined);
+    const given = answer === "gave_up" ? "verification_failure" : answer;
     const errors: RunnerError[] = precondition && given === undefined
       ? [{ kind: "assert.failed", reason: "assertion.false", member: members.at(-1)!, start: null, end: null, message: "" }]
-      : given === "verification_failure" && !precondition ? refused(program, members.at(-1)!) : [];
+      : given === "verification_failure" && !precondition ? refused(program, members.at(-1)!).map((error) =>
+        (answer === "gave_up" ? { ...error, reasonUnknown: "(incomplete (theory arithmetic))" } : error)) : [];
     const outcome = given ?? (errors.length > 0 ? "verification_failure" : "success");
     const budget = Math.ceil(input.timeoutMs / 1000);
     const options = ["--exhaleMode=1"];
@@ -50,6 +56,7 @@ function standIn(decide: (member: string) => Outcome | undefined = () => undefin
       : null;
     return {
       outcome, result, resultBytes: result && Buffer.from(JSON.stringify(result)), failure: answered ? null : outcome,
+      start: { program: "<javaPath>", arguments: ["-jar", "<runnerJar>", "--input", `<${basename(input.programPath)}>`], environment: {} },
       exitCode: answered ? 0 : null, elapsedMs: 5, budget, options, log: Buffer.from(`log of ${members.join()}`),
     };
   };
@@ -79,7 +86,7 @@ function setup(
   write("app/contracts.json", JSON.stringify({ schemaVersion: 1, targets: Object.keys(bodies).map((symbol) =>
     ({ file: "src/abs.ts", symbol, requires: requires[symbol] ?? [], ensures: ["result === x"], effects: [], invariants: [], ...over[symbol]?.(source) })) }));
   symlinkSync(join(REPOSITORY, "node_modules"), at("node_modules"));
-  const host = { schemaVersion: 1, javaPath: write("jdk/bin/java", "java"), runnerJarPath: write("runner.jar", "runner"), z3Path: write("z3", "z3") };
+  const host = { schemaVersion: 1, javaPath: write("jdk/bin/java", "java"), runnerJarPath: write("runner.jar", "runner"), z3Path: write("z3", "z3"), confinePath: launcher() };
   write("jdk/lib/modules", "modules");
   const real = JSON.parse(readFileSync(join(REPOSITORY, "toolchain.lock.json"), "utf8"));
   const lock = { ...real, tools: { ...real.tools,
@@ -167,6 +174,50 @@ test("a callee that runs out of time in one run only leaves the repeat undecided
   const differences = [{ target: 0, item: "resource_limit" }, { target: 1, item: "resource_limit" }];
   assert.deepEqual((await (await run()).repeat(late)).output, { result: "undecided", differences });
   assert.deepEqual((await (await run({ runner: late })).repeat()).output, { result: "undecided", differences });
+});
+
+const gaveUp = (name: string) => () => standIn((member) => (member === `m_${name}` ? "gave_up" : undefined));
+const endsAs = (name: string, answer: Answer) => () => standIn((member) => (member === `m_${name}` ? answer : undefined));
+
+test("a callee on which Z3 gave up makes its caller CALLEE_INCONCLUSIVE, and its repeat matches", LIMIT, async () => {
+  const run = setup(TWICE);
+  const { targets, repeat } = await run({ runner: gaveUp("g")() });
+  assert.deepEqual(reasons(targets), ["CALLEE_INCONCLUSIVE", "SOLVER_UNKNOWN", "PROVED"]);
+  const g = targets[1]!;
+  assert.deepEqual(g.obligations.filter(({ kind }) => kind === "postcondition").map(({ state, gaveUp }) => [state, gaveUp]), [["UNKNOWN", true]]);
+  // Replay was due. Without a container program it is unavailable.
+  assert.equal(g.replay!.status, "unavailable");
+  assert.deepEqual((await repeat(gaveUp("g")())).output, { result: "match", differences: [] });
+});
+
+// A function with a loop or a call is traced also after a give-up.
+test("a caller on which Z3 gave up is traced, and its repeat matches", LIMIT, async () => {
+  const run = setup(TWICE);
+  const { targets, repeat } = await run({ runner: gaveUp("f")() });
+  const f = targets[0]!;
+  assert.deepEqual([f.status, f.reasonCode, f.trace], ["INCONCLUSIVE", "SOLVER_UNKNOWN", { status: "nothing_found" }]);
+  assert.deepEqual((await repeat(gaveUp("f")())).output, { result: "match", differences: [] });
+});
+
+// M1 design "`reproduce`", "A target on which Z3 gave up in one of the two runs".
+test("a give-up in one run only is a mismatch beside a verdict, and undecided beside a time limit", LIMIT, async () => {
+  const run = setup({ f: "return x;" });
+  const results = async (recorded: () => ReturnType<typeof standIn>, repeated: () => ReturnType<typeof standIn>) => {
+    const { output } = await (await run({ runner: recorded() })).repeat(repeated());
+    return "differences" in output ? [output.result, output.differences.map(({ item }) => item).join()] : [JSON.stringify(output)];
+  };
+  const proved = () => standIn();
+  const gaveUpRun = gaveUp("f");
+  const rejectedRun = endsAs("f", "verification_failure");
+  const lateRun = endsAs("f", "timeout");
+  const found: unknown[] = [];
+  for (const other of [proved, rejectedRun, lateRun]) {
+    found.push(await results(gaveUpRun, other), await results(other, gaveUpRun));
+  }
+  // The give-up has a diagnostic with a position, which is a difference of the receipt.
+  const verdict = ["mismatch", "obligations,status,reasonCode,receipt"];
+  const limit = ["undecided", "resource_limit"];
+  assert.deepEqual(found, [verdict, verdict, verdict, verdict, limit, limit]);
 });
 
 test("a target that is not listed and a cycle are refused as calls that are not supported", LIMIT, async () => {
@@ -310,4 +361,48 @@ test("a repeat in which another callee runs out is undecided, and no mismatch", 
     result: "undecided",
     differences: [{ target: 0, item: "resource_limit" }, { target: 1, item: "resource_limit" }, { target: 2, item: "resource_limit" }],
   });
+});
+
+// R-VIP-02 and R-EVD-01: a callee has its closure obligation, and the resolved contract names it and each loop.
+test("a caller has one obligation for its callee, and its resolved contract has the callee and the loop", LIMIT, async () => {
+  const run = setup({ f: `g(x); ${LOOP} return x;`, g: "return x;" }, {}, [], { f: entry(LOOP, ["x <= 0n || x > 0n"]) });
+  const { targets, bundle } = await run();
+  const [f] = targets;
+  assert.deepEqual(reasons(targets), ["PROVED", "PROVED"]);
+  assert.deepEqual(f!.obligations.filter(({ kind }) => kind === "closure_callee").map(({ id, state }) => [id, state]),
+    [["closure_callee:0", "PROVED"]]);
+  const resolved = JSON.parse(bundle.files.get("targets/0/resolved-contract.json")!.toString());
+  assert.deepEqual(resolved.callees, f!.claim!.callees);
+  assert.equal(resolved.callees[0].symbol, "g");
+  assert.deepEqual(resolved.loops.map((one: { clauses: { expression: string }[] }) => one.clauses.map((clause) => clause.expression)),
+    [["(|| (<= x:bigint 0:bigint) (> x:bigint 0:bigint))"]]);
+});
+
+// The outputs that have no result differ in their other fields.
+const resultOf = (output: object) => ("result" in output ? output.result : undefined);
+
+// A time limit in one run says nothing about the bundle: undecided, never a mismatch.
+test("a callee or a replayed target that ran out of time in one run is undecided", LIMIT, async () => {
+  const pair = setup({ f: "return g(x);", g: "return x;" });
+  const late = await pair({ runner: standIn(times("g")) });
+  assert.deepEqual(reasons(late.targets), ["CALLEE_INCONCLUSIVE", "TIMEOUT"]);
+  assert.equal(resultOf((await late.repeat()).output), "undecided");
+  assert.equal(resultOf((await (await pair()).repeat(standIn(times("g")))).output), "undecided");
+
+  const single = setup({ f: "return x;" });
+  const replayed = await single({ runner: standIn(times("f")) });
+  assert.deepEqual(replayed.targets[0]!.replay, { status: "unavailable" });
+  assert.equal(resultOf((await replayed.repeat()).output), "undecided");
+  assert.equal(resultOf((await (await single()).repeat(standIn(times("f")))).output), "undecided");
+});
+
+// R-SEM-05: an obligation that no node of the program states must not reach a receipt.
+test("an obligation on a line without a node ends the target with INTERNAL_ERROR", LIMIT, async (t) => {
+  t.after(() => delete fault.program);
+  const run = setup({ f: "return x;" });
+  fault.program = (program) => ({ ...program, obligations: program.obligations.map((one) =>
+    ({ ...one, silverSpan: { ...one.silverSpan, startLine: 100_000, endLine: 100_000 } })) });
+  const { targets, bundle } = await run();
+  assert.deepEqual([targets[0]!.status, targets[0]!.reasonCode], ["TOOL_ERROR", "INTERNAL_ERROR"]);
+  assert.match(JSON.stringify(bundle.receipt.diagnostics), /on a line without a node/);
 });

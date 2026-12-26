@@ -33,6 +33,8 @@ export interface Rule {
   syntax: string | null;
   ecmascript: string;
   capability: CapabilityId;
+  /** The type of the value that the rule works on; null for a rule that reads no value. */
+  representation: Type | null;
   /** Of the rule's definition, see semantics/qualification.json. */
   digest: string;
   signatures: Signature[];
@@ -49,20 +51,24 @@ export const { rules } = parseJson<{ rules: Rule[] }>(
 /**
  * The rule of an expression that is not a variable, and its signature, which gives the type of the
  * expression. The syntax and the operand types select it. `resultType` is given for a literal and for a field
- * read, because their signatures differ only in the result.
+ * read, because their rules differ only in the result.
  */
 export function ruleFor(
   syntax: string | null, operandTypes: readonly Type[], resultType?: Type,
 ): { rule: Rule; signature: Signature } | undefined {
-  for (const rule of rules) {
-    if (rule.syntax !== syntax) continue;
-    const found = rule.signatures.filter(({ operands, result }) => operands.length === operandTypes.length &&
-      operands.every((type, i) => type === operandTypes[i]) && (resultType === undefined ? operands.length > 0 : result === resultType));
-    // Without the result, a rule whose signatures differ only in it selects none.
-    if (found.length === 1) return { rule, signature: found[0]! };
-  }
-  return undefined;
+  const found = rules.flatMap((rule) => (rule.syntax !== syntax ? [] : rule.signatures
+    .filter(({ operands, result }) => operands.length === operandTypes.length &&
+      operands.every((type, i) => type === operandTypes[i]) && (resultType === undefined ? operands.length > 0 : result === resultType))
+    .map((signature) => ({ rule, signature }))));
+  // Without the result, rules that differ only in it select none.
+  return found.length === 1 ? found[0] : undefined;
 }
+
+/**
+ * The ID of the rule of a statement, a field or a call on a value of this type. The rule has no signature
+ * that selects it. The bare ID is that of bigint.
+ */
+export const ruleOn = (base: string, type: Type): string => (type === 'bigint' ? base : `${base}-${type}`);
 
 function typeOfRule(syntax: string | null, operands: Expression[]): Type {
   const types = operands.map((operand) => operand.type);

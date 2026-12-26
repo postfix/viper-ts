@@ -86,7 +86,7 @@ function inputs(one: HeapCase, fn: FunctionIr): Input[] {
   return found;
 }
 
-const CASES = TRUE_CASES.filter(({ source }) => /export function f\(\w+: (Cell|Account|Left|Metres)/.test(source));
+const CASES = TRUE_CASES.filter(({ source }) => /export function f\(\w+: (Cell|Account|Left|Metres|Flag)/.test(source));
 let wrongNumber = 0;
 
 // The right and the wrong method of every input of one case.
@@ -120,13 +120,13 @@ const lowered = (async () => {
 })();
 
 test('every true case with one to three record parameters is here', () => {
-  assert.equal(CASES.length, 18);
+  assert.equal(CASES.length, 19);
 });
 
 test('Silicon proves what Node computes, in every alias case', LIMIT, async () => {
   const programs = (await lowered).flatMap(({ right }) => right);
-  // 18 cases, each alias case that their preconditions allow, two sets of values and both values of `p`.
-  assert.equal(programs.length, 72);
+  // 19 cases, each alias case that their preconditions allow, two sets of values and both values of `p`.
+  assert.equal(programs.length, 74);
   for (const [i, group] of compatible(programs).entries()) {
     const { text, obligations } = together(group);
     const got = await run(folder, `right${i}`, text);

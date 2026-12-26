@@ -1,0 +1,175 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "targets/<n>/resolved-contract.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "target",
+    "contractSha256",
+    "clauses",
+    "loops",
+    "inputDomain",
+    "effects",
+    "features",
+    "assumptions",
+    "callees"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "target": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "file",
+        "symbol"
+      ],
+      "properties": {
+        "file": {
+          "type": "string"
+        },
+        "symbol": {
+          "type": "string"
+        }
+      }
+    },
+    "contractSha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "clauses": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/clause"
+      }
+    },
+    "loops": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "loop",
+          "clauses"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "loop": {
+            "type": "object"
+          },
+          "clauses": {
+            "type": "array",
+            "items": {
+              "$ref": "#/definitions/clause"
+            }
+          }
+        }
+      }
+    },
+    "inputDomain": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "effects": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "root",
+          "field",
+          "mode",
+          "span"
+        ],
+        "properties": {
+          "span": {
+            "$ref": "#/definitions/position"
+          }
+        }
+      }
+    },
+    "features": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "assumptions": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    },
+    "callees": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    }
+  },
+  "definitions": {
+    "position": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "file",
+        "startByte",
+        "endByte",
+        "startUtf16",
+        "endUtf16"
+      ],
+      "properties": {
+        "file": {
+          "type": "string"
+        },
+        "startByte": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "endByte": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "startUtf16": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "endUtf16": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "clause": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "span",
+        "text",
+        "expression"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "span": {
+          "$ref": "#/definitions/position"
+        },
+        "text": {
+          "type": "string"
+        },
+        "expression": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

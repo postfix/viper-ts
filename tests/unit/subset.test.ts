@@ -6,9 +6,11 @@ import { after, test } from 'node:test';
 import { API } from 'typescript/async';
 import { SyntaxKind, type CallExpression, type FunctionDeclaration, type Identifier, type Node } from 'typescript/ast';
 import { checkFunction, type CalleeEntry } from '../../src/frontend/subset.ts';
+import { capabilitiesOf, isType, type CapabilityId } from '../../src/frontend/capabilities.ts';
 import { crashesCompiler } from '../../src/frontend/precheck.ts';
 import { loadSchema, parseJson } from '../../src/json.ts';
 import type { ValueType } from '../../src/values.ts';
+import { ALL_CAPABILITIES } from './helpers/gates.ts';
 import { at, checked, project } from './helpers/loops.ts';
 import { check as run } from './helpers/project.ts';
 
@@ -20,6 +22,7 @@ const COVERAGE: [string, string | null, string, string][] = [
   ['and', '&&', 'true-clamp', 'false-negated-and'],
   ['or', '||', 'true-clamp', 'false-or-as-and'],
   ['conditional', null, 'true-abs', 'false-abs-positive'],
+  ['conditional-boolean', null, 't262-true-conditional-boolean', 'false-boolean-literal'],
   ['negate', '-', 'true-abs', 'false-one-branch'],
   ['add', '+', 'true-assigned-parameter', 'false-assigned-parameter'],
   ['subtract', '-', 'true-negative-divisor', 'false-subtract'],
@@ -31,12 +34,22 @@ const COVERAGE: [string, string | null, string, string][] = [
   ['greater', '>', 'true-sign', 'false-abs-positive'],
   ['greater-equal', '>=', 'true-abs', 'false-subtract'],
   ['equal', '===', 'true-shadow', 'false-assigned-parameter'],
+  ['equal-boolean', '===', 't262-true-equality-boolean', 'false-or-as-and'],
   ['not-equal', '!==', 'true-short-circuit', 'false-not-equal'],
+  ['not-equal-boolean', '!==', 't262-true-equality-boolean', 'false-heap-boolean-write'],
   ['declare', null, 'true-shadow', 'false-dropped-assignment'],
+  ['declare-boolean', null, 't262-true-block-const', 'false-heap-boolean-write'],
+  ['declare-number', null, 't262-true-block-const', 'false-number-discount'],
+  ['declare-record', null, 'true-heap-local-alias', 'false-heap-old'],
   ['assign', null, 'true-assigned-parameter', 'false-dropped-assignment'],
+  ['assign-boolean', null, 't262-true-assignment', 'false-heap-boolean-write'],
+  ['assign-number', null, 't262-true-assignment', 'false-number-discount'],
+  ['assign-record', null, 'true-heap-reassigned-parameter', 'false-heap-fresh-write'],
   ['block', null, 'true-shadow', 'false-inner-variable'],
   ['if', null, 'true-clamp', 'false-clamp-unordered'],
   ['return', null, 'true-sign', 'false-early-return'],
+  ['return-boolean', null, 'true-short-circuit', 'false-or-as-and'],
+  ['return-number', null, 'true-number-abs', 'false-number-abs-nan'],
   ['literal-number', null, 'true-number-literals', 'false-number-decimal-sum'],
   ['conditional-number', null, 'true-number-abs', 'false-number-abs-nan'],
   ['negate-number', '-', 'true-number-negative-zero', 'false-number-negate-zero'],
@@ -51,20 +64,54 @@ const COVERAGE: [string, string | null, string, string][] = [
   ['equal-number', '===', 'true-number-nan-value', 'false-number-self-equal'],
   ['not-equal-number', '!==', 'true-number-nan', 'false-number-not-equal'],
   ['read-field', null, 'true-heap-update', 'false-heap-undeclared-read'],
+  ['read-field-boolean', null, 'true-heap-two-fields', 'false-heap-boolean-write'],
+  ['read-field-number', null, 'true-heap-number-frame', 'false-heap-zero-sign'],
   ['equal-record', '===', 'true-heap-guarded-read', 'false-heap-allocate-same'],
   ['not-equal-record', '!==', 'true-heap-fresh-identity', 'false-heap-distinct'],
   ['conditional-record', null, 'true-heap-conditional', 'false-heap-conditional'],
   ['write-field', null, 'true-heap-swap', 'false-heap-write-reader'],
+  ['write-field-boolean', null, 'true-heap-boolean-write', 'false-heap-boolean-write'],
+  ['write-field-number', null, 'true-heap-number-frame', 'false-heap-zero-sign'],
   ['allocate-record', null, 'true-heap-allocate', 'false-heap-allocate-same'],
+  ['initial-field', null, 'true-heap-allocate', 'false-heap-allocate-same'],
+  ['initial-field-boolean', null, 't262-true-heap-literal', 'false-heap-initial-boolean'],
+  ['initial-field-number', null, 't262-true-heap-literal', 't262-false-heap-equality'],
   ['while', null, 'true-loop-while', 'false-loop-off-by-one'],
   ['for', null, 'true-loop-for', 'false-loop-sum'],
   ['call', null, 'true-call-alias', 'false-call-alias'],
+  ['call-boolean', null, 't262-true-call-results', 'false-call-boolean'],
+  ['call-number', null, 'true-call-number', 'false-call-number'],
+  ['argument', null, 'true-call-alias', 'false-call-alias'],
+  ['argument-boolean', null, 'true-call-flag', 'false-call-boolean'],
+  ['argument-number', null, 'true-call-number', 'false-call-number'],
+  ['argument-record', null, 'true-call-alias', 'false-call-alias'],
   ['import-function', null, 'true-call-import', 'false-call-import'],
+  ['increment', '++', 'true-update-alias', 'false-update-alias'],
+  ['increment-number', '++', 'true-update-number', 'false-update-number'],
+  ['decrement', '--', 'true-update-countdown', 'false-update-integer-tokens'],
+  ['decrement-number', '--', 'true-update-tokens', 'false-update-number-tokens'],
+  ['add-assign', '+=', 'true-update-loop', 'false-update-loop'],
+  ['add-assign-number', '+=', 'true-update-tokens', 'false-update-number-tokens'],
+  ['subtract-assign', '-=', 'true-update-tokens', 'false-update-integer-tokens'],
+  ['subtract-assign-number', '-=', 'true-update-number', 'false-update-number-tokens'],
+  ['multiply-assign', '*=', 'true-update-division', 'false-update-integer-tokens'],
+  ['multiply-assign-number', '*=', 'true-update-number', 'false-update-number-tokens'],
+  ['divide-assign', '/=', 'true-update-division', 'false-update-division'],
+  ['divide-assign-number', '/=', 'true-update-number', 'false-update-number-tokens'],
+  ['remainder-assign', '%=', 'true-update-division', 'false-update-integer-tokens'],
+  ['and-assign', '&&=', 'true-update-logical', 'false-update-logical'],
+  ['or-assign', '||=', 'true-update-logical', 'false-update-logical'],
 ];
-const STATEMENT_RULES = ['declare', 'assign', 'block', 'if', 'return', 'write-field', 'allocate-record', 'while', 'for', 'call', 'import-function'];
+// The rules that no signature selects: those of the statements, fields written, literals of objects and calls.
+const STATEMENT_RULES = ['declare', 'declare-boolean', 'declare-number', 'declare-record', 'assign', 'assign-boolean', 'assign-number',
+  'assign-record', 'block', 'if', 'return', 'return-boolean', 'return-number', 'write-field', 'write-field-boolean', 'write-field-number',
+  'allocate-record', 'initial-field', 'initial-field-boolean', 'initial-field-number', 'while', 'for', 'call', 'call-boolean', 'call-number',
+  'argument', 'argument-boolean', 'argument-number', 'argument-record', 'import-function',
+  'increment', 'increment-number', 'decrement', 'decrement-number', 'add-assign', 'add-assign-number', 'subtract-assign', 'subtract-assign-number', 'multiply-assign', 'multiply-assign-number', 'divide-assign', 'divide-assign-number', 'remainder-assign', 'and-assign', 'or-assign'];
 
 interface Rule {
   id: string; syntax: string | null; ecmascript: string; viper: string | null; helper: string | null;
+  representation: string | null;
   signatures: { operands: string[]; result: string }[];
   cases: { true: string[]; false: string[] };
 }
@@ -73,6 +120,63 @@ const rulesFile = () => parseJson<{ rules: Rule[] }>(
   readFileSync(new URL('../../semantics/rules.json', import.meta.url)),
   { maxBytes: 1 << 20, validate: loadSchema('rules') },
 );
+
+// SPEC-DRAFT section 5: separate capability IDs for the operand representation. The representation of a
+// signature is that of the value it works on: the operands of an operator, and else the result. The bare ID
+// is that of bigint where a construct has more than one representation.
+function representationProblems(rules: Rule[]): string[] {
+  return rules.flatMap(({ id, syntax, representation, signatures }) => {
+    const others = signatures.map((s) => (syntax === null ? s.result : s.operands[0]!)).filter((of) => of !== representation);
+    const suffix = /-(bigint|boolean|number|record)$/.exec(id)?.[1];
+    const base = rules.some((other) => other.id.startsWith(`${id}-`) && /^-(boolean|number|record)$/.test(other.id.slice(id.length)));
+    return [
+      ...others.map((of) => `${id}: a signature on ${of}, not on ${representation}`),
+      ...(suffix !== undefined && suffix !== representation ? [`${id}: the representation is ${representation}`] : []),
+      ...(base && representation !== 'bigint' ? [`${id}: the bare ID is that of bigint`] : []),
+    ];
+  });
+}
+
+test('each rule ID has one operand representation', () => {
+  const { rules } = rulesFile();
+  assert.deepEqual(representationProblems(rules), []);
+  const changed = (id: string, change: (rule: Rule) => Partial<Rule>) =>
+    representationProblems(rules.map((rule) => (rule.id === id ? { ...rule, ...change(rule) } : rule)));
+  const two = changed('equal', (rule) =>
+    ({ signatures: [...rule.signatures, { operands: ['boolean', 'boolean'], result: 'boolean' }] }));
+  assert.deepEqual(two, ['equal: a signature on boolean, not on bigint']);
+  assert.deepEqual(changed('declare-number', () => ({ representation: 'bigint' })), ['declare-number: the representation is bigint']);
+  assert.deepEqual(changed('return', () => ({ representation: 'number' })), ['return: the bare ID is that of bigint']);
+});
+
+// SPEC-DRAFT section 5: a rule needs the capability of its representation. Those listed here need another one.
+const HEAP = ['heap.record', 'a field of an object: the object needs the capability of records, and the type of the value its own'] as const;
+const CALL = ['call.closed', 'a call or an argument: the construct is that of calls, and the type of the value needs its own'] as const;
+const OTHER_CAPABILITY: Record<string, readonly [capability: string, reason: string]> = {
+  'read-field': HEAP, 'read-field-boolean': HEAP, 'read-field-number': HEAP,
+  'write-field': HEAP, 'write-field-boolean': HEAP, 'write-field-number': HEAP,
+  'initial-field': HEAP, 'initial-field-boolean': HEAP, 'initial-field-number': HEAP,
+  call: CALL, 'call-boolean': CALL, 'call-number': CALL,
+  argument: CALL, 'argument-boolean': CALL, 'argument-number': CALL, 'argument-record': CALL,
+  'import-function': CALL,
+  block: ['scalar.bool', 'no value: it belongs to the first capability, with the other statement of every program, if'],
+  if: ['scalar.bool', 'no value of its own: its condition is a boolean'],
+  while: ['control.loop', 'no value: the construct is that of loops'],
+  for: ['control.loop', 'no value: the construct is that of loops'],
+};
+
+test('each rule ID needs the capability of its representation, or is listed with its reason', () => {
+  const OF: Record<string, string> = { bigint: 'scalar.bigint', boolean: 'scalar.bool', number: 'scalar.number', record: 'heap.record' };
+  const { rules } = rulesFile();
+  const found = rules.map(({ id, representation }) => [id, capabilitiesOf([id], []).capabilities.join(),
+    OTHER_CAPABILITY[id]?.[0] ?? OF[representation ?? '']]);
+  assert.deepEqual(found.filter(([, has, wanted]) => has !== wanted), []);
+  // No name of the list is left over, and none is listed that agrees with its representation anyway.
+  for (const [id, [capability, reason]] of Object.entries(OTHER_CAPABILITY)) {
+    const rule = rules.find((one) => one.id === id);
+    assert.ok(rule && reason && OF[rule.representation ?? ''] !== capability, id);
+  }
+});
 
 test('rules.json has the rules of the coverage table, with their cases and forms', () => {
   const { rules } = rulesFile();
@@ -181,6 +285,87 @@ const ACCEPTED: Record<string, string> = {
   'type alias': 'type Big = bigint; type Bit = boolean;\nexport function f(x: Big, p: Bit): Big { const q: Bit = p; return q ? x : -x; }',
   'narrowed variable': fn('let v: boolean = true; if (v) { v = false; } return v;', 'boolean'),
 };
+
+// The statements, fields and calls have no signature: the check of the source picks the ID by the type.
+test('a declaration, an assignment, a return and a field have the rule of the type of their value', LIMIT, async () => {
+  const num = 'interface N { n: number }\nexport function f(a: N, x: number): number { let y = x; y = a.n; a.n = y; return y; }';
+  assert.deepEqual((await check(num, { effects: [{ root: 'a', field: 'n' }], invariants: [] })).rules,
+    ['assign-number', 'declare-number', 'read-field-number', 'return-number', 'write-field-number']);
+  const bool = 'interface B { p: boolean }\nexport function f(a: B, q: boolean): boolean { let r = q; r = a.p; a.p = r; return r === q ? r : q; }';
+  assert.deepEqual((await check(bool, { effects: [{ root: 'a', field: 'p' }], invariants: [] })).rules,
+    ['assign-boolean', 'conditional-boolean', 'declare-boolean', 'equal-boolean', 'read-field-boolean', 'return-boolean',
+      'write-field-boolean']);
+  const record = 'interface C { n: bigint }\nexport function f(a: C, b: C): bigint { let c = a; c = b; return c.n; }';
+  assert.deepEqual((await check(record)).rules, ['assign-record', 'declare-record', 'read-field', 'return']);
+});
+
+// Passing an argument and setting an initial field are operations of their own.
+test('an argument and an initial field have the rule of the type of their value', LIMIT, async (t) => {
+  const G = 'export function g(x: bigint, p: boolean, n: number, c: C): bigint { return x; }\n';
+  const C = 'interface C { n: bigint }\n';
+  const call = await checked(t, `${C}${G}export function f(x: bigint, p: boolean, n: number, c: C): bigint { return g(x, p, n, c); }\n`);
+  assert.deepEqual(call.rejections, []);
+  assert.deepEqual(call.rules,
+    ['argument', 'argument-boolean', 'argument-number', 'argument-record', 'call', 'return']);
+  const none = await checked(t, `export function g(): bigint { return 1n; }\nexport function f(): bigint { return g(); }\n`);
+  assert.deepEqual(none.rules, ['call', 'return']);
+  const literal = await checked(t, 'export function f(x: bigint, p: boolean, n: number): bigint { const c = { x, p, n }; return c.x; }\n');
+  assert.deepEqual(literal.rejections, []);
+  assert.deepEqual(literal.rules,
+    ['allocate-record', 'declare-record', 'initial-field', 'initial-field-boolean', 'initial-field-number', 'read-field', 'return']);
+});
+
+// ++, --, += and the others are tokens of their own (SPEC-DRAFT section 5), beside the operator and the write.
+test('an update has the rule of its token and of the type of its target', LIMIT, async () => {
+  const rulesOf = async (source: string) => (await accepted(source)).rules.filter((id) => /^(increment|decrement|[a-z]+-assign)/.test(id));
+  assert.deepEqual(await rulesOf('export function f(x: bigint): bigint { x++; ++x; x--; x += 1n; x -= 1n; x *= x; x /= 2n; x %= 3n; return x; }'),
+    ['add-assign', 'decrement', 'divide-assign', 'increment', 'multiply-assign', 'remainder-assign', 'subtract-assign']);
+  assert.deepEqual(await rulesOf('export function f(x: number): number { ++x; --x; x += 1; x -= 1; x *= x; x /= 2; return x; }'),
+    ['add-assign-number', 'decrement-number', 'divide-assign-number', 'increment-number', 'multiply-assign-number', 'subtract-assign-number']);
+  assert.deepEqual(await rulesOf('export function f(p: boolean): boolean { p &&= p; p ||= p; return p; }'), ['and-assign', 'or-assign']);
+  assert.deepEqual(await rulesOf('export function f(x: bigint): bigint { x = x + 1n; return x; }'), []);
+});
+
+// A rule of one representation asks for no capability of another.
+test('a declaration, an assignment and a return of a number or a record need the capability of that type', LIMIT, async () => {
+  for (const [id, capability] of [['declare-number', 'scalar.number'], ['assign-number', 'scalar.number'],
+    ['return-number', 'scalar.number'], ['declare-record', 'heap.record'], ['assign-record', 'heap.record']] as const) {
+    assert.deepEqual(capabilitiesOf([id], []).capabilities, [capability], id);
+  }
+  const found = await accepted('export function f(x: number): number { let y = x; y = x; return y; }');
+  assert.deepEqual(capabilitiesOf(found.rules, ['number']).capabilities, ['scalar.number']);
+});
+
+// A function is read when the set of open gates has each capability that its rules and its types need. The sets
+// are stated here, so that nothing depends on the gates of semantics/qualification.json.
+test('with one gate closed at a time, a function is read unless it needs that capability', LIMIT, async () => {
+  const body = 'let y = x; y = x; return y;';
+  const sources = {
+    bigint: `export function f(x: bigint): bigint { ${body} }`,
+    boolean: `export function f(x: boolean): boolean { ${body} }`,
+    number: `export function f(x: number): number { ${body} }`,
+    record: 'interface C { v: bigint }\nexport function f(a: C, b: C): bigint { let c = a; c = b; return c.v; }',
+  };
+  const needs = await Promise.all(Object.entries(sources).map(async ([name, source]) => {
+    const found = await accepted(source);
+    return [name, capabilitiesOf(found.rules, [...found.places.keys()].filter(isType)).capabilities] as const;
+  }));
+  const read = (open: ReadonlySet<CapabilityId>) => needs.filter(([, wanted]) => wanted.every((id) => open.has(id))).map(([name]) => name);
+  const every = ['bigint', 'boolean', 'number', 'record'];
+  assert.deepEqual(read(ALL_CAPABILITIES), every);
+  const without: Record<CapabilityId, string[]> = {
+    'scalar.bool': ['bigint', 'number', 'record'],
+    'scalar.bigint': ['boolean', 'number'],
+    'scalar.number': ['bigint', 'boolean', 'record'],
+    'heap.record': ['bigint', 'boolean', 'number'],
+    'control.loop': every,
+    'call.closed': every,
+  };
+  assert.deepEqual(Object.keys(without).sort(), [...ALL_CAPABILITIES].sort());
+  for (const [closed, names] of Object.entries(without)) {
+    assert.deepEqual(read(new Set([...ALL_CAPABILITIES].filter((id) => id !== closed))), names, `${closed} closed`);
+  }
+});
 
 for (const [name, source] of Object.entries(ACCEPTED)) {
   test(`accepted: ${name}`, LIMIT, async () => { await accepted(source); });
@@ -296,6 +481,9 @@ test('a function that calls itself has UNSUPPORTED_CALL, at the name', LIMIT, as
   }
 });
 
+// A function of one record with a number.
+const numbered = (body: string) => `interface N { n: number }\nexport function f(a: N): number {\n${body}\n}\n`;
+
 const NEIGHBORS: Record<string, string> = {
   'literal-bigint': fn('return 5;'),
   'literal-boolean': fn('return null;', 'boolean'),
@@ -303,6 +491,7 @@ const NEIGHBORS: Record<string, string> = {
   and: fn('return x && y;'),
   or: fn('return x || y;'),
   conditional: fn('return x ? x : y;'),
+  'conditional-boolean': fn('return x < y ? true : y;', 'boolean'),
   negate: fn('return ~x;'),
   add: fn('return x += y;'),
   subtract: fn('return x--;'),
@@ -314,12 +503,22 @@ const NEIGHBORS: Record<string, string> = {
   greater: fn('return x > 5;', 'boolean'),
   'greater-equal': fn('return x >= 5;', 'boolean'),
   equal: fn('return x == y;', 'boolean'),
+  'equal-boolean': fn('return (x < y) == true;', 'boolean'),
   'not-equal': fn('return x != y;', 'boolean'),
+  'not-equal-boolean': fn('return (x < y) != true;', 'boolean'),
   declare: fn('let z: bigint; z = x; return z;'),
+  'declare-boolean': fn('let z: boolean; z = true; return z;', 'boolean'),
+  'declare-number': num('let z: number; z = x; return z;'),
+  'declare-record': cell('const { value } = a; return value;'),
   assign: fn('let a = 0n, b = 0n; a = b = x; return a;'),
+  'assign-boolean': fn('let a = true, b = true; a = b = false; return a;', 'boolean'),
+  'assign-number': num('let a = 0, b = 0; a = b = x; return a;'),
+  'assign-record': cell('let c = a, d = a; c = d = b; return 0n;'),
   block: fn('a: { return x; }'),
   if: fn('switch (x) { default: return x; }'),
   return: fn('return;'),
+  'return-boolean': fn('return;', 'boolean'),
+  'return-number': num('return;'),
   'literal-number': num('return 9007199254740993.00001;'),
   'conditional-number': num('return x ? x : y;'),
   'negate-number': num('return +x;'),
@@ -334,8 +533,20 @@ const NEIGHBORS: Record<string, string> = {
   'equal-number': num('return x == y;', 'boolean'),
   'not-equal-number': num('return x != y;', 'boolean'),
   'read-field': cell('return a["value"];'),
+  'read-field-boolean': cell('return a["open"];', 'boolean'),
+  'read-field-number': numbered('return a["n"];'),
   'write-field': cell('return a.value += 1n;'),
+  'write-field-boolean': cell('return a.open ||= true;', 'boolean'),
+  'write-field-number': numbered('return a.n += 1;'),
   'allocate-record': cell('const c = { ...a }; return 0n;'),
+  'initial-field': cell('const c = { get value() { return 1n; } }; return 0n;'),
+  'initial-field-boolean': cell('const c = { open: a }; return 0n;'),
+  'initial-field-number': numbered('const c = { n: "1" }; return 0;'),
+  // A spread is no argument of a type, also in a call of the function by itself.
+  argument: fn('return f(...x, y);'),
+  'argument-boolean': fn('return f(x, ...y);', 'boolean'),
+  'argument-number': num('return f(x, ...y);'),
+  'argument-record': cell('return f({ value: 1n, open: true }, b);'),
   'equal-record': cell('return a == b;', 'boolean'),
   'not-equal-record': cell('return a != b;', 'boolean'),
   'conditional-record': cell('const c = a ? a : b; return 0n;'),
@@ -343,16 +554,41 @@ const NEIGHBORS: Record<string, string> = {
   for: fn('for (let i = 0n; ; i = i + 1n) { } return 0n;'),
   // A function that calls itself.
   call: fn('return f(x);'),
+  // As `call`: a function that calls itself, with a result of the type.
+  'call-boolean': fn('return f(x, y);', 'boolean'),
+  'call-number': num('return f(x, y);'),
+  // An update is refused as a value.
+  'increment': fn('return x++;'),
+  'increment-number': num('return x++;'),
+  'decrement': fn('return x--;'),
+  'decrement-number': num('return x--;'),
+  'add-assign': fn('return x += y;'),
+  'add-assign-number': num('return x += 1;'),
+  'subtract-assign': fn('return x -= y;'),
+  'subtract-assign-number': num('return x -= 1;'),
+  'multiply-assign': fn('return x *= y;'),
+  'multiply-assign-number': num('return x *= 1;'),
+  'divide-assign': fn('return x /= y;'),
+  'divide-assign-number': num('return x /= 1;'),
+  'remainder-assign': fn('return x %= y;'),
+  'and-assign': cell('return a.open &&= true;', 'boolean'),
+  'or-assign': cell('return a.open ||= true;', 'boolean'),
   'import-function': `import * as m from './m.js';\n${fn('return m.count(x);')}`,
 };
-const TYPE_NEIGHBORS = ['not', 'and', 'or', 'conditional', 'literal-bigint', 'less', 'less-equal', 'greater', 'greater-equal',
-  'conditional-record', 'conditional-number', 'add-number', 'divide-number', 'less-number', 'less-equal-number', 'greater-number', 'greater-equal-number'];
+const TYPE_NEIGHBORS = ['not', 'and', 'or', 'conditional', 'conditional-boolean', 'literal-bigint', 'less', 'less-equal', 'greater', 'greater-equal',
+  'conditional-record', 'conditional-number', 'initial-field-boolean', 'add-number', 'divide-number', 'less-number', 'less-equal-number', 'greater-number', 'greater-equal-number'];
 
 for (const { id } of rulesFile().rules) {
   test(`${id}-neighbor`, LIMIT, async () => {
     assert.ok(NEIGHBORS[id], `no neighbor for ${id}`);
     // A function that calls itself is what stands beside an accepted call.
-    if (id === 'call') return void await recursion(NEIGHBORS[id]);
+    if (/^call(-|$)/.test(id)) return void await recursion(NEIGHBORS[id]);
+    // An argument that is refused, in a call that has a callee.
+    if (/^argument(-|$)/.test(id)) {
+      const found = await check(NEIGHBORS[id], undefined, { problem: 'f is on a cycle of calls' });
+      assert.match(found.rejections.map((r) => r.message).join('; '), /SpreadElement is not supported|an object literal may only be the whole value of a variable/);
+      return;
+    }
     await rejected(NEIGHBORS[id], TYPE_NEIGHBORS.includes(id) ? 'UNSUPPORTED_TYPE' : 'UNSUPPORTED_SYNTAX');
   });
 }
@@ -687,14 +923,14 @@ const RECORD_FORMS: Record<string, [body: string, rules: string[], result?: stri
   'an escaped name of a field': ['return a.v\\u0061lue;', ['read-field', 'return']],
   'a read behind parentheses': ['return ((a)).value;', ['read-field', 'return']],
   'a write': ['a.value = 1n; return 0n;', ['literal-bigint', 'return', 'write-field']],
-  identity: ['return a === b && a !== b;', ['and', 'equal-record', 'not-equal-record', 'return'], 'boolean'],
+  identity: ['return a === b && a !== b;', ['and', 'equal-record', 'not-equal-record', 'return-boolean'], 'boolean'],
   'a second name': ['const c = a; let d = c; d = b; d.open = true; return c.value;',
-    ['assign', 'declare', 'literal-boolean', 'read-field', 'return', 'write-field']],
-  'a choice of records': ['const c = a.open ? a : b; return c.value;', ['conditional-record', 'declare', 'read-field', 'return']],
-  'a literal': ['const c = { value: a.value, open: true }; return c.value;', ['allocate-record', 'declare', 'literal-boolean', 'read-field', 'return']],
-  'a literal in parentheses': ['const c: Cell = ({ value: 1n, open: false }); return c.value;', ['allocate-record', 'declare', 'literal-bigint', 'literal-boolean', 'read-field', 'return']],
-  'an assigned literal': ['let c = a; c = { value: 1n, open: true }; return c.value;', ['allocate-record', 'assign', 'declare', 'literal-bigint', 'literal-boolean', 'read-field', 'return']],
-  'a shorthand': ['const value = 1n; const c = { value }; return c.value;', ['allocate-record', 'declare', 'literal-bigint', 'read-field', 'return']],
+    ['assign-record', 'declare-record', 'literal-boolean', 'read-field', 'return', 'write-field-boolean']],
+  'a choice of records': ['const c = a.open ? a : b; return c.value;', ['conditional-record', 'declare-record', 'read-field', 'read-field-boolean', 'return']],
+  'a literal': ['const c = { value: a.value, open: true }; return c.value;', ['allocate-record', 'declare-record', 'initial-field', 'initial-field-boolean', 'literal-boolean', 'read-field', 'return']],
+  'a literal in parentheses': ['const c: Cell = ({ value: 1n, open: false }); return c.value;', ['allocate-record', 'declare-record', 'initial-field', 'initial-field-boolean', 'literal-bigint', 'literal-boolean', 'read-field', 'return']],
+  'an assigned literal': ['let c = a; c = { value: 1n, open: true }; return c.value;', ['allocate-record', 'assign-record', 'declare-record', 'initial-field', 'initial-field-boolean', 'literal-bigint', 'literal-boolean', 'read-field', 'return']],
+  'a shorthand': ['const value = 1n; const c = { value }; return c.value;', ['allocate-record', 'declare', 'declare-record', 'initial-field', 'literal-bigint', 'read-field', 'return']],
 };
 for (const [name, [body, rules, result]] of Object.entries(RECORD_FORMS)) {
   test(`accepted record form: ${name}`, LIMIT, async () => {
@@ -903,7 +1139,7 @@ for (const [name, source] of Object.entries(NUMBERS)) {
 
 test('gives the number rules and types', LIMIT, async () => {
   const found = await accepted('export function abs(x: number): number { return x < 0 ? -x : x; }');
-  assert.deepEqual(found.rules, ['conditional-number', 'less-number', 'literal-number', 'negate-number', 'return']);
+  assert.deepEqual(found.rules, ['conditional-number', 'less-number', 'literal-number', 'negate-number', 'return-number']);
   assert.deepEqual(found.parameters, [{ name: 'x', type: 'number' }]);
   assert.equal(found.returnType, 'number');
 });
@@ -987,11 +1223,11 @@ const LOOPS: Record<string, [body: string, rules: string[]]> = {
   'a for with two variables': ['for (let i = 0n, j = i; j < n; j = j + 1n) { i = j; } return n;', ['add', 'assign', 'declare', 'for', 'less', 'literal-bigint', 'return']],
   'a for with const': ['for (const c = n; q; ) { } return n;', ['declare', 'for', 'return']],
   'a for that assigns first': ['let i = 0n; for (i = n; i > 0n; i = i - 1n) { } return i;', ['assign', 'declare', 'for', 'greater', 'literal-bigint', 'return', 'subtract']],
-  'a for with a condition only': ['for (; q;) { q = false; } return n;', ['assign', 'for', 'literal-boolean', 'return']],
+  'a for with a condition only': ['for (; q;) { q = false; } return n;', ['assign-boolean', 'for', 'literal-boolean', 'return']],
   'brackets in a for': ['let i = 0n; for (((i = 0n)); ((i < n)); ((i = i + 1n))) { } return i;', ['add', 'assign', 'declare', 'for', 'less', 'literal-bigint', 'return']],
-  'loops in a loop and in an if': ['if (q) { while (q) { for (; q;) { q = false; } } } return n;', ['assign', 'for', 'if', 'literal-boolean', 'return', 'while']],
+  'loops in a loop and in an if': ['if (q) { while (q) { for (; q;) { q = false; } } } return n;', ['assign-boolean', 'for', 'if', 'literal-boolean', 'return', 'while']],
   'a variable of the for hides an outer one': ['const i = true; for (let i = 0n; i < n; i = i + 1n) { const i = 1n; } return i ? 1n : 0n;',
-    ['add', 'assign', 'conditional', 'declare', 'for', 'less', 'literal-bigint', 'literal-boolean', 'return']],
+    ['add', 'assign', 'conditional', 'declare', 'declare-boolean', 'for', 'less', 'literal-bigint', 'literal-boolean', 'return']],
   'a loop before the return': ['while (true) { } return 0n;', ['literal-bigint', 'literal-boolean', 'return', 'while']],
 };
 for (const [name, [body, rules]] of Object.entries(LOOPS)) {
@@ -1005,7 +1241,7 @@ for (const [name, [body, rules]] of Object.entries(LOOPS)) {
 test('a field write as the update of a for, and a record that the for declares', LIMIT, async (t) => {
   const found = await checked(t, cells('for (let c = a; c.value < n; c.value = c.value + 1n) { } return 0n;'));
   assert.deepEqual(found.rejections, []);
-  assert.deepEqual(found.rules, ['add', 'declare', 'for', 'less', 'literal-bigint', 'read-field', 'return', 'write-field']);
+  assert.deepEqual(found.rules, ['add', 'declare-record', 'for', 'less', 'literal-bigint', 'read-field', 'return', 'write-field']);
 });
 
 // Each one is UNSUPPORTED_SYNTAX. The expected text is that of the first rejection.
@@ -1173,7 +1409,7 @@ test('a callee in another file adds the rule import-function', LIMIT, async (t) 
   const found = await checked(t, "import { g } from './g.js';\nexport function f(n: bigint): bigint { return g(n); }\n", {},
     { 'src/g.ts': G });
   assert.deepEqual(found.rejections, []);
-  assert.deepEqual(found.rules, ['call', 'import-function', 'return']);
+  assert.deepEqual(found.rules, ['argument', 'call', 'import-function', 'return']);
 });
 
 test('record arguments: variables, also twice, a new object, and readonly where the callee writes', LIMIT, async (t) => {

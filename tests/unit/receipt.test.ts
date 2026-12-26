@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
-import { assumptionsOf, exitCode, explained, obligationsFile, validateReceipt, type Obligation, type ObligationKind, type ReasonCode, type Receipt, type Status, type TargetResult } from "../../src/evidence/receipt.ts";
+import { ADDED_KINDS, assumptionsOf, PERMISSION_POLICY, exitCode, explained, obligationsFile, validateReceipt, type Obligation, type ObligationKind, type ReasonCode, type Receipt, type Status, type TargetResult } from "../../src/evidence/receipt.ts";
 import { fileListDigest } from "../../src/hash.ts";
 import { stableStringify } from "../../src/json.ts";
 import { loadSchema } from "../../src/json.ts";
@@ -14,6 +14,7 @@ const image = `docker.io/library/node@sha256:${hash}`;
 const tool = { version: "1.0", sha256: hash };
 const span = { file: "contracts.json", startByte: 1, endByte: 14, startUtf16: 1, endUtf16: 14 };
 const silverSpan = { startLine: 2, startColumn: 12, endLine: 2, endColumn: 25 };
+const nodeId = "program.vpr:0";
 const zero = [{ type: "bigint", value: "0" }] as const;
 const identity = { image, moduleSha256: hash, harnessSha256: hash };
 const sha = (text: string | Uint8Array) => createHash("sha256").update(text).digest("hex");
@@ -33,11 +34,11 @@ function abs(): TargetResult {
     target: { relativePath: "src/abs.ts", symbol: "abs", sourceSha256: hash, utf16Span: { start: 0, end: 68 }, byteSpan: { start: 0, end: 68 } },
     status: "PROVED", reasonCode: null, diagnostics: [],
     claim: {
-      kind: "functional", profile: "m2", features: ["negate", "return"], inputDomain: [{ name: "x", type: "bigint" }],
+      kind: "functional", permissionPolicy: PERMISSION_POLICY, profile: "m2", features: ["negate", "return"], inputDomain: [{ name: "x", type: "bigint" }],
       assumptions: [...ASSUMPTIONS], conditionalOn: "external-callers",
       preconditions: [], postconditions: [{ id: "ensures[0]", text: "result >= 0n" }], effects: [],
     },
-    obligations: [{ id: "postcondition:0", kind: "postcondition", clauseId: "ensures[0]", sourceSpan: span, silverSpan, state: "PROVED", origin: "contract", sourceSha256: hash }],
+    obligations: [{ id: "postcondition:0", kind: "postcondition", clauseId: "ensures[0]", sourceSpan: span, silverSpan, nodeId, state: "PROVED", origin: "contract", sourceSha256: hash }],
     backend: {
       selectedMembers: ["m_abs"], observedMembers: ["m_abs"], decision: "success", exitCode: 0, elapsedMs: 1450,
       budget: 60, logDigests: [hash], options: ["--exhaleMode=1"],
@@ -50,8 +51,35 @@ function abs(): TargetResult {
 const artifact = (relativePath: string): Receipt["artifacts"][number] =>
   ({ relativePath, sha256: hash, sizeBytes: 1, mediaType: relativePath.endsWith(".json") ? "application/json" : "text/plain" });
 
+// The obligations that version 3 adds, as the clauses, the search, the members and the callees of a target give them.
+function addedOf(target: any, contractDigest: string): any[] {
+  const { claim, backend, nonVacuity } = target;
+  const judged = backend ? (backend.decision === "success" ? "PROVED" : "UNKNOWN") : "NOT_RUN";
+  let line = 100;
+  const one = (kind: string, n: number, state: string, more: object = {}, contract = false) => ({
+    id: `${kind}:${n}`, kind, ...more, sourceSpan: contract ? span : { ...span, file: target.target.relativePath },
+    silverSpan: { ...silverSpan, startLine: ++line, endLine: line }, nodeId,
+    origin: contract ? "contract" : "source", sourceSha256: contract ? contractDigest : target.target.sourceSha256,
+    state, ...(state !== "PROVED" && state !== "NOT_RUN" && { diagnostic: "d" }),
+  });
+  const clauses = [...claim.preconditions, ...claim.postconditions, ...(claim.invariants ?? []).flatMap((entry: any) => entry.clauses)];
+  const admission = ({ witness_found: "PROVED", impossible: "REJECTED", unknown: "UNKNOWN" } as any)[nonVacuity?.status] ?? judged;
+  return [
+    ...clauses.map(({ id }: { id: string }, n: number) => one("well_formed", n, judged, { clauseId: id }, true)),
+    one("precondition_admission", 0, admission, {}, claim.preconditions.length > 0),
+    ...Array.from({ length: backend?.selectedMembers.length ?? 1 }, (_, n) => one("closure_member", n, backend ? "PROVED" : "NOT_RUN")),
+    ...(claim.callees ?? []).map((_: unknown, n: number) => one("closure_callee", n, "PROVED", { callee: { index: n } })),
+  ];
+}
+
 // What a producer adds: the reasons for what is absent, the witness digests, and the hashes of the obligation lists.
 function seal<T>(value: T): T {
+  const given = value as any;
+  for (const target of given.schemaVersion === 3 ? given.targets ?? [] : []) {
+    if (!target.claim || !target.obligations) continue;
+    const own = target.obligations.filter(({ kind }: { kind: ObligationKind }) => !ADDED_KINDS.has(kind));
+    target.obligations = [...own, ...addedOf(target, given.inputs?.contractDigest ?? hash)];
+  }
   const receipt = explained(value as never) as any;
   for (const [i, target] of (receipt.targets ?? []).entries()) {
     const listed = receipt.artifacts.find((a: any) => a.relativePath === `targets/${i}/obligations.json`);
@@ -66,8 +94,9 @@ function proved(): Receipt {
 
 function unsealed(): Receipt {
   return {
-    schemaVersion: 2, requestId: "0f8fad5b-d9cb-469f-a165-70867728950e",
+    schemaVersion: 3, requestId: "0f8fad5b-d9cb-469f-a165-70867728950e",
     status: "PROVED", reasonCode: null, diagnostics: [], scope: "targets",
+    confinement: { mode: "confined", mechanism: "the launcher" },
     inputs: {
       snapshotDigest: fileListDigest([{ path: "src/abs.ts", sha256: hash }, { path: "tsconfig.json", sha256: hash }]), contractDigest: hash, effectiveConfigDigest: hash, dependencyDigests: [],
       projectPath: ".", projectFile: "tsconfig.json", externalRoots: [],
@@ -79,7 +108,7 @@ function unsealed(): Receipt {
     },
     artifacts: [
       "contracts.json", "toolchain.json", "links.json", "source/src/abs.ts.saved", "source/tsconfig.json.saved", "targets/0/program.vpr",
-      "targets/0/obligations.json", "targets/0/log.txt", "targets/0/runner-result.json",
+      "targets/0/map.json", "targets/0/resolved-contract.json", "targets/0/obligations.json", "targets/0/log.txt", "targets/0/runner-result.json",
     ].map(artifact),
     targets: [abs()],
   };
@@ -118,6 +147,15 @@ function violation(): TargetResult {
 
 function notProved(): TargetResult {
   return { ...violation(), status: "NOT_PROVED", reasonCode: "OBLIGATION_REJECTED", replay: { status: "no_violation_found" } };
+}
+
+// Z3 gave up on the one obligation that failed.
+function gaveUpOn(): TargetResult {
+  const target = notProved();
+  return {
+    ...target, status: "INCONCLUSIVE", reasonCode: "SOLVER_UNKNOWN",
+    obligations: [{ ...target.obligations[0]!, state: "UNKNOWN", gaveUp: true, diagnostic: "d" }],
+  };
 }
 
 function timeout(): TargetResult {
@@ -295,7 +333,7 @@ test("the schema compiles without warnings", () => {
 
 const sourceSpan = { ...span, file: "src/abs.ts" };
 const division = (kind: "source_division" | "contract_division", state: "PROVED" | "REJECTED" | "UNKNOWN") => ({
-  id: `${kind}:0`, kind, silverSpan, state, sourceSha256: hash, ...(state !== "PROVED" && { diagnostic: "d" }),
+  id: `${kind}:0`, kind, silverSpan, nodeId, state, sourceSha256: hash, ...(state !== "PROVED" && { diagnostic: "d" }),
   ...(kind === "source_division" ? { sourceSpan, origin: "source" as const } : { sourceSpan: span, clauseId: "ensures[0]", origin: "contract" as const }),
 });
 
@@ -341,6 +379,8 @@ const targetRows: Record<string, TargetResult> = {
   notWellDefined: as("NOT_PROVED", "CONTRACT_NOT_WELL_DEFINED", notProved, (t) =>
     (t.obligations = [{ ...t.obligations[0], state: "UNKNOWN" }, division("contract_division", "REJECTED")])),
   rejected: notProved(),
+  gaveUp: gaveUpOn(),
+  violationAfterGivingUp: as("VIOLATION", "POSTCONDITION_VIOLATED", violation, (t) => (t.obligations = gaveUpOn().obligations)),
   timeout: timeout(),
   memory: inconclusive("OUT_OF_MEMORY", "out_of_memory"),
   inhabitation: as("INCONCLUSIVE", "PRECONDITION_INHABITATION_UNKNOWN", abs, (t) => (t.nonVacuity = unknownWitness)),
@@ -398,7 +438,7 @@ test("the first target with the deciding exit code gives the run its status", ()
 function two(): Receipt {
   const receipt = proved();
   const second = { ...abs(), target: { ...abs().target, symbol: "abs2" } };
-  const files = ["program.vpr", "obligations.json", "log.txt", "runner-result.json"].map((f) => artifact(`targets/1/${f}`));
+  const files = ["program.vpr", "map.json", "resolved-contract.json", "obligations.json", "log.txt", "runner-result.json"].map((f) => artifact(`targets/1/${f}`));
   return seal({ ...receipt, targets: [abs(), second], artifacts: [...receipt.artifacts, ...files] });
 }
 
@@ -499,11 +539,13 @@ const many = (length: number) => Array.from({ length }, (_, i) => `m_${String(i)
 
 test("members and features are each read a few times, however many there are", () => {
   for (const field of ["observedMembers", "features"] as const) {
-    const receipt = proved();
     const names = many(2000);
+    // Sealed with the members, which have one obligation each.
+    const receipt = field === "features" ? proved()
+      : change(proved, (r) => Object.assign(r.targets[0].backend, { selectedMembers: names, observedMembers: names })) as Receipt;
     const { list, count } = counted(field === "features" ? names : [...names].reverse());
     if (field === "features") receipt.targets[0]!.claim!.features = list;
-    else Object.assign(receipt.targets[0]!.backend!, { selectedMembers: names, observedMembers: list });
+    else receipt.targets[0]!.backend!.observedMembers = list;
     accepted(receipt);
     assert.ok(count.reads < 20 * names.length, `${field}: ${count.reads} reads`);
   }
@@ -511,9 +553,9 @@ test("members and features are each read a few times, however many there are", (
 
 test("the artifacts are read a few times, however many targets there are", () => {
   const receipt = proved();
-  receipt.targets = seal({ targets: Array.from({ length: 100 }, () => abs()), artifacts: [], inputs: {}, toolchain: {} }).targets;
+  receipt.targets = seal({ schemaVersion: 3, targets: Array.from({ length: 100 }, () => abs()), artifacts: [], inputs: {}, toolchain: {} }).targets;
   receipt.artifacts.push(...receipt.targets.flatMap((_, i) =>
-    i === 0 ? [] : ["program.vpr", "obligations.json", "log.txt", "runner-result.json"].map((f) => artifact(`targets/${i}/${f}`))));
+    i === 0 ? [] : ["program.vpr", "map.json", "resolved-contract.json", "obligations.json", "log.txt", "runner-result.json"].map((f) => artifact(`targets/${i}/${f}`))));
   for (const listed of receipt.artifacts) if (listed.relativePath.endsWith("obligations.json")) listed.sha256 = sha(obligationsFile(receipt.targets[0]!.obligations));
   const { list, count } = counted(receipt.artifacts);
   receipt.artifacts = list;
@@ -583,6 +625,18 @@ test("guards of single rules", () => {
     ["UTF-16 span of the function backwards", targetRows.rejected!, (t) => (t.target.utf16Span = { start: 2, end: 1 }), /span ends before/],
     ["postcondition reason for a throw", targetRows.runtime!, (t) => (t.reasonCode = "POSTCONDITION_VIOLATED"), /returned/],
     ["only a contract division rejected", targetRows.notWellDefined!, (t) => (t.reasonCode = "OBLIGATION_REJECTED"), /obligations must contain/],
+    ["SOLVER_UNKNOWN beside a rejected obligation", targetRows.gaveUp!, (t) => {
+      delete t.obligations[0].gaveUp;
+      t.obligations[0].state = "REJECTED";
+    }, /SOLVER_UNKNOWN/],
+    // The field says it, and no text of a message does.
+    ["SOLVER_UNKNOWN without a give-up", targetRows.gaveUp!, (t) => {
+      delete t.obligations[0].gaveUp;
+      t.obligations[0].diagnostic = "Silicon: postcondition.violated (assertion.false); Z3 gave up on it";
+    }, /SOLVER_UNKNOWN/],
+    ["a give-up of a rejected obligation", targetRows.rejected!, (t) => (t.obligations[0].gaveUp = true), /state must be equal to constant/],
+    ["no replay after a give-up", targetRows.gaveUp!, (t) => (t.replay = { status: "not_needed" }), /replay follows/],
+    ["SOLVER_UNKNOWN after a time limit", targetRows.gaveUp!, (t) => (t.backend.decision = "timeout"), /decision must be equal to constant/],
     ["NOT_PROVED with nothing rejected", targetRows.notWellDefined!, (t) => (t.obligations[1].state = "UNKNOWN"), /obligations must contain/],
     ["impossible without VACUOUS_CONTRACT", targetRows.inconsistentEarly!, (t) => (t.nonVacuity = vacuous().nonVacuity), /reasonCode must be equal to constant/],
     ["replay after success", targetRows.inhabitation!, (t) => (t.replay = { status: "failed" }), /replay\/status must be equal to constant/],
@@ -643,7 +697,7 @@ test("an obligation that the saved list has cannot be left out of the receipt", 
   const both = endedAfter(abs(), (t) => t.obligations.push(division("source_division", "PROVED")));
   accepted(both);
   const dropped: any = structuredClone(both);
-  dropped.targets[0].obligations.pop();
+  dropped.targets[0].obligations = dropped.targets[0].obligations.filter((o: { kind: string }) => o.kind !== "source_division");
   refused(dropped, "left out", /obligations\.json/);
 });
 
@@ -666,7 +720,6 @@ test("every field of the spec that a receipt lacks has its reason, and no other 
     replay: `no main proof ran: ${lacks} it`,
   });
   assert.deepEqual(proved().absent, {
-    confinement: "no confinement report is made yet, and no confinement is claimed",
     "toolchain.containerEngine": "no container engine was recorded: none is configured, it did not answer, or the run ended first",
   });
   assert.deepEqual(proved().targets[0]!.absent, {
@@ -678,7 +731,6 @@ test("every field of the spec that a receipt lacks has its reason, and no other 
   });
   assert.deepEqual(proved().targets[0]!.obligations[0]!.absent, {
     diagnostic: "nothing to report: the obligation is PROVED",
-    nodeId: "the Viper program carries no node IDs yet",
   });
   assert.equal(ended(early("UNSUPPORTED", "UNSUPPORTED_SYNTAX")).absent!.targets, undefined);
   const unreached = ended(targetRows.inhabitation!).targets[0]!;
@@ -697,12 +749,12 @@ test("every field of the spec that a receipt lacks has its reason, and no other 
     return receipt;
   };
   for (const [why, edit] of Object.entries<(r: any) => void>({
-    "no reason for the run": (r) => delete r.absent.confinement,
+    "no reason for the run": (r) => delete r.absent["toolchain.containerEngine"],
     "no reason at all": (r) => delete r.absent,
     "no reason for a target": (r) => delete r.targets[0].absent["replay.witnessDigest"],
-    "no reason for an obligation": (r) => delete r.targets[0].obligations[0].absent.nodeId,
+    "no reason for an obligation": (r) => delete r.targets[0].obligations[0].absent.diagnostic,
     "a reason for a field that is there": (r) => (r.targets[0].absent.claim = "x"),
-    "another reason": (r) => (r.absent.confinement = "all is confined"),
+    "another reason": (r) => (r.absent["toolchain.containerEngine"] = "all is confined"),
   })) refused(unsealedChange(edit), why, /absent|obligations\.json/);
 });
 
@@ -760,6 +812,19 @@ test("the approved external roots and the confinement report have their places",
   refused(change(proved, (r) => (r.confinement = { mode: "safe" })), "mode", /confinement/);
 });
 
+// R-SEC-03: a receipt of version 3 says how the compiler ran. One of version 2 never did.
+test("PROVED needs the confinement report in version 3, and its absence is explained by version", () => {
+  refused(change(proved, (r) => delete r.confinement), "PROVED without a report", /confinement/);
+  const at = (version: 2 | 3) => seal({
+    ...unsealed(), schemaVersion: version, status: "TOOL_ERROR", reasonCode: "TOOL_MISSING", scope: "run", inputs: {},
+    targets: [], artifacts: [], confinement: undefined,
+  } as unknown as Receipt);
+  accepted(at(3));
+  assert.equal(at(3).absent!.confinement, "the run ended before the compiler's confinement was decided");
+  accepted(at(2));
+  assert.equal(at(2).absent!.confinement, "no confinement report is made yet, and no confinement is claimed");
+});
+
 // Records. The texts are those of the M3 design "Assumptions", for parameters a and b with the field value.
 const verifier = (id: string, text: string) => ({ id, text, source: "viper-ts", origin: "verifier" as const });
 const annotated = (id: string, text: string) => ({ id, text, source: "src/abs.ts", origin: "type-annotation" as const });
@@ -807,7 +872,7 @@ const twice = {
 };
 // Each at its own line of the program: two of one kind never share a place.
 const obligation = (kind: ObligationKind, n: number, clauseId?: string): Obligation => ({
-  id: `${kind}:${n}`, kind, silverSpan: { ...silverSpan, startLine: 3 + n, endLine: 3 + n }, state: "PROVED", sourceSha256: hash,
+  id: `${kind}:${n}`, kind, silverSpan: { ...silverSpan, startLine: 3 + n, endLine: 3 + n }, nodeId, state: "PROVED", sourceSha256: hash,
   ...(clauseId === undefined ? { sourceSpan, origin: "source" } : { clauseId, sourceSpan: span, origin: "contract" }),
 });
 
@@ -872,6 +937,15 @@ test("a receipt has a write_effect exactly with the feature write-field, and a r
   // Clauses read fields too, without an obligation.
   accepted(updated(without("read_effect")));
   accepted(updated((t) => { without("write_effect")(t); without("read_effect")(t); features("heap.record", "read-field")(t); }));
+});
+
+test("the rules for a field of a boolean or a number are those of a write and of a read too", () => {
+  const features = (...list: string[]) => (t: any) => (t.claim.features = list);
+  for (const type of ["boolean", "number"]) {
+    accepted(updated(features("heap.record", `read-field-${type}`, `write-field-${type}`)));
+    refused(updated(features("heap.record", `read-field-${type}`)), "a write_effect without a write", /write-field/);
+    refused(updated(features("heap.record", `write-field-${type}`)), "a read_effect without a read", /read-field/);
+  }
 });
 
 test("a receipt with two obligations of one kind at one place in the Viper program is refused", () => {
@@ -1111,6 +1185,82 @@ test("a violation with one shared object keeps the assumptions of a proof, with 
   }
 });
 
+function listObligations(receipt: any): void {
+  const listed = receipt.artifacts.find((of: any) => of.relativePath === "targets/0/obligations.json");
+  listed.sha256 = sha(obligationsFile(receipt.targets[0].obligations, receipt.schemaVersion));
+}
+
+// Takes from a receipt of one target what version 3 added.
+function toVersion2(receipt: any): void {
+  receipt.schemaVersion = 2;
+  delete receipt.targets[0].claim.permissionPolicy;
+  receipt.targets[0].obligations.length = 1;
+  const [obligation] = receipt.targets[0].obligations;
+  delete obligation.nodeId;
+  obligation.absent = { ...obligation.absent, nodeId: "the Viper program carries no node IDs yet" };
+  delete receipt.confinement;
+  receipt.absent = { ...receipt.absent, confinement: "no confinement report is made yet, and no confinement is claimed" };
+  receipt.artifacts = receipt.artifacts.filter((of: any) => !/(map|resolved-contract)\.json$/.test(of.relativePath));
+  listObligations(receipt);
+}
+
+test("a receipt of version 2 has no SOLVER_UNKNOWN", () => {
+  const rejected: any = ended(notProved());
+  toVersion2(rejected);
+  accepted(rejected);
+  const gaveUp: any = ended(gaveUpOn());
+  toVersion2(gaveUp);
+  refused(gaveUp, "version 2", /SOLVER_UNKNOWN/);
+  const violated: any = ended(targetRows.violationAfterGivingUp!);
+  toVersion2(violated);
+  refused(violated, "version 2", /gaveUp/);
+});
+
+test("a receipt of version 2 or 3 is accepted, and of no other version", () => {
+  for (const version of [2, 3] as const) {
+    const receipt: any = proved();
+    receipt.schemaVersion = version;
+    if (version === 2) toVersion2(receipt);
+    else listObligations(receipt);
+    accepted(receipt);
+  }
+  for (const version of [1, 4]) refused(change(proved, (r) => (r.schemaVersion = version)), `version ${version}`);
+});
+
+// R-HEAP-01: the chosen permission policy is recorded, in every claim of a version 3 receipt.
+test("a claim of version 3 states the permission policy, and only that one", () => {
+  refused(change(proved, (r) => delete r.targets[0].claim.permissionPolicy), "no policy", /permissionPolicy/);
+  refused(change(proved, (r) => (r.targets[0].claim.permissionPolicy.returned = "none")), "another policy");
+  refused(change(proved, (r) => (r.schemaVersion = 2)), "a policy in version 2", /permissionPolicy/);
+});
+
+// R-SEM-05: each obligation of a version 3 receipt has the node of the program that states it.
+test("an obligation of version 3 has a node ID, and one of version 2 none", () => {
+  refused(change(proved, (r) => delete r.targets[0].obligations[0].nodeId), "no node", /nodeId/);
+  refused(change(proved, (r) => (r.targets[0].obligations[0].nodeId = "precondition.vpr:0")), "a node of another program");
+});
+
+// R-VIP-02: a receipt that lacks one of the new obligations, or has one too many, is refused.
+test("version 3 has one well_formed for each clause, one admission and each member", () => {
+  // Without sealing again, which would make the new obligations anew.
+  const changed = (edit: (obligations: any[], receipt: any) => void) => {
+    const receipt: any = proved();
+    edit(receipt.targets[0].obligations, receipt);
+    receipt.artifacts.find((of: any) => of.relativePath === "targets/0/obligations.json").sha256 =
+      sha(obligationsFile(receipt.targets[0].obligations));
+    return receipt;
+  };
+  const drop = (kind: string) => changed((list) => list.splice(list.findIndex((o) => o.kind === kind), 1));
+  accepted(changed(() => {}));
+  refused(drop("well_formed"), "no well_formed", /well_formed/);
+  refused(drop("precondition_admission"), "no admission", /precondition_admission/);
+  refused(drop("closure_member"), "no member", /closure_member/);
+  refused(changed((list) => list.push({ ...list.find((o) => o.kind === "closure_member"), id: "closure_member:1" })),
+    "a member too many", /closure_member/);
+  refused(changed((list) => Object.assign(list.find((o) => o.kind === "precondition_admission"), { state: "UNKNOWN", diagnostic: "d" })),
+    "an open admission in a PROVED target");
+});
+
 // Written by verify before the records work, without a change by hand.
 test("the receipts of the stored m2 bundles are still accepted", () => {
   for (const name of ["proved", "violation"]) {
@@ -1311,7 +1461,7 @@ function looping(): any {
   return target;
 }
 const loopObligation = (kind: string, more: object = {}) => ({
-  id: `${kind}:0`, kind, sourceSpan: loopSource, silverSpan, state: "REJECTED", diagnostic: "d", origin: "source", sourceSha256: hash, ...more,
+  id: `${kind}:0`, kind, sourceSpan: loopSource, silverSpan, nodeId, state: "REJECTED", diagnostic: "d", origin: "source", sourceSha256: hash, ...more,
 });
 const clauseObligation = (kind: string) => loopObligation(kind, { origin: "contract", clauseId: "invariants[0].clauses[0]" });
 const SOURCE_KINDS = ["loop_permission_entry", "loop_permission_kept", "loop_frame_entry", "loop_frame_kept"];
@@ -1331,6 +1481,15 @@ test("the schema accepts the claim, the obligations, the trace and the identity 
     { status: "clause_false", input: [zero[0]], first: falseClause },
     { status: "clause_false", input: [zero[0]], first: { kind: "call_requires", clauseId: "requires[0]", callee: 0, span: loopSource, iteration: null } },
   ]) fits(ended({ ...looping(), trace } as never));
+});
+
+test("obligations.json may say that Z3 gave up on an UNKNOWN obligation, and on no other", () => {
+  const of = (state: string, schemaVersion = 3) => loadSchema("obligations")({
+    schemaVersion, obligations: [{ ...loopObligation("loop_frame_kept"), state, diagnostic: "why", gaveUp: true }],
+  });
+  assert.equal(of("UNKNOWN"), null);
+  assert.notEqual(of("REJECTED"), null);
+  assert.notEqual(of("UNKNOWN", 2), null);
 });
 
 test("an obligation of a loop or a call has exactly the fields of its kind", () => {
@@ -1385,7 +1544,7 @@ const digestOf = ({ inputDomain, preconditions, postconditions, effects }: any) 
   sha(stableStringify({ inputDomain, preconditions, postconditions, effects }));
 const inSource = { file: "src/abs.ts", startByte: 12, endByte: 20, startUtf16: 12, endUtf16: 20 };
 const made = (kind: ObligationKind, more: object = {}) =>
-  ({ id: `${kind}:0`, kind, sourceSpan: inSource, silverSpan, state: "PROVED", origin: "source", sourceSha256: hash, ...more });
+  ({ id: `${kind}:0`, kind, sourceSpan: inSource, silverSpan, nodeId, state: "PROVED", origin: "source", sourceSha256: hash, ...more });
 
 function closed(): any {
   const receipt: any = unsealed();
@@ -1407,7 +1566,7 @@ function closed(): any {
   });
   f.obligations.push(made("call_requires", { callee: { index: 0, id: "requires[0]" } }), made("call_transfer", { callee: { index: 0 } }));
   receipt.targets = [g, f];
-  receipt.artifacts.push(...["program.vpr", "obligations.json", "log.txt", "runner-result.json"].map((name) => artifact(`targets/1/${name}`)));
+  receipt.artifacts.push(...["program.vpr", "map.json", "resolved-contract.json", "obligations.json", "log.txt", "runner-result.json"].map((name) => artifact(`targets/1/${name}`)));
   return receipt;
 }
 const changedClosed = (edit: (receipt: any) => void) => {
@@ -1660,4 +1819,73 @@ test("an added export names the target", () => {
   accepted(added(violation().target.symbol));
   refused(added("other"), "another name", /addedExport/);
   refused(added(true), "not a name", /addedExport/);
+});
+
+// R-VIP-02: each rule of the new obligations alone refuses its receipt.
+test("the new obligations agree with the admission, their origin, the callees and the version", () => {
+  const admission = (r: any) => r.targets[0].obligations.find((o: any) => o.kind === "precondition_admission");
+  const edited = (make: () => Receipt, edit: (receipt: any) => void) => {
+    const receipt: any = structuredClone(make());
+    edit(receipt);
+    for (const [i, target] of receipt.targets.entries()) {
+      const listed = receipt.artifacts.find((of: any) => of.relativePath === `targets/${i}/obligations.json`);
+      if (listed) listed.sha256 = sha(obligationsFile(target.obligations, receipt.schemaVersion));
+    }
+    return receipt;
+  };
+  const failed = () => ended(violation());
+  accepted(failed());
+  refused(edited(failed, (r) => Object.assign(admission(r), { state: "UNKNOWN", diagnostic: "d" })), "open", /agrees with nonVacuity/);
+  refused(edited(failed, (r) => (admission(r).origin = admission(r).origin === "source" ? "contract" : "source")), "origin", /another origin/);
+  refused(edited(proved, (r) => (r.schemaVersion = 2)), "version 2", /version 2|nodeId|permissionPolicy|confinement/);
+  refused(edited(proved, (r) => {
+    r.schemaVersion = 2;
+    delete r.targets[0].claim.permissionPolicy;
+    delete r.confinement;
+    r.absent.confinement = "no confinement report is made yet, and no confinement is claimed";
+    for (const o of r.targets[0].obligations) {
+      delete o.nodeId;
+      o.absent.nodeId = "the Viper program carries no node IDs yet";
+    }
+  }), "a new kind", /a kind of obligation that version 2 does not have/);
+  const calling = () => changedClosed(() => {}) as Receipt;
+  accepted(edited(calling, () => {}));
+  refused(edited(calling, (r) => {
+    const list = r.targets[1].obligations;
+    list.splice(list.findIndex((o: any) => o.kind === "closure_callee"), 1);
+  }), "a callee without its obligation", /closure_callee/);
+});
+
+// A version 2 receipt is repeated as version 2, which reads none of this: it would be a claim that nobody checks.
+test("a receipt of version 2 has none of the files and fields of version 3", () => {
+  const older = (change: (receipt: any) => void = () => {}) => {
+    const receipt: any = structuredClone(proved());
+    const [target] = receipt.targets;
+    receipt.schemaVersion = 2;
+    delete target.claim.permissionPolicy;
+    delete receipt.confinement;
+    receipt.absent.confinement = "no confinement report is made yet, and no confinement is claimed";
+    target.obligations = target.obligations.filter(({ kind }: { kind: ObligationKind }) => !ADDED_KINDS.has(kind));
+    for (const o of target.obligations) {
+      delete o.nodeId;
+      o.absent.nodeId = "the Viper program carries no node IDs yet";
+    }
+    receipt.artifacts = receipt.artifacts.filter((of: any) => !/map|resolved-contract|invocations/.test(of.relativePath));
+    receipt.artifacts.find((of: any) => of.relativePath === "targets/0/obligations.json").sha256 = sha(obligationsFile(target.obligations, 2));
+    change(receipt);
+    return receipt;
+  };
+  accepted(older());
+  for (const path of ["invocations.json", "targets/0/map.json", "targets/0/resolved-contract.json"]) {
+    refused(older((r) => r.artifacts.push(artifact(path))), path, /a file that version 2 does not have/);
+  }
+  const later = proved() as any;
+  refused(older((r) => ((r.confinement = later.confinement), delete r.absent.confinement)), "confinement", /version 2 has no/);
+  refused(older((r) => (r.targets[0].claim.permissionPolicy = later.targets[0].claim.permissionPolicy)), "policy", /permissionPolicy is there exactly in version 3/);
+  refused(older((r) => {
+    const [first] = r.targets[0].obligations;
+    first.nodeId = later.targets[0].obligations[0].nodeId;
+    delete first.absent.nodeId;
+    r.artifacts.find((of: any) => of.relativePath === "targets/0/obligations.json").sha256 = sha(obligationsFile(r.targets[0].obligations, 2));
+  }), "nodeId", /nodeId exactly in version 3/);
 });

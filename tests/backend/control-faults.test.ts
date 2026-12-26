@@ -115,6 +115,27 @@ fault('an ensures line of a callee changed to a stronger one proves a false clai
   [{ symbol: 'step', ensures: ['result > x'] }, { symbol: 'f', ensures: ['result === x + 1n'] }],
   (text) => replace(text, 'ensures (r_result > v0_x)', 'ensures (r_result == (v0_x + 1))'), ['postcondition ensures[0]']);
 
+// `f(a, b)` passes b on, and the claim is that of a.
+const PASSED: [type: string, contracts: Controlled[]][] = [
+  ['bigint', [{ symbol: 'id', ensures: ['result === x'] }, { symbol: 'f', ensures: ['result === a'] }]],
+  ['boolean', [{ symbol: 'id', ensures: ['result === x'] }, { symbol: 'f', ensures: ['result === a'] }]],
+  ['number', [{ symbol: 'id', requires: ['x === x'], ensures: ['result === x'] },
+    { symbol: 'f', requires: ['a === a', 'b === b'], ensures: ['result === a'] }]],
+  ['Cell', [{ symbol: 'id', effects: ['r x.value'], ensures: ['result === x.value'] },
+    { symbol: 'f', effects: ['r a.value', 'r b.value'], ensures: ['result === a.value'] }]],
+];
+test('an argument replaced by another of its type proves a false claim', LIMIT, async () => {
+  for (const [type, contracts] of PASSED) {
+    const [result, value] = type === 'Cell' ? ['bigint', 'x.value'] : [type, 'x'];
+    const source = `${type === 'Cell' ? CELL : ''}export function id(x: ${type}): ${result} { return ${value}; }
+      export function f(a: ${type}, b: ${type}): ${result} { return id(b); }`;
+    const { text, obligations } = await emitted(source, contracts);
+    assert.deepEqual(await prove(text, obligations), ['postcondition ensures[0]'], `${type}\n${text}`);
+    const got = await outcome(replace(text, 'm0_id(v1_b)', 'm0_id(v0_a)'));
+    assert.equal(got.outcome, 'success', `${type}: ${why(got)}`);
+  }
+});
+
 test('a call bound to a function of the same name in another file proves a false claim', LIMIT, async () => {
   const files = {
     'a.ts': STEP,

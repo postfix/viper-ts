@@ -7,6 +7,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { mock } from "node:test";
 import { run } from "../../../../src/process.ts";
+import { HANG_MS } from "../../helpers/hang.ts";
 
 const [folder, way] = process.argv.slice(2) as [string, string];
 const signalled: number[] = [];
@@ -17,7 +18,7 @@ mock.method(process, "kill", (pid: number) => {
 const file = join(folder, "started");
 const outcome = await run({
   program: "/bin/sh", args: ["-c", 'echo $$ >"$0"; setsid --fork sleep 1 </dev/null >/dev/null 2>&1', file],
-  cwd: folder, timeoutMs: 60000, maxOutputBytes: 1000, ...(way === "proc" ? { contain: "proc" as const } : {}),
+  cwd: folder, timeoutMs: HANG_MS, maxOutputBytes: 1000, ...(way === "proc" ? { contain: "proc" as const } : {}),
 }).then((result) => result.containment, (error: Error) => error.message);
 const started = existsSync(file);
 const group = started ? -Number(readFileSync(file, "utf8")) : 0;

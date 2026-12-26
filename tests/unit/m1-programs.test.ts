@@ -18,6 +18,7 @@ import { lowerFunction } from '../../src/lower/lower.ts';
 import { emitPrecondition, emitProgram } from '../../src/silver/emit.ts';
 import { EXAMPLES, SOURCE } from './fixtures/examples.ts';
 import { lower } from './fixtures/lowered.ts';
+import { DIRECT } from '../../src/confine.ts';
 
 interface Hashes { program: string; precondition: string; obligations: string }
 const recorded = JSON.parse(readFileSync(new URL('fixtures/m1-programs.json', import.meta.url), 'utf8')) as
@@ -51,8 +52,8 @@ async function targetsOf(id: string, symbols: string[]): Promise<Record<string, 
   try {
     cpSync(fileURLToPath(new URL(`../../corpus/cases/${id}`, import.meta.url)), dir, { recursive: true });
     const contracts = await readContracts(readFileSync(join(dir, 'contracts.json')));
-    const parsed = await parseClauses(contracts.flatMap((c) => [...c.requires, ...c.ensures]));
-    const project = await openProject({ projectFile: join(dir, 'tsconfig.json'), projectCompiler: 'skip' });
+    const parsed = await parseClauses(contracts.flatMap((c) => [...c.requires, ...c.ensures]), DIRECT);
+    const project = await openProject({ projectFile: join(dir, 'tsconfig.json'), projectCompiler: 'skip', start: DIRECT });
     try {
       const out: Record<string, Hashes> = {};
       for (const symbol of symbols) {

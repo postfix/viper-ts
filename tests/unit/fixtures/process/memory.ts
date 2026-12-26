@@ -4,6 +4,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { run } from "../../../../src/process.ts";
+import { HANG_MS } from "../../helpers/hang.ts";
 
 const group = () => join("/sys/fs/cgroup", /^0::(.*)$/m.exec(readFileSync("/proc/self/cgroup", "utf8"))![1]!);
 const before = group();
@@ -14,7 +15,7 @@ const hog = "require('node:fs').writeFileSync('/proc/self/oom_score_adj', '1000'
 const parent = `require("node:child_process").spawnSync(process.execPath, ["-e", ${JSON.stringify(hog)}]); setInterval(() => {}, 1000)`;
 const outer = process.argv[2] === "outer";
 const limited = (script: string, memoryLimitBytes = 256 << 20) => run({
-  program: process.execPath, args: ["-e", script], cwd: "/", timeoutMs: 120_000, maxOutputBytes: 1000,
+  program: process.execPath, args: ["-e", script], cwd: "/", timeoutMs: HANG_MS, maxOutputBytes: 1000,
   memoryLimitBytes,
 });
 

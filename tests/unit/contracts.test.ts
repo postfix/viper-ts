@@ -9,6 +9,8 @@ import type { Parameter } from '../../src/frontend/subset.ts';
 import type { ValueType } from '../../src/values.ts';
 import { at, project } from './helpers/loops.ts';
 import { check as checkFunctionOf } from './helpers/project.ts';
+import { DIRECT } from '../../src/confine.ts';
+import { HANG_MS } from './helpers/hang.ts';
 
 const target = (more: object = {}) =>
   ({ file: 'src/abs.ts', symbol: 'abs', requires: [], ensures: [], effects: [], invariants: [], ...more });
@@ -116,7 +118,7 @@ async function contract(requires: string[], ensures: string[]): Promise<TargetCo
 // The function returns a bigint unless another type is given. One program holds all clauses of a test.
 async function check(requires: string[], ensures: string[], parameters = PARAMETERS, returnType: ValueType = 'bigint') {
   const found = await contract(requires, ensures);
-  const parsed = await parseClauses([...found.requires, ...found.ensures]);
+  const parsed = await parseClauses([...found.requires, ...found.ensures], DIRECT);
   return { ...checkClauses(found, { parameters, returnType }, parsed), contract: found, parsed };
 }
 
@@ -126,8 +128,8 @@ test('accepts boolean expressions over parameters, result and old, and gives the
     ['result >= 0n', 'result === x || result === -x', 'old(x + 1n) === x + 1n', 'result === (p ? old(x) : -x)', 'p === old(p)'],
   );
   assert.deepEqual(found.rejections, []);
-  assert.deepEqual(found.rules, ['add', 'conditional', 'divide', 'equal', 'greater', 'greater-equal', 'literal-bigint',
-    'literal-boolean', 'negate', 'not', 'or', 'remainder']);
+  assert.deepEqual(found.rules, ['add', 'conditional', 'divide', 'equal', 'equal-boolean', 'greater', 'greater-equal',
+    'literal-bigint', 'literal-boolean', 'negate', 'not', 'or', 'remainder']);
   const last = found.parsed.get(found.contract.ensures[4]!)!;
   assert.ok('expression' in last && last.expression.kind === SyntaxKind.BinaryExpression);
 });
@@ -187,7 +189,7 @@ test('a compiler that crashes ends the parsing with COMPILER_FAILED', LIMIT, asy
   const compiler = join(dir, 'compiler');
   writeFileSync(compiler, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
   const found = await contract([], ['true']);
-  await assert.rejects(parseClauses(found.ensures, compiler),
+  await assert.rejects(parseClauses(found.ensures, DIRECT, compiler),
     (error: unknown) => (error as { reasonCode?: string }).reasonCode === 'COMPILER_FAILED');
 });
 
@@ -202,13 +204,13 @@ test('a clause of exactly 10,000 UTF-16 units is accepted', LIMIT, async () => {
 });
 
 // The stand-in never answers, so only the limit that the caller gives ends the wait.
-test('the time limit that the caller gives ends the parsing', { timeout: 120_000 }, async (t) => {
+test('the time limit that the caller gives ends the parsing', { timeout: HANG_MS }, async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'viper-ts-contracts-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const compiler = join(dir, 'compiler');
   writeFileSync(compiler, '#!/bin/sh\nexec sleep 600\n', { mode: 0o755 });
   const found = await contract([], ['true']);
-  await assert.rejects(parseClauses(found.ensures, compiler, 100),
+  await assert.rejects(parseClauses(found.ensures, DIRECT, compiler, 100),
     (error: unknown) => (error as { reasonCode?: string }).reasonCode === 'COMPILER_FAILED');
 });
 
@@ -264,7 +266,7 @@ const EFFECTS = [{ root: 'a', field: 'value', mode: 'read' }, { root: 'a', field
 
 async function checkRecords(requires: string[], ensures: string[]) {
   const found = (await read([target({ requires, ensures, effects: EFFECTS })]))[0]!;
-  const parsed = await parseClauses([...found.requires, ...found.ensures]);
+  const parsed = await parseClauses([...found.requires, ...found.ensures], DIRECT);
   return checkClauses(found, { parameters: CELL, returnType: 'bigint' }, parsed);
 }
 
@@ -275,7 +277,7 @@ test('accepts fields with an effect, old, and identity of records', LIMIT, async
   );
   assert.deepEqual(found.rejections, []);
   assert.deepEqual(found.rules, ['add', 'and', 'conditional-record', 'equal', 'equal-record', 'greater', 'literal-bigint',
-    'not-equal-record', 'or', 'read-field']);
+    'not-equal-record', 'or', 'read-field', 'read-field-boolean']);
 });
 
 test('a field without an effect names the effect that it needs', LIMIT, async () => {
@@ -313,7 +315,7 @@ async function loopClauses(t: TestContext, clauses: string[]) {
   assert.deepEqual(found.rejections, []);
   const full = { file: 'src/main.ts', symbol: 'f', requires: [], ensures: [], ...contract };
   const signature = { parameters: found.parameters, returnType: found.returnType! };
-  return checkClauses(full, signature, await parseClauses(invariants[0]!.clauses), found.loops);
+  return checkClauses(full, signature, await parseClauses(invariants[0]!.clauses, DIRECT), found.loops);
 }
 
 const INVARIANTS: Record<string, string[]> = {

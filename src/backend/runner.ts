@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
+import { environment, type Start } from "../evidence/invocations.ts";
 import { JsonInputError, loadSchema, parseJson } from "../json.ts";
 import { run, type RunResult } from "../process.ts";
 import { portableMessage } from "../terminal.ts";
@@ -61,11 +62,18 @@ export interface RunnerRun {
   options: string[];
   // Standard output, then standard error.
   log: Buffer;
+  // What was started, for invocations.json. A stand-in gives none.
+  start?: Start;
 }
 
 const MiB = 1024 * 1024;
 // Silicon's own time limit starts only after Java and Z3 have started.
 const STOP_AFTER_MS = 30_000;
+const MAX_OUTPUT_BYTES = 16 * MiB;
+
+// Java ignores TMPDIR, and writes performance data to /tmp unless it is turned off.
+const javaArguments = (javaTemp: string, jar: string) =>
+  ["-Xss128m", "-Xmx4g", "-XX:+ExitOnOutOfMemoryError", "-XX:-UsePerfData", `-Djava.io.tmpdir=${javaTemp}`, "-jar", jar];
 
 interface ResultFile {
   bytes: Buffer | null;
@@ -121,21 +129,38 @@ export async function runRunner(input: RunnerInput): Promise<RunnerRun> {
     const temp = join(folder, "silicon");
     const javaTemp = join(folder, "java");
     const budget = Math.ceil(input.timeoutMs / 1000);
-    const options = [
-      "--exhaleMode=1",
-      "--moreJoins=2",
-      "--numberOfParallelVerifiers=1",
-      "--numberOfErrorsToReport=0",
-      "--counterexample=variables",
-      `--z3Exe=${input.z3Path}`,
-      `--timeout=${budget}`,
-      `--tempDirectory=${temp}`,
-      "--proverArgs=-memory:4096",
-      "--disableDefaultPlugins",
-      "--reportReasonUnknown",
-      // The same for every program, with and without the type number (M2 design "Solver options").
-      "--proverConfigArgs=smt.relevancy=0",
-    ];
+    // Once with the paths of this run and once with placeholders, for invocations.json.
+    const command = (paths: { z3: string; temp: string; javaTemp: string; jar: string; program: string; config: string; output: string }) => {
+      const options = [
+        "--exhaleMode=1",
+        "--moreJoins=2",
+        "--numberOfParallelVerifiers=1",
+        "--numberOfErrorsToReport=0",
+        "--counterexample=variables",
+        `--z3Exe=${paths.z3}`,
+        `--timeout=${budget}`,
+        `--tempDirectory=${paths.temp}`,
+        "--proverArgs=-memory:4096",
+        "--disableDefaultPlugins",
+        "--reportReasonUnknown",
+        // The same for every program, with and without the type number (M2 design "Solver options").
+        "--proverConfigArgs=smt.relevancy=0",
+      ];
+      const args = [...javaArguments(paths.javaTemp, paths.jar),
+        "--input", paths.program, "--config", paths.config, "--output", paths.output];
+      return { options, args };
+    };
+    const { options, args } = command({
+      z3: input.z3Path, temp, javaTemp, jar: input.runnerJarPath, program: resolve(input.programPath), config, output,
+    });
+    const recorded = command({
+      z3: "<z3Path>", temp: "<temporary folder>", javaTemp: "<temporary folder>", jar: "<runnerJar>",
+      program: `<${basename(input.programPath)}>`, config: "<temporary folder>", output: "<temporary folder>",
+    });
+    const start: Start = {
+      program: "<javaPath>", arguments: recorded.args, environment: environment(),
+      config: { siliconOptions: recorded.options }, timeoutMs: input.timeoutMs + STOP_AFTER_MS,
+    };
     await mkdir(temp);
     await mkdir(javaTemp);
     await writeFile(config, JSON.stringify({ schemaVersion: 1, siliconOptions: options }));
@@ -144,13 +169,10 @@ export async function runRunner(input: RunnerInput): Promise<RunnerRun> {
     try {
       ran = await run({
         program: input.javaPath,
-        // Java ignores TMPDIR, and writes performance data to /tmp unless it is turned off.
-        args: ["-Xss128m", "-Xmx4g", "-XX:+ExitOnOutOfMemoryError", "-XX:-UsePerfData",
-          `-Djava.io.tmpdir=${javaTemp}`, "-jar", input.runnerJarPath,
-          "--input", resolve(input.programPath), "--config", config, "--output", output],
+        args,
         cwd: folder,
         timeoutMs: input.timeoutMs + STOP_AFTER_MS,
-        maxOutputBytes: 16 * MiB,
+        maxOutputBytes: MAX_OUTPUT_BYTES,
         // The runner stops when its input closes, so it does not outlive Viper-TS.
         stdin: "open",
       });
@@ -161,7 +183,7 @@ export async function runRunner(input: RunnerInput): Promise<RunnerRun> {
       return {
         outcome: "internal_error", result: null, resultBytes: null,
         failure: `${what}: ${portableMessage(error)}`,
-        exitCode: null, elapsedMs: Math.round(performance.now() - started), budget, options, log: Buffer.alloc(0),
+        exitCode: null, elapsedMs: Math.round(performance.now() - started), budget, options, log: Buffer.alloc(0), start,
       };
     }
     const file = await readResult(output, options);
@@ -173,7 +195,46 @@ export async function runRunner(input: RunnerInput): Promise<RunnerRun> {
       budget,
       options,
       log: Buffer.concat([ran.stdout, ran.stderr]),
+      start,
     };
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
+}
+
+// Only a hang reaches this: a shorter limit would report, on a loaded computer, tools that a run could use.
+const PROBE_LIMIT_MS = 10 * 60_000;
+
+// For check-env: Java with the runner JAR, and Z3, are started once as a run starts them, and nothing is
+// proved. Without arguments the runner loads, says how it is called and ends with exit code 1.
+// Returns why one of them would not work here, or undefined.
+export async function probeRunner(
+  input: Pick<RunnerInput, "javaPath" | "runnerJarPath" | "z3Path" | "workDir"> & { timeoutMs?: number },
+): Promise<string | undefined> {
+  const { javaPath, runnerJarPath, z3Path, timeoutMs = PROBE_LIMIT_MS } = input;
+  const folder = await mkdtemp(join(resolve(input.workDir), "probe-"));
+  try {
+    const why = async (name: string, program: string, args: string[], good: (ran: RunResult) => boolean) => {
+      // A message of another program names the files by these words, not by their folders.
+      const short = (text: string) => portableMessage({
+        message: text.replaceAll(program, basename(program)).replaceAll(runnerJarPath, "<runnerJar>"),
+      }).slice(0, 300);
+      let ran: RunResult;
+      try {
+        // As for a run: the runner stops when its input closes.
+        ran = await run({ program, args, cwd: folder, timeoutMs, maxOutputBytes: MAX_OUTPUT_BYTES, stdin: "open" });
+      } catch (error) {
+        return `${name}: ${portableMessage(error)}`;
+      }
+      if (ran.ended === "timeout") return `${name}: no end within ${timeoutMs / 1000} s`;
+      if (good(ran)) return undefined;
+      const how = ran.exitCode === null ? `signal ${ran.signal}` : `exit code ${ran.exitCode}`;
+      const said = ran.stderr.toString().split("\n").find((line) => line.trim() !== "");
+      return `${name}: ${how}${said === undefined ? "" : `: ${short(said.trim())}`}`;
+    };
+    return await why("Java and the runner JAR do not start", javaPath, javaArguments(folder, runnerJarPath),
+      (ran) => ran.exitCode === 1 && ran.stderr.includes("requirement failed: usage: --input "))
+      ?? await why("Z3 does not start", z3Path, ["--version"], (ran) => ran.exitCode === 0);
   } finally {
     await rm(folder, { recursive: true, force: true });
   }

@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "targets": [
+    {
+      "file": "src.ts",
+      "symbol": "f",
+      "requires": [
+        "x === x"
+      ],
+      "ensures": [
+        "result === x - 1 + 1"
+      ],
+      "effects": [],
+      "invariants": []
+    },
+    {
+      "file": "src.ts",
+      "symbol": "g",
+      "requires": [],
+      "ensures": [
+        "result === n - 1n"
+      ],
+      "effects": [],
+      "invariants": []
+    }
+  ]
+}

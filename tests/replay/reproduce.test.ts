@@ -11,12 +11,14 @@ import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { openProject } from "../../src/frontend/project.ts";
 import { readBundle } from "../../src/evidence/bundle.ts";
-import { assumptionsOf, explained, obligationsFile } from "../../src/evidence/receipt.ts";
+import { containerInput } from "../../src/evidence/container.ts";
+import { assumptionsOf, contractDigestOf, explained, obligationsFile } from "../../src/evidence/receipt.ts";
 import type { HostEnvironment } from "../../src/process.ts";
 import { reproduce, type ReproduceOptions } from "../../src/reproduce.ts";
 import { verify, type VerifyOptions } from "../../src/verify.ts";
 import { hostTools, script } from "../backend/helpers/tools.ts";
 import { ALL_CAPABILITIES } from "../unit/helpers/gates.ts";
+import { DIRECT } from "../../src/confine.ts";
 
 const LIMIT = { timeout: 900_000 };
 const REPOSITORY = fileURLToPath(new URL("../../", import.meta.url));
@@ -108,36 +110,65 @@ const nothing = (reasonCode: string) => ({
 });
 const corrupt = { status: "TOOL_ERROR", reasonCode: "CORRUPT_EVIDENCE", ...mismatch("bundle") };
 
-// Changes the bundle as someone would who also corrects the hashes that the receipt lists, and what
-// follows from other fields of it: the assumptions, the witness digests and the reasons under `absent`.
-function edit(folder: string, receipt: (value: any) => void = () => {}, files: Record<string, string> = {}, assumptions = true) {
+// Changes the bundle as someone would who makes all of its files agree again: the hashes that the receipt lists
+// and that invocations.json and map.json have of a changed file, and what follows from other fields of the
+// receipt: the assumptions, the witness digests, the reasons under `absent` and the resolved contracts. With
+// `follow` false only the receipt's own hashes and assumptions follow, as someone would forge who does not know
+// of the other files.
+function edit(folder: string, receipt: (value: any) => void = () => {}, files: Record<string, string> = {}, assumptions = true, follow = true) {
   const path = join(folder, "receipt.json");
   const value = JSON.parse(readFileSync(path, "utf8"));
-  for (const [name, text] of Object.entries(files)) {
+  const listed = (name: string) => value.artifacts.find((entry: { relativePath: string }) => entry.relativePath === name);
+  const save = (name: string, text: string) => {
     writeFileSync(join(folder, name), text);
-    const artifact = value.artifacts.find((entry: { relativePath: string }) => entry.relativePath === name);
-    artifact.sha256 = sha(text);
-    artifact.sizeBytes = Buffer.byteLength(text);
+    Object.assign(listed(name), { sha256: sha(text), sizeBytes: Buffer.byteLength(text) });
+  };
+  // The files that say something of other files or of the receipt.
+  const derived = (name: RegExp) => (follow ? value.artifacts.map((one: { relativePath: string }) => one.relativePath).filter((one: string) => name.test(one)) : []);
+  for (const [name, text] of Object.entries(files)) {
+    const before: string = listed(name).sha256;
+    save(name, text);
+    for (const other of derived(/^invocations\.json$|\/map\.json$/)) {
+      const said = readFileSync(join(folder, other), "utf8");
+      if (said.includes(before)) save(other, said.replaceAll(before, sha(text)));
+    }
   }
   receipt(value);
-  for (const { target, claim } of value.targets) {
-    if (claim && assumptions) claim.assumptions = assumptionsOf(target.relativePath, claim.inputDomain, claim.preconditions, claim.effects);
+  for (const [index, { target, claim }] of value.targets.entries()) {
+    if (!claim) continue;
+    if (assumptions) claim.assumptions = assumptionsOf(target.relativePath, claim.inputDomain, claim.preconditions, claim.effects);
+    for (const name of derived(new RegExp(`^targets/${index}/resolved-contract\\.json$`))) {
+      const resolved = JSON.parse(readFileSync(join(folder, name), "utf8"));
+      const { inputDomain, features, effects, callees = [] } = claim;
+      Object.assign(resolved, {
+        contractSha256: contractDigestOf(claim), inputDomain, features, assumptions: claim.assumptions, callees,
+        effects: effects.map((effect: object, i: number) => ({ ...effect, span: resolved.effects[i]?.span })),
+      });
+      save(name, `${JSON.stringify(resolved)}\n`);
+    }
   }
   writeFileSync(path, JSON.stringify(explained(value)));
 }
 
 // Changes the witness of the recorded violation, in the receipt and in the run of it in replay.json: the two
-// have to agree for the bundle to be read, and then the new input is run.
-function rewitness(folder: string, change: (witness: any) => void, outcome: (ran: any) => void = () => {}) {
+// have to agree for the bundle to be read, and then the new input is run. invocations.json has the hash of the
+// inputs that the container was given, which `follow` corrects too.
+function rewitness(folder: string, change: (witness: any) => void, outcome: (ran: any) => void = () => {}, follow = true) {
   const { witness } = JSON.parse(readFileSync(join(folder, "receipt.json"), "utf8")).targets[0].replay;
   const recorded = JSON.parse(readFileSync(join(folder, "targets/0/replay.json"), "utf8"));
   const found = recorded.runs.find((run: { input: unknown }) => isDeepStrictEqual(run.input, witness));
   change(found.input);
   outcome(found);
+  const invocations = JSON.parse(readFileSync(join(folder, "invocations.json"), "utf8"));
+  const started = invocations.runs.find((run: { tool: string; target: number }) => run.tool === "container" && run.target === 0);
+  started.inputSha256 = sha(containerInput(started.export, recorded.runs.map((run: { input: unknown }) => run.input)));
   edit(folder, (r) => {
     change(r.targets[0].replay.witness);
     outcome(r.targets[0].replay.concreteOutcome);
-  }, { "targets/0/replay.json": JSON.stringify(recorded) });
+  }, {
+    "targets/0/replay.json": JSON.stringify(recorded),
+    ...(follow && { "invocations.json": `${JSON.stringify(invocations, null, 2)}\n` }),
+  });
 }
 
 test("a proof repeats, and each edit of its bundle is noticed", LIMIT, async (t) => {
@@ -149,10 +180,30 @@ test("a proof repeats, and each edit of its bundle is noticed", LIMIT, async (t)
   const saved = Object.keys(Object.fromEntries((await readBundle(pristine)).source)).find((name) => name.endsWith("abs.ts"))!;
   const source = `source/${saved}.saved`;
   const evil = script(s.dir, "evil", `require("node:fs").writeFileSync(${JSON.stringify(s.at("started"))}, "")`);
+  const changedProgram = read("targets/0/program.vpr").replace("ensures ", "ensures true && ");
+  assert.notEqual(changedProgram, read("targets/0/program.vpr"));
+  const anotherType = (r: any) => {
+    r.targets[0].claim.inputDomain[0].type = "boolean";
+    r.targets[0].nonVacuity.witness = [{ type: "boolean", value: true }];
+  };
+  const otherContracts = (folder: string, follow: boolean) => {
+    const contracts = read("contracts.json") + "\n";
+    const { obligations } = JSON.parse(read("targets/0/obligations.json"));
+    for (const obligation of obligations) if (obligation.origin === "contract") obligation.sourceSha256 = sha(contracts);
+    edit(folder, (r) => {
+      r.inputs.contractDigest = sha(contracts);
+      r.targets[0].obligations = obligations;
+    }, { "contracts.json": contracts, "targets/0/obligations.json": obligationsFile(obligations).toString() }, true, follow);
+  };
   const cases: [string, (folder: string) => void, object][] = [
     ["a changed source file", (folder) => writeFileSync(join(folder, source), ABS.replace("-x", "x")), corrupt],
     ["a changed .vpr file", (folder) => writeFileSync(join(folder, "targets/0/program.vpr"), "method m()"), corrupt],
-    ["a changed .vpr file and hash", (folder) => edit(folder, undefined, { "targets/0/program.vpr": "method m()" }), mismatch("program", 0)],
+    // The same lines with their nodes, so that the map still fits them: only the repeat can tell.
+    ["a changed .vpr file, with its hash everywhere", (folder) => edit(folder, undefined, { "targets/0/program.vpr": changedProgram }),
+      mismatch("program", 0)],
+    ["a changed .vpr file and hash, not in invocations.json", (folder) => edit(folder, undefined,
+      { "targets/0/program.vpr": changedProgram }, true, false), corrupt],
+    ["a .vpr file that the map does not fit", (folder) => edit(folder, undefined, { "targets/0/program.vpr": "method m()" }), corrupt],
     ["an edited run status", (folder) => edit(folder, (r) => Object.assign(r, { status: "NOT_PROVED", reasonCode: "OBLIGATION_REJECTED" })), corrupt],
     // A claim has the clauses of contracts.json.
     ["an edited precondition", (folder) => edit(folder, (r) => r.targets[0].claim.preconditions[0].text = "x > 0n"), corrupt],
@@ -160,10 +211,8 @@ test("a proof repeats, and each edit of its bundle is noticed", LIMIT, async (t)
     // The design counts every input that satisfies the preconditions as the known input.
     ["a witness that satisfies the precondition too", (folder) => edit(folder, (r) => { r.targets[0].nonVacuity.witness[0].value = "41"; }),
       { result: "match", differences: [] }],
-    ["a witness of another type", (folder) => edit(folder, (r) => {
-      r.targets[0].claim.inputDomain[0].type = "boolean";
-      r.targets[0].nonVacuity.witness = [{ type: "boolean", value: true }];
-    }), mismatch("receipt", 0)],
+    ["a witness of another type", (folder) => edit(folder, anotherType), mismatch("receipt", 0)],
+    ["a witness of another type, not in the resolved contract", (folder) => edit(folder, anotherType, {}, true, false), corrupt],
     // A recorded witness over 128 KiB is none that verify writes.
     ["a witness too long to read", (folder) => edit(folder, (r) => { r.targets[0].nonVacuity.witness[0].value = "1".repeat(400_000); }), corrupt],
     ["a changed tool hash", (folder) => edit(folder, (r) => { r.toolchain.z3.sha256 = "0".repeat(64); }), undecided("toolchain")],
@@ -187,15 +236,8 @@ test("a proof repeats, and each edit of its bundle is noticed", LIMIT, async (t)
       r.targets[0].backend.options = options.map((option) => option.startsWith("--z3Exe=") ? `--z3Exe=${evil}` : option);
     }), { result: "match", differences: [] }],
     // The obligations of the clauses carry the hash of the contract file, in the receipt and in their list.
-    ["other contracts", (folder) => {
-      const contracts = read("contracts.json") + "\n";
-      const { obligations } = JSON.parse(read("targets/0/obligations.json"));
-      for (const obligation of obligations) if (obligation.clauseId) obligation.sourceSha256 = sha(contracts);
-      edit(folder, (r) => {
-        r.inputs.contractDigest = sha(contracts);
-        r.targets[0].obligations = obligations;
-      }, { "contracts.json": contracts, "targets/0/obligations.json": obligationsFile(obligations).toString() });
-    }, { result: "match", differences: [] }],
+    ["other contracts", (folder) => otherContracts(folder, true), { result: "match", differences: [] }],
+    ["other contracts, not in the map", (folder) => otherContracts(folder, false), corrupt],
   ];
   for (const [name, change, expected] of cases) {
     rmSync(s.at("out"), { recursive: true });
@@ -209,7 +251,14 @@ test("a proof repeats, and each edit of its bundle is noticed", LIMIT, async (t)
 test("a false contract repeats with its replayed violation, and is undecided without a container", LIMIT, async (t) => {
   const s = setup(t, { targets: [contract("src/abs.ts", "abs", ["result > 0n"])] });
   await roundTrip(s, "VIOLATION");
-  await repeats(s, undecided("replay", 0), { configPath: s.config("bare.json", false) });
+  const message = "Not compared: the container starts, as this repeat has no container engine";
+  await repeats(s, { ...undecided("replay", 0), message }, { configPath: s.config("bare.json", false) });
+  const pristine = s.at("pristine");
+  cpSync(s.at("out"), pristine, { recursive: true });
+  rewitness(s.at("out"), (witness) => { witness[0].value = "5"; }, undefined, false);
+  await repeats(s, corrupt);
+  rmSync(s.at("out"), { recursive: true });
+  cpSync(pristine, s.at("out"), { recursive: true });
   // A witness that breaks nothing does not stand.
   rewitness(s.at("out"), (witness) => { witness[0].value = "5"; });
   await repeats(s, mismatch("receipt", 0));
@@ -232,7 +281,7 @@ test("an added export repeats, and a bundle that claims or omits it differs", LI
     const { addedExport, moduleSha256 } = await identityOf(s);
     assert.equal(addedExport, "abs");
     // What ran is the JavaScript of the compiler with the one line behind it.
-    const project = await openProject({ projectFile: s.verified.projectFile, projectCompiler: "skip" });
+    const project = await openProject({ projectFile: s.verified.projectFile, projectCompiler: "skip", start: DIRECT });
     const { javascript } = await project.target("src/abs.ts", "abs").finally(() => project.close());
     assert.equal(moduleSha256, sha(`${javascript}\nexport { abs };\n`));
     const pristine = s.at("pristine");
@@ -346,6 +395,7 @@ test("a false contract on records repeats; a reference changed from o0 to o1 is 
     // The final heap and the accesses of the two objects are forged too, or the bundle would not be read.
     // With two objects of equal fields the contract holds, so the run shows no violation.
     ["in the receipt and in replay.json", (folder) => rewitness(folder, second, twoObjects), mismatch("receipt", 0)],
+    ["in the receipt and in replay.json, not in invocations.json", (folder) => rewitness(folder, second, twoObjects, false), corrupt],
   ]);
 });
 

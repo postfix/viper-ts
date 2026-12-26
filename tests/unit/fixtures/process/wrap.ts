@@ -9,6 +9,7 @@ import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { mock } from "node:test";
 import { run } from "../../../../src/process.ts";
+import { HANG_MS } from "../../helpers/hang.ts";
 
 const [folder, order] = process.argv.slice(2) as [string, string];
 const pause = (ms: number) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -42,7 +43,7 @@ function move(): void {
   const link = at();
   if (link === undefined || stuck || caught.has(link) || !/[SRD]/.test(state(link) ?? "T")) return;
   writeSync(go, "on\n");
-  for (const deadline = Date.now() + 20000; at() === undefined || at() === link || state(link) !== undefined; pause(1)) {
+  for (const deadline = Date.now() + HANG_MS; at() === undefined || at() === link || state(link) !== undefined; pause(1)) {
     if (Date.now() > deadline) {
       stuck = true;
       return;
@@ -67,7 +68,7 @@ await run({
   program: "/bin/sh",
   args: ["-c", 'setsid --fork sh "$0" "$1" </dev/null >/dev/null 2>&1; until [ -s "$1/at" ]; do sleep 0.01; done',
     new URL("link.sh", import.meta.url).pathname, folder],
-  cwd: folder, timeoutMs: 60000, maxOutputBytes: 1000, contain: "proc",
+  cwd: folder, timeoutMs: HANG_MS, maxOutputBytes: 1000, contain: "proc",
 });
 mock.restoreAll();
 syncBuiltinESMExports();

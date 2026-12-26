@@ -1,0 +1,40 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "invocations.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "command", "runs"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "command": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "timeoutMs", "witnesses"],
+      "properties": { "name": { "const": "verify" }, "timeoutMs": { "type": "integer", "minimum": 1 }, "witnesses": { "type": "boolean" } }
+    },
+    "runs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["target", "tool", "program", "arguments", "environment"],
+        "properties": {
+          "target": { "type": ["integer", "null"], "minimum": 0 },
+          "tool": { "enum": ["compiler", "runner", "precondition", "container"] },
+          "program": { "type": "string" },
+          "arguments": { "type": "array", "items": { "type": "string" } },
+          "environment": { "type": "object", "additionalProperties": { "type": "string" } },
+          "config": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["siliconOptions"],
+            "properties": { "siliconOptions": { "type": "array", "items": { "type": "string" } } }
+          },
+          "inputSha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+          "export": { "type": "string" },
+          "timeoutMs": { "type": "integer", "minimum": 0 }
+        }
+      }
+    }
+  }
+}

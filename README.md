@@ -57,7 +57,7 @@ The verifier should establish that for every admitted BigInt input, if the funct
 
 The commands came with milestone M1. Milestone M2 added `number`, milestone M3 records, and milestone M4 loops and calls. What they support is described in [doc/support.md](doc/support.md).
 
-1. Install the pinned tools, build Viper-TS and the runner JAR, pull the replay image and write the host configuration, as [doc/toolchain.md](doc/toolchain.md) describes.
+1. Install the pinned tools, build Viper-TS, the runner JAR and `viper-confine`, which confines the TypeScript compiler, pull the replay image and write the host configuration, as [doc/toolchain.md](doc/toolchain.md) describes. Where the compiler cannot be confined, `verify` and `reproduce` end with `CONFINEMENT_FAILED` unless the host configuration has `"allowUnconfinedCompiler": true`: see [Compiler confinement](doc/toolchain.md#compiler-confinement).
 2. The runner JAR is not published, so you build it yourself. It must have the SHA-256 in `toolchain.lock.json`. A mismatch is an error, not a reason to edit the lock file.
 3. Your project needs a `tsconfig.json` and TypeScript 7.1.2. In the project folder, run `npm install --prefix . --save-dev --save-exact typescript@7.1.2`. Keep `--prefix .`: without it, npm installs into a parent folder that has a `package.json` when this folder has none.
 4. Run the tool from your project folder, with the pinned Node. `VIPER_TS` is the folder where you built it:
@@ -67,11 +67,14 @@ The commands came with milestone M1. Milestone M2 added `number`, milestone M3 r
    node "$VIPER_TS/dist/cli.js" verify --project ./tsconfig.json --contracts ./contracts.json \
      --out ./verification/run --timeout-ms 60000
    node "$VIPER_TS/dist/cli.js" reproduce --bundle ./verification/run
+   node "$VIPER_TS/dist/cli.js" report --bundle ./verification/run --out ./report.json
    ```
 
    You can instead install the package in a folder outside your project and the checkout, as [doc/toolchain.md](doc/toolchain.md#build-viper-ts) describes. Where this README and doc/support.md write `viper-ts`, they mean the installed command, or `node "$VIPER_TS/dist/cli.js"` from a checkout.
 
-The result bundle contains a generated Viper program, original-source mappings, verification obligations and decisions, recorded assumptions, toolchain identities, and a JSON receipt that `reproduce` can check. When a counterexample can be concretely replayed, it also contains the witness and observed violation. The receipt has schema version 2: a proof in it is conditional on external callers keeping the listed assumptions, and every field that it lacks has a reason under `absent`. `reproduce` answers a bundle of version 1 with `UNSUPPORTED_RECEIPT_VERSION`.
+`check-env` answers `"ready":true` when proofs can run. `report` writes a redacted report of a bundle that you can pass on without the source.
+
+The result bundle contains a generated Viper program, original-source mappings, verification obligations and decisions, recorded assumptions, toolchain identities, and a JSON receipt that `reproduce` can check. When a counterexample can be concretely replayed, it also contains the witness and observed violation. The receipt has schema version 3: a proof in it is conditional on external callers keeping the listed assumptions, and every field that it lacks has a reason under `absent`. `reproduce` also checks a bundle of version 2, and answers one of version 1 with `UNSUPPORTED_RECEIPT_VERSION`.
 
 ### New in M4
 
@@ -133,7 +136,7 @@ Proofs have explicit runtime input domains, environmental assumptions, and effec
 
 ## Roadmap
 
-An item is checked when it is implemented and qualified. None is yet. M1 implements the Boolean/BigInt item, M2 the binary64 item, M3 the item about records and M4 the item about loops and calls. `semantics/qualification.json` records which rules are qualified. The boxes stay open because the toolchain as a whole is not qualified, and some parts of the spec are not built yet; the design lists them. The corpus is frozen with 341 cases (`corpus/frozen.json`). The reproducibility report and its repetition are recorded in [doc/m4-report.md](doc/m4-report.md).
+An item is checked when it is implemented and qualified. None is yet. M1 implements the Boolean/BigInt item, M2 the binary64 item, M3 the item about records and M4 the item about loops and calls. `semantics/qualification.json` records which rules are qualified. The boxes stay open because the toolchain as a whole is not qualified, and some parts of the spec are not built yet; the design lists them. The corpus is frozen with 341 cases (`corpus/frozen.json`); the cases added since are listed there under `changes`. The reproducibility report and its repetition are recorded in [doc/m4-report.md](doc/m4-report.md).
 
 - [ ] Pin and qualify the native TypeScript 7.1 API, Silver, Silicon, Z3 and the small adapted Gobra runner/error dispatch.
 - [ ] Implement deterministic Boolean/BigInt lowering, qualified Gobra-derived signed division/remainder, contracts and source mapping.

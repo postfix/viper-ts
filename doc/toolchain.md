@@ -17,6 +17,7 @@ A proof can use about 12 GiB of memory: a 4 GiB Java heap, and 4 GiB for each of
 | Java | Eclipse Temurin JDK 21.0.13.1+2 | Official Linux x64 build |
 | Z3 | 4.13.3 | `z3-4.13.3-x64-glibc-2.35.zip`, which needs glibc 2.35 or later |
 | Runner JAR | 0.1.0 | Not published yet; see "Runner JAR" |
+| `viper-confine` | 1 | Built from `confine/confine.c` with zig 0.17.1; see "Compiler confinement" |
 | Replay image | `node:24.24.0-bookworm-slim` | Pulled by digest with Podman or Docker |
 
 ## Download, check and unpack
@@ -76,6 +77,28 @@ export PATH="$PREFIX/viper-ts/node_modules/.bin:$PATH"
 ```
 
 `npm install` downloads the dependencies of the package. Keep `--prefix .`: without it, npm installs into a parent folder that has a `package.json` when this folder has none. The last line makes `viper-ts` a command of this shell. It works once the host configuration below is written.
+
+## Compiler confinement
+
+Viper-TS starts the TypeScript compiler through `viper-confine`, which allows it no network, no new process and no open file but its own streams (R-SEC-03, [design](viper-ts-confinement-design.md)). You build it from `confine/confine.c` with zig 0.17.1. From the root of the checkout:
+
+```sh
+(cd "$PREFIX/downloads" &&
+  curl -fLO https://ziglang.org/download/0.17.1/zig-x86_64-linux-0.17.1.tar.xz &&
+  echo "3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a  zig-x86_64-linux-0.17.1.tar.xz" | sha256sum -c - &&
+  mkdir -p "$PREFIX/zig" "$PREFIX/confine" &&
+  tar -xJf zig-x86_64-linux-0.17.1.tar.xz -C "$PREFIX/zig" --strip-components=1)
+confine/build.sh "$PREFIX/zig/zig" "$PREFIX/confine"
+echo "$(jq -r .tools.confine.sha256 toolchain.lock.json)  $PREFIX/confine/viper-confine" | sha256sum -c -
+```
+
+The program links musl and zig's compiler runtime statically, both under the MIT licence. `build.sh` puts their licence texts, `musl-COPYRIGHT` and `zig-LICENSE`, beside it: keep them with the program when you pass it on.
+
+Viper-TS tries the confinement before the first compiler start of every `verify` and `reproduce`. Where it does not work, or no `confinePath` is configured, the run ends with `TOOL_ERROR` / `CONFINEMENT_FAILED` before the compiler starts. A `viper-confine` with another hash gives `TOOL_HASH_MISMATCH`.
+
+To run without confinement, add `"allowUnconfinedCompiler": true` to the host configuration. This is your consent to run the compiler with all your rights. It is not an equivalent security mode: the receipt records `unconfined`. It changes nothing where confinement works.
+
+`check-env` says in `confinement.compiler` what a run would do: `confined`, `unconfined` (by this consent) or `unavailable`, which gives `"ready":false` and exit code 3. The entry `confine` under `tools` says whether the program at `confinePath` is `ok`, `missing` or a `mismatch`. The other fields of `confinement` (`mode`, `engine`, `version`, `imageDigest`) are about the replay container. Where the tools are in order, `check-env` also starts the compiler as a run does, and gives `"ready":false` with `compilerFailure` when that fails. It starts Java with the runner JAR, and `z3 --version`, and gives `toolFailure` when one of them does not work, for example on a system whose glibc is too old for Z3.
 
 ## Runner JAR
 
@@ -160,6 +183,7 @@ Write `$XDG_CONFIG_HOME/viper-ts/config.json`, or `~/.config/viper-ts/config.jso
   "javaPath": "/opt/viper-ts/jdk/bin/java",
   "runnerJarPath": "/opt/viper-ts/viper-ts-runner.jar",
   "z3Path": "/opt/viper-ts/z3/bin/z3",
+  "confinePath": "/opt/viper-ts/confine/viper-confine",
   "containerPath": "/usr/bin/podman",
   "containerEngine": "podman"
 }
@@ -174,10 +198,12 @@ node dist/cli.js check-env
 viper-ts check-env
 ```
 
+With the setup above, it prints `"ready":true`, `"replay":"available"` and `"state":"ok"` for each tool, and exits with code 0.
+
 ## Replay tests
 
 The replay tests use Podman. `VIPER_TS_CONTAINER_ENGINE` (`podman` or `docker`) and `VIPER_TS_CONTAINER_PATH` choose another container program for them. CI installs the proof tools with [`.github/install-tools.sh`](../.github/install-tools.sh), which reads `VIPER_TS_CONTAINER_ENGINE` too. The commands of Viper-TS do not read these variables.
 
 ## Changing a pinned version
 
-If a pinned version does not work, choose another one, run all M0 checks again, update `toolchain.lock.json` and record the reason here. `package.json` repeats the Node version (`engines`) and the TypeScript version (the `typescript` dependency), and `package-lock.json` follows from it. The CI workflow repeats the SHA-256 of the Node, JDK, sbt and Z3 archives, and the release workflow those of the JDK, sbt and Z3 archives. Change all of them in the same commit. For a new library version, change `runner/licenses/LIBRARIES` and its license texts.
+If a pinned version does not work, choose another one, run all M0 checks again, update `toolchain.lock.json` and record the reason here. `package.json` repeats the Node version (`engines`) and the TypeScript version (the `typescript` dependency), and `package-lock.json` follows from it. The CI workflow repeats the SHA-256 of the Node, JDK, sbt, Z3 and zig archives, and the release workflow those of the JDK, sbt and Z3 archives. Change all of them in the same commit. A change of `confine/confine.c` or of the zig version changes the hash of `viper-confine` in `toolchain.lock.json`. For a new library version, change `runner/licenses/LIBRARIES` and its license texts.

@@ -1,24 +1,34 @@
 import assert from "node:assert/strict";
+import fs, { cpSync, existsSync, statSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { syncBuiltinESMExports } from "node:module";
+import { stripNodes } from "../../src/silver/map.ts";
 import { toFile } from "../../src/evidence/input.ts";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { after, before, test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import type { Outcome, RunnerError, RunnerInput, RunnerRun } from "../../src/backend/runner.ts";
-import { readBundle, type Bundle } from "../../src/evidence/bundle.ts";
+import { MAX_RECEIPT_MARKS, readBundle, type Bundle } from "../../src/evidence/bundle.ts";
 import type { TargetResult } from "../../src/evidence/receipt.ts";
 import { openProject } from "../../src/frontend/project.ts";
 import { explained, witnessDigest } from "../../src/evidence/receipt.ts";
-import { loadSchema } from "../../src/json.ts";
+import { loadSchema, structureOf } from "../../src/json.ts";
 import { ALL_CAPABILITIES } from "./helpers/gates.ts";
 import type { ReplayRequest, ReplayResult } from "../../src/evidence/container.ts";
 import { replayTarget } from "../../src/evidence/replay.ts";
+import { ENGINE } from "./helpers/engine.ts";
 import type { Value } from "../../src/values.ts";
 import { differences, reproduce, resultOf, type Difference, type ReproduceOptions } from "../../src/reproduce.ts";
 import { verify, type VerifyOptions } from "../../src/verify.ts";
+import { DIRECT } from "../../src/confine.ts";
+import { launcher } from "./launcher.ts";
 
+import { report } from "../../src/report.ts";
+import { withStart } from "./helpers/started.ts";
+import { HANG_MS } from "./helpers/hang.ts";
 const REPOSITORY = fileURLToPath(new URL("../../", import.meta.url));
 const h = (text: string) => createHash("sha256").update(text).digest("hex");
 const root = realpathSync(mkdtempSync(join(tmpdir(), "viper-ts-reproduce-")));
@@ -27,7 +37,7 @@ after(() => rmSync(root, { recursive: true, force: true }));
 // A runner that answers as Silicon would, with a counterexample for no program.
 function standIn(decide: (program: string) => { outcome?: Outcome; errors?: RunnerError[] } = () => ({})) {
   return async (input: RunnerInput): Promise<RunnerRun> => {
-    const program = readFileSync(input.programPath, "utf8");
+    const program = stripNodes(readFileSync(input.programPath, "utf8"));
     const members = [...program.matchAll(/^(?:method|function) (\w+)/gm)].map((found) => found[1]!);
     const given = decide(program);
     const errors = given.errors ?? (program.includes("assert false") && given.outcome === undefined
@@ -41,6 +51,7 @@ function standIn(decide: (program: string) => { outcome?: Outcome; errors?: Runn
       ? { schemaVersion: 1 as const, outcome, siliconVersion: "1", options, checkedMembers: members, errors, elapsedMs: 1 }
       : null;
     return {
+      start: { program: "<javaPath>", arguments: ["-jar", "<runnerJar>"], environment: {} },
       outcome, result, resultBytes: result && Buffer.from(JSON.stringify(result)), failure: answered ? null : outcome,
       exitCode: answered ? 0 : null, elapsedMs: 5, budget, options, log: Buffer.from(`log of ${members.join()}`),
     };
@@ -59,7 +70,7 @@ function setup(files: Record<string, string>, targets: object[], parent = root) 
   for (const [path, content] of Object.entries(files)) write(`app/${path}`, content);
   write("app/contracts.json", JSON.stringify({ schemaVersion: 1, targets }));
   symlinkSync(join(REPOSITORY, "node_modules"), at("node_modules"));
-  const host = { schemaVersion: 1, javaPath: write("jdk/bin/java", "java"), runnerJarPath: write("runner.jar", "runner"), z3Path: write("z3", "z3") };
+  const host = { schemaVersion: 1, javaPath: write("jdk/bin/java", "java"), runnerJarPath: write("runner.jar", "runner"), z3Path: write("z3", "z3"), confinePath: launcher() };
   write("jdk/lib/modules", "modules");
   const real = JSON.parse(readFileSync(join(REPOSITORY, "toolchain.lock.json"), "utf8"));
   const lock = {
@@ -111,19 +122,67 @@ const copy = (bundle: Bundle = made): Bundle => ({
 const item = (target: number | null, name: Difference["item"]): Difference => ({ target, item: name });
 
 // The differences after changes to the recorded bundle, the repeated one, or both.
-async function found(recorded: (bundle: Bundle) => void = () => {}, repeated: (bundle: Bundle) => void = () => {}) {
+// Without `starts`, only the receipt and the files are changed, and invocations.json is left as it was.
+async function found(recorded: (bundle: Bundle) => void = () => {}, repeated: (bundle: Bundle) => void = () => {}, starts = true) {
   const a = copy();
   const b = copy();
   recorded(a);
   repeated(b);
+  if (starts) [a, b].forEach(listStarts);
   return differences(a, b);
 }
 const target = (bundle: Bundle, index = 0) => bundle.receipt.targets[index]!;
+
+// The starts that a run with these targets lists: a proof for each target with a claim, and for each replay the
+// compiler, and the container where it started. The inputs of a repeat are in another order, as the recorded
+// witness is tried first, so its container got another input.
+let inputsSent = 0;
+function listStarts(bundle: Bundle) {
+  const saved = bundle.files.get("invocations.json");
+  if (!saved) return;
+  const value = JSON.parse(saved.toString());
+  value.runs = value.runs.filter((one: { target: number | null }) => one.target === null || bundle.receipt.targets[one.target]?.claim);
+  for (const [index, { replay, claim }] of bundle.receipt.targets.entries()) {
+    if (claim && index > 0 && !value.runs.some((one: { target: number; tool: string }) => one.target === index && one.tool === "runner")) {
+      value.runs.push({ ...value.runs.find((one: { tool: string }) => one.tool === "runner"), target: index });
+    }
+    if (!replay || replay.status === "not_needed") continue;
+    value.runs.push({ target: index, tool: "compiler", program: "<compiler>", arguments: ["--api"], environment: {} });
+    if (replay.executionIdentity) {
+      value.runs.push({ target: index, tool: "container", program: "<container program>", arguments: ["run"], environment: {},
+        export: "abs", inputSha256: h(`${inputsSent++}`) });
+    }
+  }
+  bundle.files.set("invocations.json", json(value));
+}
 const json = (value: unknown) => Buffer.from(JSON.stringify(value));
 
-test("a confinement report that the repeated run does not make is a difference", async () => {
-  const claimed = (bundle: Bundle) => void (bundle.receipt.confinement = { mode: "confined", mechanism: "claimed" });
-  assert.deepEqual(await found(claimed), [item(null, "receipt")]);
+test("a repeat compares what was started, and not the time limit", async () => {
+  const started = (change: (value: any) => void) => (bundle: Bundle) => {
+    const value = JSON.parse(bundle.files.get("invocations.json")!.toString());
+    change(value);
+    bundle.files.set("invocations.json", json(value));
+  };
+  assert.deepEqual(await found(started((v) => (v.command.timeoutMs += 1))), []);
+  assert.deepEqual(await found(started((v) => v.runs[0].arguments.push("--runExternalCode"))), [item(null, "receipt")]);
+  assert.deepEqual(await found((bundle) => void bundle.files.delete("invocations.json")), [item(null, "receipt")]);
+});
+
+test("a repeat compares how the compiler ran, and the sender's consent is not taken over", async () => {
+  const ran = (mode: "confined" | "unconfined", mechanism = "one") => (bundle: Bundle) =>
+    void (bundle.receipt.confinement = { mode, mechanism });
+  for (const [recorded, repeated, expected] of [
+    [ran("confined"), ran("confined"), []],
+    [ran("unconfined", "consent"), ran("confined"), []],
+    [ran("confined"), ran("unconfined", "consent"), [item(null, "confinement")]],
+    [ran("confined"), ran("confined", "another"), [item(null, "confinement")]],
+    [ran("unconfined"), ran("unconfined", "another"), [item(null, "confinement")]],
+  ] as const) assert.deepEqual(await found(recorded, repeated), expected);
+  // A report that only one side has.
+  const none = (bundle: Bundle) => void delete bundle.receipt.confinement;
+  assert.deepEqual(await found(ran("confined"), none), [item(null, "receipt")]);
+  assert.deepEqual(await found(none, ran("confined")), [item(null, "receipt")]);
+  assert.deepEqual(resultOf([item(null, "confinement")]), { result: "undecided", exitCode: 3 });
 });
 
 test("a bundle and its copy have no difference", async () => {
@@ -169,7 +228,8 @@ test("each changed field of the receipt is a difference", async () => {
     ["witness", (b) => { target(b).nonVacuity!.witness = [{ type: "bigint", value: "7" }]; }, item(0, "receipt")],
     ["replay", (b) => { target(b).replay = { status: "no_violation_found" }; }, item(0, "receipt")],
   ];
-  for (const [name, change, expected] of cases) assert.deepEqual(await found(change), [expected], name);
+  // A replay that only the receipt has also leaves its start out, which is a difference of its own.
+  for (const [name, change, expected] of cases) assert.deepEqual(await found(change, undefined, name !== "replay"), [expected], name);
 });
 
 test("a witness that is the recorded one may have another method and limit", async () => {
@@ -228,6 +288,56 @@ const violation: TargetResult["replay"] = {
   status: "violation_found", witness: [{ type: "bigint", value: "1" }], clauseId: "ensures[0]",
   concreteOutcome: { returned: { type: "bigint", value: "1" } }, executionIdentity: IDENTITY,
 };
+
+// M1 design "`reproduce`", "A target on which Z3 gave up in one of the two runs".
+test("a give-up in one run and a violation in the other is a status difference", async () => {
+  const gaveUp = (bundle: Bundle) => {
+    rejected(bundle, NONE);
+    const of = target(bundle);
+    Object.assign(of.obligations[0]!, { state: "UNKNOWN", gaveUp: true });
+    bundle.files.set("targets/0/obligations.json", json({ schemaVersion: 2, obligations: of.obligations }));
+    of.status = "INCONCLUSIVE";
+    of.reasonCode = "SOLVER_UNKNOWN";
+  };
+  const violated = (bundle: Bundle) => {
+    rejected(bundle, violation);
+    target(bundle).status = "VIOLATION";
+    target(bundle).reasonCode = "POSTCONDITION_VIOLATED";
+  };
+  for (const [recorded, repeated] of [[gaveUp, violated], [violated, gaveUp]] as const) {
+    const items = (await found(recorded, repeated)).map(({ item }) => item);
+    assert.ok(items.includes("status") && items.includes("reasonCode"), items.join());
+    assert.equal(resultOf(await found(recorded, repeated)).result, "mismatch");
+  }
+});
+
+// A limit of one run says nothing about the bundle. Another answer than the give-up does.
+test("a give-up against a time limit is undecided, against PROVED or NOT_PROVED a mismatch", async () => {
+  const notProved = (bundle: Bundle) => rejected(bundle, NONE);
+  const gaveUp = (bundle: Bundle) => {
+    notProved(bundle);
+    const of = target(bundle);
+    Object.assign(of.obligations[0]!, { state: "UNKNOWN", gaveUp: true });
+    bundle.files.set("targets/0/obligations.json", json({ schemaVersion: 2, obligations: of.obligations }));
+    of.status = "INCONCLUSIVE";
+    of.reasonCode = "SOLVER_UNKNOWN";
+  };
+  const late = (bundle: Bundle) => {
+    const of = target(bundle);
+    of.backend!.decision = "timeout";
+    of.obligations[0]!.state = "UNKNOWN";
+    bundle.files.set("targets/0/obligations.json", json({ schemaVersion: 2, obligations: of.obligations }));
+    of.status = "INCONCLUSIVE";
+    of.reasonCode = "TIMEOUT";
+    of.replay = NONE;
+  };
+  const result = async (recorded?: (bundle: Bundle) => void, repeated?: (bundle: Bundle) => void) =>
+    resultOf(await found(recorded, repeated)).result;
+  for (const [other, expected] of [[late, "undecided"], [undefined, "mismatch"], [notProved, "mismatch"]] as const) {
+    assert.equal(await result(gaveUp, other), expected);
+    assert.equal(await result(other, gaveUp), expected);
+  }
+});
 
 test("replay that ran in only one of the two runs is a replay difference", async () => {
   const lacking = (status: "unavailable" | "failed") => (bundle: Bundle) => {
@@ -340,7 +450,7 @@ test("an input without a result in one run, and replay.json of replays that did 
 test("replay.json is compared: its form, what ran, and what an input of both runs did", async () => {
   const good = replayFile([ran("1"), ran("2")]);
   const differs = async (file?: Buffer) =>
-    assert.deepEqual(await found(replayed(NONE, good), replayed(NONE, file)), [item(0, "receipt")], String(file));
+    assert.deepEqual(await found(replayed(NONE, good), replayed(NONE, file), false), [item(0, "receipt")], String(file));
   await differs();
   await differs(json({}));
   await differs(json({ schemaVersion: 2, executionIdentity: IDENTITY }));
@@ -574,7 +684,19 @@ test("a removed precondition program of a witness from Silicon is noticed", { ti
   receipt.artifacts = receipt.artifacts.filter((entry: { relativePath: string }) => entry.relativePath !== "targets/0/precondition.vpr");
   rmSync(join(out, "targets/0/precondition.vpr"));
   writeFileSync(join(out, "receipt.json"), JSON.stringify(receipt));
-  assert.deepEqual((await reproduce(repeat)).output, { result: "mismatch", differences: [{ target: 0, item: "program" }] });
+  // Its start stays, so the files of the bundle contradict each other. With the start gone too, only a repeat sees it.
+  assert.equal(((await reproduce(repeat)).output as { reasonCode?: string }).reasonCode, "CORRUPT_EVIDENCE");
+  const started = JSON.parse(readFileSync(join(out, "invocations.json"), "utf8"));
+  started.runs = started.runs.filter((one: { tool: string }) => one.tool !== "precondition");
+  resave(out, "invocations.json", JSON.stringify(started));
+  // Its log still says that it ran.
+  assert.equal(((await reproduce(repeat)).output as { reasonCode?: string }).reasonCode, "CORRUPT_EVIDENCE");
+  const kept = JSON.parse(readFileSync(join(out, "receipt.json"), "utf8"));
+  kept.artifacts = kept.artifacts.filter((entry: { relativePath: string }) => entry.relativePath !== "targets/0/precondition-log.txt");
+  rmSync(join(out, "targets/0/precondition-log.txt"));
+  writeFileSync(join(out, "receipt.json"), JSON.stringify(kept));
+  assert.deepEqual((await reproduce(repeat)).output,
+    { result: "mismatch", differences: [{ target: 0, item: "program" }, { target: 0, item: "receipt" }] });
 });
 
 test("a path that a bundle cannot hold gives INVALID_PROJECT and a receipt without source", { timeout: 600_000 }, async () => {
@@ -647,7 +769,7 @@ test("a target whose bytes under the contract's name and under the compiler's na
   const missed: string[] = [];
   const project = await openProject({
     projectFile: join(dir, "tsconfig.json"),
-    projectCompiler: "skip",
+    projectCompiler: "skip", start: DIRECT,
     source: {
       projectPath: ".",
       files: [
@@ -859,13 +981,13 @@ test("a repeat that gives no receipt, or a failed run, is a failure", { timeout:
 test("the recorded replay witness is tried in the repeat", { timeout: 600_000 }, async () => {
   const value = (of: string) => [{ type: "bigint" as const, value: of }];
   // Finds the violation at the recorded witness, or else at `first`.
-  const replay = (first: string): ReproduceOptions["replay"] => async ({ recorded }) => {
+  const replay = (first: string): ReproduceOptions["replay"] => withStart(async ({ recorded }) => {
     const found: TargetResult["replay"] = {
       status: "violation_found", witness: recorded ? toFile(recorded) : value(first), clauseId: "ensures[0]",
       concreteOutcome: { returned: { type: "bigint", value: "0" } }, executionIdentity: IDENTITY,
     };
     return { replay: found, inputs: [], outcomes: [], record: recordOf(IDENTITY, found) as never };
-  };
+  });
   const rejecting = standIn((program) => (/^method /m.test(program) && !program.includes("assert false") ? { outcome: "timeout" } : {}));
   const { options } = setup({ "tsconfig.json": "{}", "src/abs.ts": FOUND }, [contract("abs", ["result > x"])]);
   await verify({ ...options, runner: rejecting, replay: replay("5") });
@@ -1072,13 +1194,25 @@ test("an unsupported platform is UNSUPPORTED with exit code 2, and nothing is co
 test("a bundle of an older receipt version is answered by name, not as a false one", { timeout: 600_000 }, async () => {
   const { out, repeat } = await proved();
   rewrite(out, (receipt) => (receipt.schemaVersion = 1));
-  const message = "the bundle has receipt schema version 1 and this version of Viper-TS reads version 2: repeat it with the version that made it";
+  const message = "the bundle has receipt schema version 1 and this version of Viper-TS reads versions 2 and 3: repeat it with the version that made it";
   const output = { status: "UNSUPPORTED", reasonCode: "UNSUPPORTED_RECEIPT_VERSION", message };
   assert.deepEqual(await reproduce(repeat), { output, exitCode: 2 });
   assert.equal(loadSchema("command-output")(output), null);
   // Any other version says nothing that could be named.
-  rewrite(out, (receipt) => (receipt.schemaVersion = 3));
+  rewrite(out, (receipt) => (receipt.schemaVersion = 4));
   assert.deepEqual((await reproduce(repeat)).output, BUNDLE);
+});
+
+// The repeated run writes the version of the bundle, so that its files can be compared byte for byte.
+test("a bundle of each of the versions 2 and 3 is repeated in its own version", { timeout: 600_000 }, async () => {
+  for (const receiptVersion of [2, undefined] as const) {
+    const made = setup({ "tsconfig.json": "{}", "src/abs.ts": FOUND }, [contract("abs", ["result === x"])]);
+    await verify({ ...made.options, ...(receiptVersion && { receiptVersion }) });
+    const { lockPath, host, workDir, configPath, out } = made.options;
+    const repeat = { bundle: out, lockPath, host, workDir, configPath: configPath!, openCapabilities: ALL_CAPABILITIES, runner: standIn() };
+    assert.equal((await readBundle(out)).receipt.schemaVersion, receiptVersion ?? 3);
+    assert.deepEqual((await reproduce(repeat)).output, { result: "match", differences: [] });
+  }
 });
 
 // R-SEC-04: the recorded identity of the execution is that of replay.json and, when both runs have one, of
@@ -1151,7 +1285,7 @@ test("tools below a folder of the same name as the sender's project do not stop 
   renameSync(at("jdk"), at("app/tools/jdk"));
   renameSync(at("runner.jar"), at("app/tools/runner.jar"));
   renameSync(at("z3"), at("app/tools/z3"));
-  const host = { schemaVersion: 1, javaPath: at("app/tools/jdk/bin/java"), runnerJarPath: at("app/tools/runner.jar"), z3Path: at("app/tools/z3") };
+  const host = { schemaVersion: 1, javaPath: at("app/tools/jdk/bin/java"), runnerJarPath: at("app/tools/runner.jar"), z3Path: at("app/tools/z3"), confinePath: launcher() };
   writeFileSync(at("config.json"), JSON.stringify(host));
   const { lockPath, workDir, configPath, out } = options;
   const repeat: ReproduceOptions = { bundle: out, lockPath, host: {}, workDir, configPath: configPath!, openCapabilities: ALL_CAPABILITIES, runner: standIn() };
@@ -1468,7 +1602,7 @@ test("a bundle whose results are past the limit of work is matched by the repeat
         ? { returned: { type: "bigint", value: "7" }, heap: [{ id: "o0", fields: { v: { type: "bigint" as const, value: "5" } } }], accesses: [{ operation: "write", object: "o0", field: "v" }], agree: true }
         : { returned: x as Value, heap: objects, accesses: [], agree: true })),
   });
-  const replay: VerifyOptions["replay"] = ({ broken: _, ...wanted }) => replayTarget({ ...wanted, run });
+  const replay: VerifyOptions["replay"] = withStart(({ broken: _, ...wanted }) => replayTarget({ ...wanted, run }));
   const timeout = standIn((program) => (program.includes("assert false") ? {} : { outcome: "timeout" }));
   await verify({ ...options, witnesses: at("app/witnesses.json"), runner: timeout, replay });
   const [target] = (await readBundle(options.out)).receipt.targets;
@@ -1484,7 +1618,7 @@ for (const violation of [false, true]) {
     const { options, at } = setup({ "tsconfig.json": "{}", "src/abs.ts": "export function abs(x: bigint): bigint {\n  return x;\n}\n" },
       [contract("abs", ["result >= 0n"])]);
     const identity = IDENTITY;
-    const replay = async () => {
+    const replay = withStart(async () => {
       const runs = Array.from({ length: 1000 }, (_, i) =>
         ({ input: input(`${i + 1}`), returned: { type: "bigint" as const, value: `-${i + 1}` }, violates: violation && i === 1 ? "ensures[0]" : null }));
       return {
@@ -1493,15 +1627,17 @@ for (const violation of [false, true]) {
           : { status: "no_violation_found" as const, executionIdentity: identity },
         record: { schemaVersion: 2 as const, executionIdentity: identity, runs },
       };
-    };
+    });
     const runner = standIn((program) => (program.includes("assert false") ? {} : { outcome: "timeout" }));
     const { output } = await verify({ ...options, runner, replay: replay as never, maxBundleBytes: 50_000 });
     assert.ok(output.receipt, JSON.stringify(output));
     const { lockPath, configPath, host, workDir } = options;
     const again = await reproduce({ bundle: options.out, lockPath, configPath: configPath!, host, workDir, openCapabilities: ALL_CAPABILITIES, runner, replay: replay as never });
+    // The record is not saved, so the input of its container cannot be checked, and the answer says so.
+    const message = "Not compared: the input of the container of targets/0, which is not saved whole";
     assert.deepEqual(again.output, violation
-      ? { result: "match", differences: [] }
-      : { result: "undecided", differences: [{ target: 0, item: "replay" }] });
+      ? { result: "match", differences: [], message }
+      : { result: "undecided", differences: [{ target: 0, item: "replay" }], message });
   });
 }
 
@@ -1529,6 +1665,7 @@ async function between(graph: Graph, recorded: (bundle: Bundle) => void = () => 
       if (made.length > 0) claim.callees = made.map((one) => ({ file: "src/abs.ts", symbol: "g", target: one.index, contractSha256: "0".repeat(64) }));
     }
     change(bundle);
+    listStarts(bundle);
   }
   return differences(a, b, graph);
 }
@@ -1705,4 +1842,347 @@ test("a recorded false clause of a trace is compared also when a replay did not 
   assert.deepEqual(await found(unrun(FALSE_CLAUSE), unrun(FALSE_CLAUSE)), []);
   assert.deepEqual(await found(ran(FALSE_CLAUSE), unrun(FALSE_CLAUSE)), [item(0, "replay")]);
   assert.deepEqual(await found(unrun(FALSE_CLAUSE), unrun({ status: "nothing_found" })), differs);
+});
+
+// R-SEM-05: the map of a bundle is compared with the one that the repeated run writes.
+test("an origin of the map that the repeated run does not have is a difference", async () => {
+  const forge = (bundle: Bundle) => {
+    const map = JSON.parse(bundle.files.get("targets/0/map.json")!.toString());
+    map.origins[0] = `${map.origins[0]} x`;
+    bundle.files.set("targets/0/map.json", json(map));
+  };
+  assert.deepEqual(await found(forge), [item(0, "program")]);
+});
+
+// The resolved contract follows from the claim, and the input of a proof from its program. So a bundle whose files
+// agree on another claim or program differs by that item alone.
+test("what follows from another claim or program is not a second difference", async () => {
+  const claimed = (bundle: Bundle) => {
+    target(bundle).claim!.inputDomain[0]!.type = "boolean";
+    const resolved = JSON.parse(bundle.files.get("targets/0/resolved-contract.json")!.toString());
+    resolved.inputDomain[0].type = "boolean";
+    bundle.files.set("targets/0/resolved-contract.json", json(resolved));
+  };
+  assert.deepEqual(await found(claimed), [item(0, "receipt")]);
+  const programmed = (bundle: Bundle) => {
+    const program = Buffer.from("method m()\n");
+    bundle.files.set("targets/0/program.vpr", program);
+    const value = JSON.parse(bundle.files.get("invocations.json")!.toString());
+    value.runs.find((one: { tool: string }) => one.tool === "runner").inputSha256 = h(program.toString());
+    bundle.files.set("invocations.json", json(value));
+  };
+  assert.deepEqual(await found(programmed), [item(0, "program")]);
+});
+
+// R-EVD-01: the redacted report is the only export, and nothing of the sentinel project is in it.
+test("the redacted report of a bundle holds nothing of the project, and is not repeated", { timeout: 600_000 }, async () => {
+  const sentinel = "export function zsecretName(zsecretValue: bigint): bigint {\n  return zsecretValue + 987654321n;\n}\n";
+  const made = setup({ "tsconfig.json": "{}", "src/abs.ts": sentinel },
+    [contract("zsecretName", ["result === zsecretValue + 987654321n"])]);
+  await verify({ ...made.options, runner: standIn() });
+  const { receipt } = await readBundle(made.options.out);
+  const { lockPath, host, configPath, out } = made.options;
+  const file = `${out}.redacted.json`;
+  const options = { bundle: out, out: file, lockPath, host, configPath: configPath! };
+  assert.deepEqual(await report(options), { output: { status: "WRITTEN", report: file }, exitCode: 0 });
+  assert.equal(statSync(file).mode & 0o777, 0o600);
+  const text = readFileSync(file, "utf8");
+  const value = JSON.parse(text);
+  assert.deepEqual([value.independentlyReproducible, value.requestId, value.targets[0].symbol], [false, receipt.requestId, "zsecretName"]);
+  const hashes = receipt.artifacts.map(({ sha256 }) => sha256).concat(receipt.inputs.contractDigest!,
+    h(readFileSync(join(out, "receipt.json"), "utf8")), h(sentinel));
+  for (const secret of ["zsecretValue", "987654321", root, ...hashes]) assert.ok(!text.includes(secret), secret);
+  // It is not written over, and it is not a bundle.
+  assert.equal((await report(options)).output.status, "INPUT_ERROR");
+  assert.equal(readFileSync(file, "utf8"), text);
+  const { workDir } = made.options;
+  assert.deepEqual(await reproduce({ bundle: file, lockPath, host, workDir, configPath: configPath! }),
+    { output: { status: "UNSUPPORTED", reasonCode: "REDACTED_REPORT", message: value.label }, exitCode: 2 });
+  // Another file is a bundle that cannot be read, as before.
+  const other = `${out}.other.json`;
+  writeFileSync(other, "{}");
+  assert.deepEqual((await reproduce({ bundle: other, lockPath, host, workDir, configPath: configPath! })).output,
+    { status: "TOOL_ERROR", reasonCode: "CORRUPT_EVIDENCE", result: "mismatch", differences: [{ target: null, item: "bundle" }] });
+});
+
+test("a resolved contract that the repeated run does not have is a difference", async () => {
+  const forge = (bundle: Bundle) => {
+    const resolved = JSON.parse(bundle.files.get("targets/0/resolved-contract.json")!.toString());
+    resolved.clauses[0].expression += " x";
+    bundle.files.set("targets/0/resolved-contract.json", json(resolved));
+  };
+  assert.deepEqual(await found(forge), [item(0, "program")]);
+});
+
+// The `report` command over a proved bundle of one target in `file`.
+async function reported(file = "src/abs.ts") {
+  const made = setup({ "tsconfig.json": "{}", [file]: "export function f(x: bigint): bigint {\n  return x;\n}\n" },
+    [{ ...contract("f", ["result === x"]), file }]);
+  await verify({ ...made.options, runner: standIn() });
+  const { lockPath, host, configPath, out } = made.options;
+  return { bundle: out, out: `${out}.redacted.json`, lockPath, host, configPath: configPath!, at: made.at };
+}
+
+test("report writes nothing into the bundle, also through a link", { timeout: 600_000 }, async () => {
+  const { at, ...options } = await reported();
+  symlinkSync(options.bundle, at("alias"));
+  for (const out of [join(options.bundle, "r.json"), at("alias/r.json"), join(options.bundle, "targets/0/r.json"), at("alias/targets/0/r.json")]) {
+    const { output } = await report({ ...options, out });
+    assert.deepEqual([output.status, "reasonCode" in output && output.reasonCode], ["INPUT_ERROR", "PATH_NOT_ALLOWED"], out);
+    assert.ok(!existsSync(out), out);
+  }
+  // A ".." behind a link leads up from the folder that the link names, not from the one that has the link.
+  symlinkSync(join(options.bundle, "targets"), at("deep"));
+  const { output } = await report({ ...options, out: `${at("deep")}/../r.json` });
+  assert.deepEqual([output.status, "reasonCode" in output && output.reasonCode], ["INPUT_ERROR", "PATH_NOT_ALLOWED"]);
+  assert.ok(!existsSync(join(options.bundle, "r.json")));
+});
+
+test("report writes to the folder that a path with a link and \"..\" names", { timeout: 600_000 }, async () => {
+  const { at, ...options } = await reported();
+  mkdirSync(at("there/below"), { recursive: true });
+  symlinkSync(at("there/below"), at("hop"));
+  const out = `${at("hop")}/../r.json`;
+  assert.deepEqual((await report({ ...options, out })).output, { status: "WRITTEN", report: out });
+  assert.ok(existsSync(at("there/r.json")));
+});
+
+test("a report whose write fails leaves no file behind", { timeout: 600_000 }, async (t) => {
+  const { at, ...options } = await reported();
+  const before = readdirSync(at("out")).sort();
+  const full = () => Object.assign(new Error("no space left"), { code: "ENOSPC" });
+  const { writeFileSync: write } = fs;
+  const { writeFile } = fs.promises;
+  t.mock.method(fs, "writeFileSync", (path: string, data: string, more: object) => {
+    write(path, data.slice(0, 20), more);
+    throw full();
+  });
+  t.mock.method(fs.promises, "writeFile", async (path: string, data: string, more: object) => {
+    await writeFile(path, data.slice(0, 20), more);
+    throw full();
+  });
+  syncBuiltinESMExports();
+  t.after(() => (t.mock.restoreAll(), syncBuiltinESMExports()));
+  const { output } = await report(options);
+  t.mock.restoreAll();
+  syncBuiltinESMExports();
+  assert.deepEqual([output.status, "reasonCode" in output && output.reasonCode], ["TOOL_ERROR", "EVIDENCE_WRITE_FAILED"]);
+  assert.deepEqual(readdirSync(at("out")).sort(), before);
+});
+
+// A signal in the middle of the write, in a process of its own.
+test("a signal during the write of a report leaves no half of it", { timeout: 600_000 }, async () => {
+  const { at, ...options } = await reported();
+  writeFileSync(at("child.mjs"), `
+    import fs from "node:fs";
+    import { syncBuiltinESMExports } from "node:module";
+    const { writeFileSync } = fs;
+    const { writeFile } = fs.promises;
+    const stop = () => process.kill(process.pid, "SIGINT");
+    fs.writeFileSync = (path, data, more) => {
+      writeFileSync(path, data.slice(0, 20), more);
+      stop();
+      writeFileSync(path, data.slice(20), { flag: "a" });
+    };
+    fs.promises.writeFile = async (path, data, more) => {
+      await writeFile(path, data.slice(0, 20), more);
+      stop();
+      await new Promise((done) => setTimeout(done, 1000));
+      await writeFile(path, data.slice(20), { flag: "a" });
+    };
+    syncBuiltinESMExports();
+    const { report } = await import(${JSON.stringify(new URL("src/report.ts", pathToFileURL(REPOSITORY)).href)});
+    await report(${JSON.stringify(options)});
+    setTimeout(() => {}, 1000);
+  `);
+  const before = readdirSync(at("out")).sort();
+  const { status, signal, stderr } = spawnSync(process.execPath, [at("child.mjs")], { timeout: HANG_MS });
+  assert.ok(status === 130 || signal === "SIGINT", `${status} ${signal} ${stderr}`);
+  const left = readdirSync(at("out")).sort().filter((name) => !before.includes(name));
+  // Nothing, or the whole report: never a part of it, and no temporary file.
+  if (left.length > 0) {
+    assert.deepEqual(left, [basename(options.out)]);
+    JSON.parse(readFileSync(options.out, "utf8"));
+  }
+});
+
+test("a name that could control a terminal is escaped in the report, and a long message is cut", { timeout: 600_000 }, async () => {
+  const { at, ...options } = await reported("src/a\u202ec\u0085.ts");
+  assert.equal((await report(options)).output.status, "WRITTEN");
+  const text = readFileSync(options.out, "utf8");
+  assert.doesNotMatch(text, /[\u202e\u0085]/);
+  assert.equal(JSON.parse(text).targets[0].file, "src/a\u202ec\u0085.ts");
+  const { output } = await report({ ...options, out: `${options.out}${"x".repeat(100_000)}` });
+  assert.ok("message" in output && output.message.length <= 500, String("message" in output && output.message.length));
+});
+
+// A report of many targets has more bytes than a file of a bundle may have.
+test("a redacted report over 16 MiB is still answered as one", { timeout: 600_000 }, async () => {
+  const { at, ...options } = await reported();
+  assert.equal((await report(options)).output.status, "WRITTEN");
+  const value = JSON.parse(readFileSync(options.out, "utf8"));
+  value.targets[0].obligations = Array.from({ length: 200_000 }, (_, n) => ({ id: `postcondition:${n}`, kind: "postcondition", state: "PROVED" }));
+  const large = at("large.json");
+  writeFileSync(large, JSON.stringify(value, null, 2));
+  assert.ok(statSync(large).size > 16 * 1024 * 1024);
+  const { lockPath, host, configPath } = options;
+  const { output } = await reproduce({ bundle: large, lockPath, host, configPath, workDir: at("work") });
+  assert.equal("reasonCode" in output && output.reasonCode, "REDACTED_REPORT");
+});
+
+// The values of a file are counted before it is parsed. An honest report has fewer than its receipt, which has
+// every part of it.
+test("a file with more values than a receipt may have is not parsed as a redacted report", { timeout: 600_000 }, async () => {
+  const { at, ...options } = await reported();
+  assert.equal((await report(options)).output.status, "WRITTEN");
+  const text = readFileSync(options.out, "utf8");
+  const receipt = readFileSync(join(options.bundle, "receipt.json"));
+  assert.ok(structureOf(Buffer.from(text)).marks < structureOf(receipt).marks);
+  const value = JSON.parse(text);
+  const more = MAX_RECEIPT_MARKS - structureOf(Buffer.from(JSON.stringify(value))).marks;
+  const { lockPath, host, configPath } = options;
+  for (const [added, reasonCode] of [[more, "REDACTED_REPORT"], [more + 1, "CORRUPT_EVIDENCE"]] as const) {
+    const padded = at(`padded-${added}.json`);
+    writeFileSync(padded, JSON.stringify({ ...value, omitted: [...value.omitted, ...new Array<string>(added).fill("")] }));
+    const { output } = await reproduce({ bundle: padded, lockPath, host, configPath, workDir: at("work") });
+    assert.equal("reasonCode" in output && output.reasonCode, reasonCode, String(added));
+  }
+});
+
+// Parsing costs the most for many different key names, and no signal stops it. The schema of a report names each
+// key that it may have, so a file with many more names is no report.
+test("a file with many different key names is not parsed as a redacted report", { timeout: 600_000 }, async (t) => {
+  const { at, ...options } = await reported();
+  assert.equal((await report(options)).output.status, "WRITTEN");
+  const value = JSON.parse(readFileSync(options.out, "utf8"));
+  const names = new Set<string>();
+  structureOf(readFileSync(options.out), names);
+  assert.ok(names.size < 100, String(names.size));
+  const { lockPath, host, configPath } = options;
+  const { parse } = JSON;
+  let parsed = false;
+  t.mock.method(JSON, "parse", (...given: Parameters<typeof parse>) => {
+    parsed ||= given[0] === '"unknown0"';
+    return parse(...given);
+  });
+  for (const [count, read] of [[500, true], [1_000, false]] as const) {
+    const many = at(`names-${count}.json`);
+    writeFileSync(many, JSON.stringify({ ...value, ...Object.fromEntries(Array.from({ length: count }, (_, n) => [`unknown${n}`, 0])) }));
+    parsed = false;
+    const { output } = await reproduce({ bundle: many, lockPath, host, configPath, workDir: at("work") });
+    assert.equal("reasonCode" in output && output.reasonCode, "CORRUPT_EVIDENCE");
+    assert.equal(parsed, read, String(count));
+  }
+});
+
+// R-EVD-01: each file that a program wrote needs the start of that program.
+test("a precondition start that is left out is noticed", { timeout: 600_000 }, async () => {
+  const { at, options } = setup({ "tsconfig.json": "{}", "src/abs.ts": "export function f(x: bigint): bigint {\n  return x;\n}\n" },
+    [{ ...contract("f", ["result === x"]), requires: ["x * x === 2n"] }]);
+  await verify(options);
+  const { out, lockPath, host, workDir, configPath } = options;
+  assert.ok((await readBundle(out)).files.has("targets/0/precondition-log.txt"));
+  const value = JSON.parse(readFileSync(join(out, "invocations.json"), "utf8"));
+  value.runs = value.runs.filter((one: { tool: string }) => one.tool !== "precondition");
+  const forged = at("forged");
+  cpSync(out, forged, { recursive: true });
+  resave(forged, "invocations.json", JSON.stringify(value));
+  const { output } = await reproduce({ bundle: forged, lockPath, host, workDir, configPath: configPath!, openCapabilities: ALL_CAPABILITIES, runner: standIn() });
+  assert.equal((output as { reasonCode?: string }).reasonCode, "CORRUPT_EVIDENCE", JSON.stringify(output));
+});
+
+// An engine that fails at every command starts no container and leaves no replay.json: that bundle is whole.
+test("the bundle of a run whose container engine fails at every command is read and repeated", { timeout: 600_000 }, async () => {
+  const { at, options } = setup({ "tsconfig.json": "{}", "src/abs.ts": "export function abs(x: bigint): bigint {\n  return x;\n}\n" },
+    [contract("abs", ["result >= 0n"])]);
+  writeFileSync(at("engine"), "#!/bin/sh\necho 'invalid internal status' >&2\nexit 125\n", { mode: 0o755 });
+  const config = JSON.parse(readFileSync(options.configPath!, "utf8"));
+  writeFileSync(options.configPath!, JSON.stringify({ ...config, containerPath: at("engine"), containerEngine: "podman" }));
+  const runner = standIn((program) => (program.includes("assert false") ? {} : { outcome: "timeout" }));
+  await verify({ ...options, runner });
+  const { out, lockPath, host, workDir, configPath } = options;
+  const { files } = await readBundle(out);
+  assert.ok(!files.has("targets/0/replay.json"));
+  const { output } = await reproduce({ bundle: out, lockPath, host, workDir, configPath: configPath!, openCapabilities: ALL_CAPABILITIES, runner });
+  assert.ok((output as { reasonCode?: string }).reasonCode !== "CORRUPT_EVIDENCE", JSON.stringify(output));
+});
+
+// R-EVD-01: a start that nothing in the bundle stands for is not accepted.
+test("an untouched violation repeats, and an invented or edited start does not pass", { timeout: 600_000 }, async () => {
+  const { at, options } = setup({ "tsconfig.json": "{}", "src/abs.ts": "export function abs(x: bigint): bigint {\n  return x;\n}\n" },
+    [contract("abs", ["result >= 0n"]), { ...contract("abs2", ["result === x"]), file: "src/other.ts" }]);
+  writeFileSync(at("app/src/other.ts"), "export function abs2(x: bigint): bigint {\n  return x;\n}\n");
+  writeFileSync(at("engine"), ENGINE, { mode: 0o755 });
+  const config = JSON.parse(readFileSync(options.configPath!, "utf8"));
+  writeFileSync(options.configPath!, JSON.stringify({ ...config, containerPath: at("engine"), containerEngine: "podman" }));
+  const runner = standIn((program) => (program.includes("assert false") || !program.includes(">= 0") ? {} : { outcome: "timeout" }));
+  const { output } = await verify({ ...options, runner });
+  const { out, lockPath, host, workDir, configPath } = options;
+  const [first] = (await readBundle(out)).receipt.targets;
+  assert.equal(first!.replay?.status, "violation_found", JSON.stringify(output));
+  const again = (bundle: string) =>
+    reproduce({ bundle, lockPath, host, workDir, configPath: configPath!, openCapabilities: ALL_CAPABILITIES, runner });
+  assert.deepEqual((await again(out)).output, { result: "match", differences: [] });
+
+  let copies = 0;
+  // A copy with `change` in invocations.json, and the container engine `engine` where one is given.
+  const forged = (change: (value: any) => void, engine?: string) => {
+    const bundle = at(`forged-${copies++}`);
+    cpSync(out, bundle, { recursive: true });
+    if (engine) {
+      const tools = JSON.parse(readFileSync(join(bundle, "toolchain.json"), "utf8"));
+      tools.containerEngine = { name: engine, version: "1" };
+      resave(bundle, "toolchain.json", JSON.stringify(tools));
+      const receipt = JSON.parse(readFileSync(join(bundle, "receipt.json"), "utf8"));
+      receipt.toolchain.containerEngine = tools.containerEngine;
+      writeFileSync(join(bundle, "receipt.json"), JSON.stringify(receipt));
+    }
+    const value = JSON.parse(readFileSync(join(bundle, "invocations.json"), "utf8"));
+    change(value);
+    resave(bundle, "invocations.json", JSON.stringify(value));
+    return bundle;
+  };
+  const of = (value: any, tool: string, target = 0) => value.runs.find((one: any) => one.tool === tool && one.target === target);
+  const compiler = (target: number) => ({ target, tool: "compiler", program: "<compiler>", arguments: ["--api"], environment: {} });
+  const refused: Record<string, (value: any) => void> = {
+    "another input of the container": (v) => (of(v, "container").inputSha256 = "0".repeat(64)),
+    "another export": (v) => (of(v, "container").export = "other"),
+    "a privileged container": (v) => of(v, "container").arguments.splice(1, 0, "--privileged"),
+    "another container program": (v) => (of(v, "container").program = "/bin/evil"),
+    "a value in the environment of the container": (v) => (of(v, "container").environment = { HOME: "/home/x" }),
+    "another program as the precondition program": (v) => v.runs.push({ ...of(v, "runner"), tool: "precondition", program: "/bin/evil" }),
+    "a precondition program that left no log": (v) => v.runs.push({ ...of(v, "runner"), tool: "precondition" }),
+    "a compiler start of a target without a replay": (v) => v.runs.push(compiler(1)),
+    "a container start of a target without a replay": (v) => v.runs.push({ ...of(v, "container"), target: 1 }),
+    "a start of no target": (v) => v.runs.push(compiler(7)),
+    "a second proof of one target": (v) => v.runs.push(of(v, "runner")),
+    "a proof without its input": (v) => delete of(v, "runner").inputSha256,
+    "a runner start left out beside a timeout": (v) => v.runs.splice(v.runs.indexOf(of(v, "runner")), 1),
+    "a container start left out beside its replay.json": (v) => v.runs.splice(v.runs.indexOf(of(v, "container")), 1),
+  };
+  for (const [name, change] of Object.entries(refused)) {
+    assert.equal(((await again(forged(change))).output as { reasonCode?: string }).reasonCode, "CORRUPT_EVIDENCE", name);
+  }
+  // The receipt has the digest of a log, so the runner ran, also where the log is gone with its start.
+  const silent = forged((v) => v.runs.splice(v.runs.indexOf(of(v, "runner")), 1));
+  const listed = JSON.parse(readFileSync(join(silent, "receipt.json"), "utf8"));
+  assert.ok(listed.targets[0].backend.logDigests.length > 0);
+  listed.artifacts = listed.artifacts.filter((entry: { relativePath: string }) => entry.relativePath !== "targets/0/log.txt");
+  rmSync(join(silent, "targets/0/log.txt"));
+  writeFileSync(join(silent, "receipt.json"), JSON.stringify(listed));
+  assert.equal(((await again(silent)).output as { reasonCode?: string }).reasonCode, "CORRUPT_EVIDENCE");
+  // Another engine leaves the containers out of the comparison, not out of the bundle.
+  const gone = forged(refused["a container start left out beside its replay.json"]!, "docker");
+  assert.equal(((await again(gone)).output as { reasonCode?: string }).reasonCode, "CORRUPT_EVIDENCE");
+  // With another container engine only the container is not compared, and the answer says so.
+  const other = (await again(forged(() => {}, "docker"))).output as { result: string; message?: string };
+  assert.equal(other.result, "match");
+  assert.match(other.message ?? "nothing", /^Not compared: the container starts/);
+  const added = (await again(forged((v) => v.runs.push(compiler(0)), "docker"))).output as { result: string };
+  assert.equal(added.result, "mismatch");
+  // Without any container engine the answer says that, and not that there is another one.
+  const { containerPath: _, containerEngine: __, ...bare } = JSON.parse(readFileSync(configPath!, "utf8"));
+  writeFileSync(at("bare.json"), JSON.stringify(bare));
+  const without = (await reproduce({ bundle: out, lockPath, host, workDir, configPath: at("bare.json"), openCapabilities: ALL_CAPABILITIES, runner })).output;
+  assert.equal((without as { message?: string }).message, "Not compared: the container starts, as this repeat has no container engine");
 });

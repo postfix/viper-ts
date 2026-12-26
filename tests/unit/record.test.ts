@@ -8,10 +8,11 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { passedLinks } from "./helpers/qualification.ts";
+import { HANG_MS } from "./helpers/hang.ts";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 
-test("the reporter gives the counts and the names of the tests that passed, failed and skipped", { timeout: 60_000 }, () => {
+test("the reporter gives the counts and the names of the tests that passed, failed and skipped", { timeout: HANG_MS }, () => {
   const args = ["--test", "--test-reporter=./tests/reporter.ts", "--test-reporter-destination=stdout", "tests/unit/fixtures/record/sample.ts"];
   // Without the first variable, a run inside a run does not report its own tests. The second one has
   // the reporters of tests/record.ts when it runs this test.
@@ -45,7 +46,7 @@ test("a linked test counts only when it ran and passed", () => {
 });
 
 // Spec R-VIP-04: a trial with a stub backend cannot count as a proof gate.
-test("tests/record.ts starts no run when the runner is not the pinned one", { timeout: 120_000 }, (t) => {
+test("tests/record.ts starts no run when the runner is not the pinned one", { timeout: HANG_MS }, (t) => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "viper-ts-record-")));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const write = (path: string, content: string, mode = 0o644) => {

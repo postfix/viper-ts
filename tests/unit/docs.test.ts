@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { loadSchema } from "../../src/json.ts";
+import { HANG_MS } from "./helpers/hang.ts";
 
 const networkInterfaces = () => readFileSync("/proc/net/dev", "utf8").trim().split("\n").slice(2).map((line) => line.split(":")[0]!.trim());
 const read = (path: string) => readFileSync(new URL(`../../${path}`, import.meta.url), "utf8");
@@ -48,7 +49,7 @@ test("doc/support.md lists every replayReason", () => {
 // The CI step of the example without network must fail where a network is still there.
 test("offline-example.sh refuses to run with a network", { skip: networkInterfaces().every((name) => name === "lo") }, () => {
   const script = new URL("../../.github/offline-example.sh", import.meta.url).pathname;
-  const result = spawnSync("bash", [script, "--inside", "/nonexistent"], { encoding: "utf8", timeout: 60_000 });
+  const result = spawnSync("bash", [script, "--inside", "/nonexistent"], { encoding: "utf8", timeout: HANG_MS });
   assert.deepEqual([result.status, result.stderr.split(":")[0]], [1, "there is a network"]);
 });
 
@@ -78,7 +79,7 @@ function offline(t: TestContext, engines: string[]) {
   }
   const PATH = [bin, dirname(process.execPath), "/usr/bin", "/bin"].join(delimiter);
   const HOME = join(dir, "a home");
-  const result = spawnSync("bash", [SCRIPT, join(dir, "work"), ...engines], { encoding: "utf8", timeout: 60_000, env: { PATH, HOME } });
+  const result = spawnSync("bash", [SCRIPT, join(dir, "work"), ...engines], { encoding: "utf8", timeout: HANG_MS, env: { PATH, HOME } });
   return { ...result, dir, PATH, HOME };
 }
 
@@ -110,6 +111,6 @@ test("offline-example.sh refuses to run where a name lookup works", (t) => {
     writeFileSync(join(bin, name!), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
   }
   const env = { PATH: [bin, "/usr/bin", "/bin"].join(delimiter), HOME: bin };
-  const { status, stderr } = spawnSync("bash", [SCRIPT, "--inside", "/nonexistent"], { encoding: "utf8", timeout: 60_000, env });
+  const { status, stderr } = spawnSync("bash", [SCRIPT, "--inside", "/nonexistent"], { encoding: "utf8", timeout: HANG_MS, env });
   assert.deepEqual([status, stderr.trim()], [1, "a name lookup works"]);
 });

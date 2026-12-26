@@ -23,7 +23,8 @@ if (changed !== "") throw new Error(`commit these changes first:\n${changed}`);
 const commit = git("rev-parse", "HEAD").trim();
 const before = inputs();
 const tested = testedHash(before.files, before.cases);
-const traced = readTraceability().requirements.flatMap((requirement) => requirement.tests);
+const { requirements, sentences } = readTraceability();
+const traced = [...requirements, ...sentences].flatMap((entry) => entry.tests);
 
 const host = { HOME: process.env.HOME, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME, XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR };
 const config = loadHostConfig(hostConfigPath(host));

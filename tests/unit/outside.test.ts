@@ -5,11 +5,13 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
+import { stripNodes } from "../../src/silver/map.ts";
 import type { RunnerInput, RunnerRun } from "../../src/backend/runner.ts";
 import { readBundle } from "../../src/evidence/bundle.ts";
 import { reproduce } from "../../src/reproduce.ts";
 import { verify, type VerifyOptions } from "../../src/verify.ts";
 import { ALL_CAPABILITIES } from "./helpers/gates.ts";
+import { launcher } from "./launcher.ts";
 
 const REPOSITORY = fileURLToPath(new URL("../../", import.meta.url));
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
@@ -19,7 +21,7 @@ const LIMIT = { timeout: 600_000 };
 
 // A runner that answers as Silicon would, and rejects the postcondition of every program.
 const runner = async (input: RunnerInput): Promise<RunnerRun> => {
-  const program = readFileSync(input.programPath, "utf8");
+  const program = stripNodes(readFileSync(input.programPath, "utf8"));
   const member = [...program.matchAll(/^(?:method|function) (\w+)/gm)].at(-1)![1]!;
   const errors = program.includes("assert false")
     ? [{ kind: "assert.failed", reason: "assertion.false", member, start: null, end: null, message: "" }]
@@ -32,6 +34,7 @@ const runner = async (input: RunnerInput): Promise<RunnerRun> => {
   const result = { schemaVersion: 1 as const, outcome, siliconVersion: "1", options, checkedMembers: [member], errors, elapsedMs: 1 };
   return {
     outcome, result, resultBytes: Buffer.from(JSON.stringify(result)), failure: null,
+    start: { program: "<javaPath>", arguments: ["-jar", "<runnerJar>"], environment: {} },
     exitCode: 0, elapsedMs: 5, budget: Math.ceil(input.timeoutMs / 1000), options, log: Buffer.from("log"),
   };
 };
@@ -73,6 +76,7 @@ function setup(t: TestContext, files: Record<string, string>, target = contract(
     javaPath: write("jdk/bin/java", "java"),
     runnerJarPath: write("runner.jar", "runner"),
     z3Path: write("z3", "z3"),
+    confinePath: launcher(),
     containerPath: write("engine", ENGINE, 0o755),
     containerEngine: "podman",
     externalRoots: [at("lib")],

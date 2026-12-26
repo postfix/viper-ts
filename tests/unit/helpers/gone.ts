@@ -1,9 +1,10 @@
 import { readFileSync } from "node:fs";
+import { HANG_MS } from "./hang.ts";
 
 // Waits until a killed process has ended. It can stay a zombie for some milliseconds, until its new parent
 // collects it, and a signal can still be sent to a zombie. Linux only: the state is read from /proc.
 // False when it still runs after the limit, which only a process that was not killed reaches.
-export async function gone(pid: number, limitMs = 30_000): Promise<boolean> {
+export async function gone(pid: number, limitMs = HANG_MS): Promise<boolean> {
   const end = Date.now() + limitMs;
   for (;;) {
     let stat;

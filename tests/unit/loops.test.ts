@@ -5,6 +5,8 @@ import type { FunctionIr, Statement } from '../../src/lower/ir.ts';
 import { loopLines, type Loop } from '../../src/lower/loops.ts';
 import { viperName } from '../../src/silver/emit.ts';
 import { lowerControl, type Controlled } from './fixtures/controlled.ts';
+import { HANG_MS } from './helpers/hang.ts';
+import { counting } from './helpers/steps.ts';
 
 const LIMIT = { timeout: 600_000 };
 const CELL = 'interface Cell { value: bigint; other: bigint }\n';
@@ -217,22 +219,19 @@ function large(aliases: number, copies: number): { fn: FunctionIr; loop: Loop } 
   return { fn, loop };
 }
 
-// The least time of three runs, so that a pause of the computer does not count.
-function time(aliases: number, copies: number): number {
-  return Math.min(...[0, 1, 2].map(() => {
+test('the time of the lines grows with the size of a function, not with its square', { timeout: HANG_MS }, async (t) => {
+  const loops = new URL('../../src/lower/loops.ts', import.meta.url);
+  const { loaded, steps, close } = await counting<typeof import('../../src/lower/loops.ts')>(loops);
+  t.after(close);
+  const count = (aliases: number, copies: number) => {
     const { fn, loop } = large(aliases, copies);
-    const start = performance.now();
-    assert.equal([...loopLines(fn, loop)].filter((line) => line.kind === 'distinct').length, 1);
-    return performance.now() - start;
-  }));
-}
-
-test('the time of the lines grows with the size of a function, not with its square', { timeout: 60_000 }, () => {
-  // Four times the size: a linear walk takes four times as long, a quadratic one sixteen times.
+    return steps(() => assert.equal([...loaded.loopLines(fn, loop)].filter((line) => line.kind === 'distinct').length, 1));
+  };
+  // Four times the size: a linear walk takes four times as many steps, a quadratic one sixteen times.
   const sizes: [[number, number], [number, number]][] = [[[10_000, 0], [40_000, 0]], [[200, 10_000], [200, 40_000]]];
   for (const [small, big] of sizes) {
-    const [one, four] = [time(...small), time(...big)];
-    assert.ok(four < 10 * Math.max(one, 5), `${big}: ${four.toFixed(0)} ms after ${one.toFixed(0)} ms`);
+    const [one, four] = [await count(...small), await count(...big)];
+    assert.ok(one > small[0] + small[1] && four < 5 * one, `${big}: ${four} steps after ${one}`);
   }
 });
 
@@ -244,5 +243,30 @@ test('a function with more than 256 record variables compares them with the para
     loop.body.splice(0, 1, fn.body[0]!);
     const [line] = [...loopLines(fn, loop)].filter((found) => found.kind === 'distinct');
     assert.equal(line?.kind === 'distinct' && line.others.map((other) => other.name).join(' '), others, `${aliases}`);
+  }
+});
+
+// Copying the pairs one by one at each `if` took minutes, and no time limit stops the lowering. The steps are
+// counted as additions to sets and maps, which the load of the computer does not change.
+test('the pairs of a function with many branches are not copied one by one', LIMIT, () => {
+  const variables = 255;
+  const branches = 400;
+  const { fn, loop } = large(variables - 2, 0);
+  const statement: Statement = { kind: 'if', condition: loop.condition, thenBody: [fn.body[1]!], elseBody: [], span: loop.span };
+  loop.body.push(...Array.from({ length: branches }, () => statement));
+  // The mocks of the test runner keep every call, which is too much memory here.
+  const { add } = Set.prototype;
+  const { set } = Map.prototype;
+  let steps = 0;
+  // A few for each variable and statement, far below one for each pair and branch (26 million).
+  const most = 20 * (variables + branches);
+  const counted = () => { if (++steps > most) throw new Error(`more than ${most} steps`); };
+  Set.prototype.add = function (value) { counted(); return add.call(this, value); };
+  Map.prototype.set = function (key, value) { counted(); return set.call(this, key, value); };
+  try {
+    assert.ok([...loopLines(fn, loop)].length > 0);
+  } finally {
+    Set.prototype.add = add;
+    Map.prototype.set = set;
   }
 });

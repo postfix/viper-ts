@@ -166,7 +166,7 @@ test('a used field name has at most 1,000 UTF-16 units', LIMIT, async () => {
 test('the result type alone does not select the rule of a field read', () => {
   assert.equal(ruleFor(null, ['record']), undefined);
   for (const type of ['bigint', 'boolean', 'number'] as const) {
-    assert.equal(ruleFor(null, ['record'], type)?.rule.id, 'read-field');
+    assert.equal(ruleFor(null, ['record'], type)?.rule.id, type === 'bigint' ? 'read-field' : `read-field-${type}`);
   }
 });
 

@@ -1,6 +1,7 @@
 // Runs `verify`: the checks of the tools, then the analysis, then the receipt and the bundle.
 // Nothing of the `typescript` package may be loaded before the tools have passed their check, so this
 // file imports no module that reaches it. Those are loaded with analysis.ts, after requireTools.
+import { environment, Invocations, withoutPaths } from "./evidence/invocations.ts";
 import { randomUUID } from "node:crypto";
 import { lstatSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
@@ -9,8 +10,11 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { RunnerInput, RunnerRun } from "./backend/runner.ts";
 import { runDecision, statusOf } from "./decision.ts";
-import { BundleError, MAX_BUNDLE_MARKS, MAX_FILE_MARKS, MAX_KEY_NAMES, MAX_RECEIPT_MARKS, MAX_TOTAL_BYTES, writeBundle } from "./evidence/bundle.ts";
-import { fitBundle } from "./evidence/fit.ts";
+import {
+  BundleError, isAdded, MAX_CONTENT_MARKS, MAX_FILE_MARKS, MAX_KEY_NAMES, MAX_TOTAL_BYTES, writeBundle,
+} from "./evidence/bundle.ts";
+import { fitBundle, olderObligations } from "./evidence/fit.ts";
+import { decideConfinement } from "./confine.ts";
 import { probeReplay, replayInContainer, type ReplayRequest, type ReplayResult } from "./evidence/container.ts";
 import type { Input } from "./evidence/input.ts";
 import { explained, explainTarget, exitCode, RECEIPT_VERSION, type Diagnostic, type Receipt, type ReasonCode, type Status, type TargetResult } from "./evidence/receipt.ts";
@@ -67,6 +71,9 @@ export interface VerifyOptions {
   parse?: typeof parseClauses;
   skipProjectCompiler?: boolean;
   saved?: Saved;
+  // Only reproduce sets this, when it repeats a bundle of version 2: the run then writes that version. No
+  // caller of the command line can set it.
+  receiptVersion?: 2;
   // By the place of the target in contracts.json.
   recorded?: readonly (Recorded | undefined)[];
 }
@@ -178,8 +185,12 @@ export interface Gathered {
   toolchain: ToolchainUsed;
   contractDigest?: string;
   record?: ProjectRecord;
+  // How the compiler ran. Undefined when the run ended before that was decided.
+  confinement?: Receipt["confinement"];
   // The paths that the compiler was refused.
   refused: Diagnostic[];
+  // What was started, for invocations.json.
+  invocations: Invocations;
 }
 
 // A target of the receipt before anything is known of it. conclude() gives it the status of the run.
@@ -207,7 +218,7 @@ export async function verify(options: VerifyOptions): Promise<{ output: VerifyOu
   if (exists(options.out)) {
     return without({ reasonCode: "OUTPUT_EXISTS", diagnostics: [{ message: `${options.out} exists`, span: null }] }, [], homeOf(options));
   }
-  const gathered: Gathered = { files: new Map(), targets: [], toolchain: toolchainUsed({}), refused: [] };
+  const gathered: Gathered = { files: new Map(), targets: [], toolchain: toolchainUsed({}), refused: [], invocations: new Invocations() };
   let failure: Failure | undefined;
   let work: string | undefined;
   const removeWork = async () => {
@@ -217,7 +228,7 @@ export async function verify(options: VerifyOptions): Promise<{ output: VerifyOu
   const forget = onInterrupt(removeWork);
   try {
     work = await mkdtemp(join(resolve(options.workDir), "verify-"));
-    const checked = await checkToolchain(options, gathered);
+    const checked = await checkToolchain(options, gathered, work);
     const { analyse } = await import("./analysis.ts");
     await analyse(options, work, gathered, checked);
   } catch (error) {
@@ -247,7 +258,7 @@ export interface Tools {
   z3Path: string;
 }
 
-async function checkToolchain(options: VerifyOptions, gathered: Gathered) {
+async function checkToolchain(options: VerifyOptions, gathered: Gathered, work: string) {
   checkPlatform();
   const semanticsDigest = await folderDigest(fileURLToPath(new URL("../semantics", import.meta.url)));
   gathered.toolchain = toolchainUsed({ semanticsDigest });
@@ -263,9 +274,21 @@ async function checkToolchain(options: VerifyOptions, gathered: Gathered) {
   // Recorded also when nothing is replayed. It does not affect a proof.
   const answer = await checkContainerEngine(config, options.host);
   if ("engine" in answer) gathered.toolchain = toolchainUsed({ lock, tools: found, engine: answer.engine, semanticsDigest });
+  const launcher = found.find((tool) => tool.name === "confine")!;
+  // Before anything starts the compiler.
+  const { start, ...confinement } =
+    await decideConfinement({ tool: launcher, consent: config.allowUnconfinedCompiler === true, folder: work });
+  gathered.confinement = confinement;
   const path = (name: string) => found.find((tool) => tool.name === name)!.path!;
   const tools: Tools = { javaPath: path("java"), runnerJarPath: path("runner"), z3Path: path("z3") };
-  return { lock, tools, container: containerFor(answer, lock.replayImage), externalRoots: config.externalRoots ?? [] };
+  const started = (argv: readonly string[]) => gathered.invocations.add("compiler", {
+    program: "<compiler>", arguments: argv.map(withoutPaths),
+    environment: environment(start.program === undefined ? {} : { VIPER_TS_COMPILER: "<compiler>" }),
+  });
+  return {
+    lock, tools, container: containerFor(answer, lock.replayImage), externalRoots: config.externalRoots ?? [],
+    start: { ...start, started },
+  };
 }
 
 export type Container = () => Promise<
@@ -313,24 +336,36 @@ async function write(options: VerifyOptions, gathered: Gathered, failure: Failur
   // Here for the run's diagnostics, so that their size counts below.
   const diagnostics = receiptDiagnostics([...(failure?.diagnostics ?? []), ...gathered.refused], home, ...RUN_DIAGNOSTICS);
   files.set("toolchain.json", json(gathered.toolchain));
+  if (options.receiptVersion !== 2 && gathered.invocations.runs.length > 0) {
+    const command = { name: "verify" as const, timeoutMs: options.timeoutMs, witnesses: options.witnesses !== undefined };
+    files.set("invocations.json", json({ schemaVersion: 1, command, runs: gathered.invocations.runs }));
+  }
   // receipt.json, links.json and the saved source are files of the bundle too.
   const { source } = record ?? {};
-  const listed = [...files.keys(), ...(source?.files.map(({ path }) => path) ?? [])];
-  const others = Buffer.byteLength(JSON.stringify({ diagnostics, inputs: record?.inputs, targets: targets.map((one) => explainTarget(one)) }, null, 2)) +
+  const listed = [...files.keys(), ...(source?.files.map(({ path }) => path) ?? [])].filter((path) => !isAdded(path));
+  const written = (judged: TargetResult[]) =>
+    Buffer.byteLength(JSON.stringify({ diagnostics, inputs: record?.inputs, targets: judged.map((one) => explainTarget(one)) }, null, 2));
+  // What version 3 adds to the receipt counts in the room of its own that fitBundle gives.
+  const older = written(targets.map(({ claim, obligations, ...one }) => ({
+    ...one, ...(claim && { claim: { ...claim, permissionPolicy: undefined } }), obligations: olderObligations(obligations),
+  })));
+  const added = written(targets) - older;
+  const others = older +
     listed.reduce((sum, path) => sum + Buffer.byteLength(path) + 200, 0) +
     (source ? Buffer.byteLength(JSON.stringify({ ...source, files: undefined }, null, 2)) : 0) +
     (source?.files.reduce((sum, { bytes }) => sum + bytes.length, 0) ?? 0) + 16 * 1024;
   // The values of receipt.json have their own limit, which analyse() keeps: here they count in the total.
   fitBundle(files, targets, {
     bytes: (options.maxBundleBytes ?? MAX_TOTAL_BYTES) - others,
-    marks: MAX_BUNDLE_MARKS - MAX_RECEIPT_MARKS,
+    added,
+    marks: MAX_CONTENT_MARKS,
     fileMarks: MAX_FILE_MARKS,
     // Of which receipt.json, whose names are fewer than this, has its own.
     keys: MAX_KEY_NAMES - 1_000_000,
   });
   const run = reason ?? runDecision(targets);
   const receipt = explained<Omit<Receipt, "artifacts">>({
-    schemaVersion: RECEIPT_VERSION,
+    schemaVersion: options.receiptVersion ?? RECEIPT_VERSION,
     requestId: randomUUID(),
     ...run,
     // A project that could not be opened has its refused paths in the failure already.
@@ -339,6 +374,8 @@ async function write(options: VerifyOptions, gathered: Gathered, failure: Failur
     inputs: { ...record?.inputs, ...(contractDigest !== undefined && { contractDigest }) },
     options: { timeoutMs: options.timeoutMs },
     toolchain: used,
+    // A receipt of version 2 is one that is repeated, and that version had no report.
+    ...(gathered.confinement && options.receiptVersion !== 2 && { confinement: gathered.confinement }),
     targets,
   });
   await writeBundle(options.out, {

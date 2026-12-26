@@ -593,7 +593,9 @@
         "greater",
         "greater-equal",
         "equal",
+        "equal-boolean",
         "not-equal",
+        "not-equal-boolean",
         "add-number",
         "subtract-number",
         "multiply-number",
@@ -649,7 +651,7 @@
           "test": "each assumption has its source and origin, and the claim is conditional on external callers"
         }
       ],
-      "open": "Not built: === on strings and on tagged values. These types are refused."
+      "open": "Refused in v1 and planned for M5: === on strings and on tagged values, because both types are refused."
     },
     {
       "id": "R-SEM-04",
@@ -657,8 +659,24 @@
         "and",
         "or",
         "conditional",
+        "conditional-boolean",
         "conditional-number",
-        "conditional-record"
+        "conditional-record",
+        "increment",
+        "increment-number",
+        "decrement",
+        "decrement-number",
+        "add-assign",
+        "add-assign-number",
+        "subtract-assign",
+        "subtract-assign-number",
+        "multiply-assign",
+        "multiply-assign-number",
+        "divide-assign",
+        "divide-assign-number",
+        "remainder-assign",
+        "and-assign",
+        "or-assign"
       ],
       "cases": [
         "reject-heap-compound",
@@ -782,13 +800,29 @@
       "id": "R-SEM-05",
       "rules": [
         "return",
+        "return-boolean",
+        "return-number",
         "declare",
-        "assign"
+        "declare-boolean",
+        "declare-number",
+        "declare-record",
+        "assign",
+        "assign-boolean",
+        "assign-number",
+        "assign-record"
       ],
       "cases": [
         "reject-missing-return"
       ],
       "tests": [
+        {
+          "file": "tests/unit/map.test.ts",
+          "test": "every line of every program has a node with its origin, and no line or column moves"
+        },
+        {
+          "file": "tests/unit/map.test.ts",
+          "test": "a line has the span and the reason of what caused it"
+        },
         {
           "file": "tests/backend/proof.test.ts",
           "test": "early_false: postcondition ensures[0]"
@@ -821,8 +855,7 @@
           "file": "tests/unit/receipt.test.ts",
           "test": "an obligation that failed says why, and each names its origin and source"
         }
-      ],
-      "open": "Not built: origin metadata on every emitted statement. Only the obligations of the proof are mapped, and the program has no node IDs."
+      ]
     },
     {
       "id": "R-SEM-06",
@@ -905,7 +938,13 @@
       "id": "R-SEM-07",
       "rules": [
         "call",
-        "import-function"
+        "call-boolean",
+        "call-number",
+        "import-function",
+        "argument",
+        "argument-boolean",
+        "argument-number",
+        "argument-record"
       ],
       "cases": [
         "reject-call",
@@ -988,12 +1027,20 @@
       "id": "R-HEAP-01",
       "rules": [
         "read-field",
-        "write-field"
+        "read-field-boolean",
+        "read-field-number",
+        "write-field",
+        "write-field-boolean",
+        "write-field-number"
       ],
       "cases": [
         "reject-heap-readonly-write"
       ],
       "tests": [
+        {
+          "file": "tests/unit/receipt.test.ts",
+          "test": "a claim of version 3 states the permission policy, and only that one"
+        },
         {
           "file": "tests/unit/decision.test.ts",
           "test": "PROVED needs one read_effect or write_effect for each access of the body"
@@ -1042,13 +1089,15 @@
           "file": "tests/unit/receipt.test.ts",
           "test": "the assumptions about records, and those about a target without one as they were"
         }
-      ],
-      "open": "Not built: a record of the chosen permission policy, conditional full permissions for one proof of every alias case. The receipt lists the effects and no policy; only the design states it."
+      ]
     },
     {
       "id": "R-HEAP-02",
       "rules": [
-        "allocate-record"
+        "allocate-record",
+        "initial-field",
+        "initial-field-boolean",
+        "initial-field-number"
       ],
       "cases": [
         "reject-heap-returned",
@@ -1148,6 +1197,18 @@
       "cases": [],
       "tests": [
         {
+          "file": "tests/unit/verify.test.ts",
+          "test": "admission and the closure are judged by the input and by the members that were checked"
+        },
+        {
+          "file": "tests/unit/verify.test.ts",
+          "test": "a bundle with a forged map or node ID is refused"
+        },
+        {
+          "file": "tests/backend/wellformed.test.ts",
+          "test": "an ill-formed clause is reported as not.wellformed at a position inside it"
+        },
+        {
           "file": "tests/unit/emit.test.ts",
           "test": "obligation source positions: the clause string, or the division in the source"
         },
@@ -1207,8 +1268,7 @@
           "file": "tests/unit/decision.test.ts",
           "test": "each obligation of a loop or a call left out, added or moved is noticed"
         }
-      ],
-      "open": "Not built: node IDs; obligations for contract checks and for completeness of the closure."
+      ]
     },
     {
       "id": "R-VIP-03",
@@ -1346,6 +1406,18 @@
       "cases": [],
       "tests": [
         {
+          "file": "tests/unit/verify.test.ts",
+          "test": "the bundle lists every compiler and prover that the run started, with no path of the computer"
+        },
+        {
+          "file": "tests/unit/reproduce.test.ts",
+          "test": "the redacted report of a bundle holds nothing of the project, and is not repeated"
+        },
+        {
+          "file": "tests/unit/redacted.test.ts",
+          "test": "the report has the listed fields and nothing else of the receipt"
+        },
+        {
           "file": "tests/unit/bundle.test.ts",
           "test": "writeBundle creates the folder and missing parents, and lists every file in the receipt"
         },
@@ -1377,8 +1449,7 @@
           "file": "tests/unit/host-code.test.ts",
           "test": "the listed ways to run a text as code, to load another module or to start a program are found"
         }
-      ],
-      "open": "Not built: the resolved contract and the invocation manifest in the bundle. Not built: a redacted report. Viper-TS makes none, so nothing labels one as not independently reproducible."
+      ]
     },
     {
       "id": "R-EVD-02",
@@ -1685,9 +1756,84 @@
         {
           "file": "tests/backend/runner.test.ts",
           "test": "a Z3 that reaches its memory limit gives out_of_memory"
+        },
+        {
+          "file": "tests/unit/confine.test.ts",
+          "test": "from inside, every attempt on the network, files, processes and the environment is refused"
+        },
+        {
+          "file": "tests/unit/confine.test.ts",
+          "test": "control: unconfined, the same attempts succeed"
+        },
+        {
+          "file": "tests/unit/confine.test.ts",
+          "test": "a program that is started from inside can do nothing more"
+        },
+        {
+          "file": "tests/unit/confine.test.ts",
+          "test": "--probe confines itself and reports every attempt as refused"
+        },
+        {
+          "file": "tests/unit/confine.test.ts",
+          "test": "the pinned zig builds the launcher of the lock file, the same from two folders"
+        },
+        {
+          "file": "tests/unit/confine.test.ts",
+          "test": "the project, the clauses and the replay check each start the compiler confined, with the same answers"
+        },
+        {
+          "file": "tests/unit/confine.test.ts",
+          "test": "a compiler that writes more than the output limit is ended"
+        },
+        {
+          "file": "tests/unit/confine.test.ts",
+          "test": "a compiler that holds more memory or makes more threads than it may is ended"
+        },
+        {
+          "file": "tests/unit/confine.test.ts",
+          "test": "a compiler that has ended is not taken for one whose memory /proc does not show"
+        },
+        {
+          "file": "tests/unit/confine.test.ts",
+          "test": "a compiler that runs while /proc does not show its memory is ended"
+        },
+        {
+          "file": "tests/unit/confine.test.ts",
+          "test": "without a cgroup and a /proc that shows memory, no compiler is started"
+        },
+        {
+          "file": "tests/unit/confine.test.ts",
+          "test": "the decision is confined only when the probe shows every attempt refused"
+        },
+        {
+          "file": "tests/unit/confine.test.ts",
+          "test": "by consent the compiler gets its arguments, and nothing of its standard error reaches the terminal"
+        },
+        {
+          "file": "tests/unit/verify.test.ts",
+          "test": "where the compiler cannot be confined and the user did not consent, the run ends before it starts"
+        },
+        {
+          "file": "tests/unit/verify.test.ts",
+          "test": "by consent in the host configuration the compiler runs unconfined, and only where it cannot be confined"
+        },
+        {
+          "file": "tests/unit/verify.test.ts",
+          "test": "a viper-confine of another hash is refused, with the consent too"
+        },
+        {
+          "file": "tests/unit/toolchain.test.ts",
+          "test": "checkEnv says what a run would do with the compiler, and is not ready when it would refuse"
+        },
+        {
+          "file": "tests/unit/receipt.test.ts",
+          "test": "PROVED needs the confinement report in version 3, and its absence is explained by version"
+        },
+        {
+          "file": "tests/unit/reproduce.test.ts",
+          "test": "a repeat compares how the compiler ran, and the sender's consent is not taken over"
         }
-      ],
-      "open": "Not built: confinement of the compiler, which runs on the host without it and without a separate consent of the user; a report of the confinement in the receipt."
+      ]
     },
     {
       "id": "R-SEC-04",
@@ -1757,6 +1903,29 @@
         {
           "file": "tests/unit/verify.test.ts",
           "test": "a rejected obligation without a container program is NOT_PROVED, with replay unavailable"
+        }
+      ]
+    }
+  ],
+  "sentences": [
+    {
+      "sentence": "Track separate capability IDs for token, operand representation, typing and effect combinations.",
+      "tests": [
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "each rule ID has one operand representation"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "a declaration, an assignment, a return and a field have the rule of the type of their value"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "an argument and an initial field have the rule of the type of their value"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "an update has the rule of its token and of the type of its target"
         }
       ]
     }

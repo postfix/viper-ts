@@ -55,9 +55,14 @@ test("a generated test name is found only for a value that the file or the rules
 });
 
 test("a requirement that the design lists as not built needs open", () => {
-  assert.match(changed((copy) => delete entry(copy, "R-SEC-03").open), /R-SEC-03: the design lists it as not built, and it has no open/);
-  assert.match(changed((copy) => (copy.design = copy.design.replace("| R-SEC-03:", "| R-SRC-01, R-SEC-03:"))), /R-SRC-01: the design lists/);
+  assert.match(changed((copy) => delete entry(copy, "R-SEM-03").open), /R-SEM-03: the design lists it as not built, and it has no open/);
+  assert.match(changed((copy) => (copy.design = copy.design.replace("| R-SEM-03:", "| R-SRC-01, R-SEM-03:"))), /R-SRC-01: the design lists/);
   assert.match(changed((copy) => (copy.design = "no table")), /the design has no table/);
+});
+
+test("a sentence that the spec does not have and a link of a sentence that leads nowhere are found", () => {
+  assert.match(changed((copy) => (copy.traceability.sentences[0]!.sentence += " Also.")), /the spec has no sentence/);
+  assert.match(changed((copy) => (copy.traceability.sentences[0]!.tests[0]!.test = "no test has this name")), /no test "no test has this name"/);
 });
 
 test("a link of a requirement counts only when its test ran and passed", () => {

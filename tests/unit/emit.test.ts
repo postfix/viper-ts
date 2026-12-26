@@ -136,9 +136,12 @@ test('division helpers come before the method, each only when the program uses i
   assert.deepEqual(emitProgram(fn!).members, ['js_bigint_mod', 'm_f']);
 });
 
+// Without the origins of the lines, which map.test.ts checks.
+const shown = ({ text, members }: { text: string; members: string[] }) => ({ text, members });
+
 test('the precondition program: parameters, requires and assert false', LIMIT, async () => {
   const guarded = await example('guarded');
-  assert.deepEqual(emitPrecondition(guarded), {
+  assert.deepEqual(shown(emitPrecondition(guarded)), {
     text: `${helper('js_bigint_div')}
 method m_guarded(v0_a: Int, v1_b: Int)
   requires (js_bigint_div(v0_a, 1) == v0_a)
@@ -149,7 +152,7 @@ method m_guarded(v0_a: Int, v1_b: Int)
     members: ['js_bigint_div', 'm_guarded'],
   });
   // Only the helpers that the preconditions use.
-  assert.deepEqual(emitPrecondition(await example('remainders')), {
+  assert.deepEqual(shown(emitPrecondition(await example('remainders'))), {
     text: 'method m_remainders(v0_a: Int, v1_b: Int)\n  requires (v1_b > 0)\n{\n  assert false\n}\n',
     members: ['m_remainders'],
   });
@@ -627,7 +630,7 @@ test('the program of the design for two records, byte for byte', LIMIT, async ()
     'write_effect:0 - v0_a == v0_a || (v0_a != v0_a && v0_a != v1_b)',
   ]);
   // The entry values are assigned before the `assert false`, so that a counterexample has them.
-  assert.deepEqual(emitPrecondition(await example('update')), {
+  assert.deepEqual(shown(emitPrecondition(await example('update'))), {
     text: `${UPDATE.slice(0, UPDATE.indexOf(' returns'))}
   requires v0_a != null
   requires v1_b != null

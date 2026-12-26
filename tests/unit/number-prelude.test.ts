@@ -28,7 +28,7 @@ test('the number rules use exactly the functions of the prelude', () => {
 });
 
 test('the 13 number rules follow the M1 rules, as the table of the design has them', () => {
-  const at = rules.findIndex((rule) => rule.id === 'return');
+  const at = rules.findIndex((rule) => rule.id === 'return-number');
   // The cases adapted from Test262 are linked too; corpus/test262.json and the corpus harness check those.
   const designed = (cases: string[]) => cases.filter((id) => !id.startsWith('t262-'));
   const found = rules.slice(at + 1, at + 14).map((r) => [r.id, r.syntax, r.signatures, r.viper, r.helper, r.ecmascript,

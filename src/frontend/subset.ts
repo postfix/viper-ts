@@ -10,7 +10,7 @@ import {
   type ForStatement, type VariableDeclarationList, type WhileStatement,
 } from 'typescript/ast';
 import type { SourcePosition } from '../evidence/receipt.ts';
-import { ruleFor, rules, updateOf, type Update } from '../lower/lower.ts';
+import { ruleFor, ruleOn, rules, updateOf, type Update } from '../lower/lower.ts';
 import { MAX_RECORD_FIELDS, MAX_RECORD_PARAMETERS, type ValueType } from '../values.ts';
 import { numberLiteralProblem } from './number-literal.ts';
 import type { ProjectTarget } from './project.ts';
@@ -46,7 +46,11 @@ export interface FunctionCheck {
   fields: Field[];
   /** The type of each record parameter, by its name. */
   records: ReadonlyMap<string, RecordType>;
-  /** Where the function first uses each rule, by its ID, and each type of its signature: what a closed capability points at. */
+  /**
+   * Where the function first uses each rule, by its ID, and each type of its signature, of a modeled field and of
+   * the result of a call. The capabilities that the function needs are those of these keys and of the rules of
+   * its clauses, and a closed one points here.
+   */
   places: ReadonlyMap<string, { start: number; end: number }>;
   /** The loops of the body. */
   loops: LoopCheck[];
@@ -158,6 +162,8 @@ interface Walk extends Pick<ExpressionContext, 'reject' | 'rejectType' | 'used' 
   reported: Map<RecordType, Set<string>>;
   callees: ReadonlyMap<CallExpression, CalleeEntry>;
   rejectCall: Reject;
+  /** Notes a type that no rule of the function need show: that of a field, or of the result of a call. */
+  typed: (type: ValueType, node: Node) => void;
   /** The fields that calls bring into the function, each with the call. */
   brought: { name: string; type: ValueType; callee: string; call: Node }[];
   /** Whether the file itself declares a function of this name: otherwise a callee is in another file. */
@@ -353,9 +359,18 @@ function fieldOf(walk: Walk, node: PropertyAccessExpression, scope: Scope): Valu
   }
   walk.modeled.add(text);
   const member = object.members.get(text);
-  if (member?.kind === 'value') return member.type;
+  if (member?.kind === 'value') {
+    walk.typed(member.type, node);
+    return member.type;
+  }
   noPlainValue(walk, node.name, object, text, member?.kind);
   return undefined;
+}
+
+// Notes the rule of a statement, a field write or a call on a value of this type. A value whose type is not
+// known has been refused; the construct then counts under the bare ID, so that a closed gate still names it.
+function useOn(walk: Walk, base: string, type: ExpressionType | undefined, at: Node): void {
+  walk.used.add(ruleOn(base, type ? kindOf(type) : 'bigint'), at);
 }
 
 // An expression in a function body, where names are the parameters and local variables.
@@ -363,7 +378,7 @@ function typeOf(walk: Walk, node: Node, scope: Scope, depth: number): Expression
   const identifier = (name: Identifier) => resolve(walk, name, scope)?.type;
   const property = (access: PropertyAccessExpression) => {
     const type = fieldOf(walk, access, scope);
-    if (type) walk.used.add('read-field', access);
+    if (type) useOn(walk, 'read-field', type, access);
     return type;
   };
   const call = (node: CallExpression, depth: number) => checkCall(walk, node, scope, depth);
@@ -392,10 +407,13 @@ function checkCall(walk: Walk, node: CallExpression, scope: Scope, depth: number
   }
   const entry = walk.callees.get(node);
   if (!entry) throw new TypeError(`the call of ${text} has no entry for its callee`);
-  walk.used.add('call', node);
+  // The result type of the callee names the rule.
+  useOn(walk, 'call', 'signature' in entry ? entry.signature.check.returnType ?? undefined : undefined, node);
   if (!walk.declaresFunction(text)) walk.used.add('import-function', node);
   const types = [...args].map((argument) => {
     const type = typeOf(walk, argument, scope, depth + 1);
+    // Passing an argument is an operation of its own, with a rule for each type.
+    useOn(walk, 'argument', type, argument);
     // A variable, so that the checks of the call and the callee name one object.
     if (type && typeof type !== 'string' && unbracketed(argument).kind !== SyntaxKind.Identifier) {
       walk.reject(argument, 'a record argument must be a variable: give it a name first');
@@ -441,11 +459,14 @@ function checkCall(walk: Walk, node: CallExpression, scope: Scope, depth: number
         refuse(argument, `${text} uses the field ${name} as a ${wanted}, which the type of this argument does not declare`);
         continue;
       }
+      walk.typed(wanted, node);
       walk.brought.push({ name, type: wanted, callee: text, call: node });
       walk.modeled.add(name);
     }
   }
-  return complete ? check.returnType! : undefined;
+  if (!complete) return undefined;
+  walk.typed(check.returnType!, node);
+  return check.returnType!;
 }
 
 // A field that a call brings has one value type for all called functions and record types of the function. A
@@ -533,6 +554,8 @@ function checkLiteral(
     names.add(text);
     walk.modeled.add(text);
     const type = typeOf(walk, value, scope, depth + 1);
+    // Setting an initial field is an operation of its own. A record is no value of a field.
+    if (!type || typeof type === 'string') useOn(walk, 'initial-field', type, member);
     if (!type) {
       complete = false;
       continue;
@@ -568,7 +591,6 @@ async function checkDeclarations(walk: Walk, node: Node, list: VariableDeclarati
   // `var` has none of these flags, and `await using` has two of them.
   const kind = list.flags & (NodeFlags.Let | NodeFlags.Const | NodeFlags.Using);
   if (kind !== NodeFlags.Let && kind !== NodeFlags.Const) return walk.reject(node, 'only const and let are supported');
-  walk.used.add('declare', node);
   only(walk, list, list.declarations);
   for (const declaration of list.declarations) {
     const { name, type, initializer } = declaration;
@@ -587,6 +609,7 @@ async function checkDeclarations(walk: Walk, node: Node, list: VariableDeclarati
     const variable = scope.variables.get((name as Identifier).text)!;
     variable.declared = true;
     variable.type = type ? written : value;
+    useOn(walk, 'declare', variable.type, node);
   }
 }
 
@@ -634,14 +657,14 @@ function checkAssignment(walk: Walk, at: Node, expression: Node, scope: Scope, d
   }
   only(walk, expression, [left, operatorToken, right]);
   if (left.kind === SyntaxKind.PropertyAccessExpression) {
-    walk.used.add('write-field', at);
     const access = left as PropertyAccessExpression;
     // A write is no level of nesting of its own; the check of the form does not recurse.
     const field = accessOfName(walk, access) ? fieldOf(walk, access, scope) : undefined;
+    useOn(walk, 'write-field', field, at);
     return checkValue(walk, right, scope, depth, field);
   }
-  walk.used.add('assign', at);
   const variable = resolve(walk, left as Identifier, scope);
+  useOn(walk, 'assign', variable?.type, at);
   if (variable?.kind === 'const') walk.rejectName(left, 'a const cannot be assigned');
   if (variable) variable.assigned = true;
   mismatch(walk, right, assigned(walk, right, scope, depth, variable?.type), variable?.type);
@@ -659,17 +682,21 @@ function checkUpdate(
   if (depth >= MAX_DEPTH) return walk.reject(at, `more than ${MAX_DEPTH} nested levels`);
   let type: ExpressionType | undefined;
   if (target.kind === SyntaxKind.PropertyAccessExpression) {
-    walk.used.add('write-field', at);
     const access = target as PropertyAccessExpression;
     type = accessOfName(walk, access) ? fieldOf(walk, access, scope) : undefined;
-    if (type) walk.used.add('read-field', access);
+    useOn(walk, 'write-field', type, at);
+    if (type) useOn(walk, 'read-field', type, access);
   } else {
-    walk.used.add('assign', at);
     const variable = resolve(walk, target as Identifier, scope);
     if (variable?.kind === 'const') walk.rejectName(target, 'a const cannot be assigned');
     if (variable) variable.assigned = true;
     type = variable?.type;
+    useOn(walk, 'assign', type, at);
   }
+  // The token is an operation of its own, beside the operator and the write. A target of a type without a
+  // rule, which is refused below, counts under the first rule of the token.
+  const own = rules.filter((rule) => rule.syntax === token);
+  walk.used.add((own.find((rule) => type && rule.representation === kindOf(type)) ?? own[0]!).id, at);
   const other = right ? typeOf(walk, right, scope, depth + 1) : type;
   if (!type || !other) return;
   if (!right && type !== 'bigint' && type !== 'number') {
@@ -787,7 +814,7 @@ async function checkStatement(walk: Walk, node: Statement, scope: Scope, depth: 
     case SyntaxKind.ReturnStatement: {
       const { expression } = node as ReturnStatement;
       only(walk, node, [expression]);
-      walk.used.add('return', node);
+      useOn(walk, 'return', walk.returnType, node);
       if (walk.inLoop > 0) return walk.reject(node, 'return is not supported inside a loop');
       if (!expression) return walk.reject(node, 'return needs a value');
       return checkValue(walk, expression, scope, depth, walk.returnType);
@@ -889,6 +916,7 @@ export async function checkFunction(
     printsSeparatedLiterals,
     callees,
     rejectCall: reject(2, 'UNSUPPORTED_CALL'),
+    typed: place,
     brought: [],
     declaresFunction: (name) => file.statements.some((statement) =>
       statement.kind === SyntaxKind.FunctionDeclaration && (statement as FunctionDeclaration).name?.text === name),
@@ -955,7 +983,10 @@ export async function checkFunction(
 
   // An effect makes a field modeled when its root is a record parameter that declares it with a value type.
   for (const { root, field } of contract.effects) {
-    if (records.get(root)?.members.get(field)?.kind === 'value') walk.modeled.add(field);
+    const member = records.get(root)?.members.get(field);
+    if (member?.kind !== 'value') continue;
+    walk.modeled.add(field);
+    place(member.type, parameters.find((parameter) => (parameter.name as Identifier).text === root)!.type!);
   }
   checkBrought(walk);
   if (walk.modeled.size > MAX_MODELED_FIELDS) return overLimit(`the function has more than ${MAX_MODELED_FIELDS} modeled fields`);

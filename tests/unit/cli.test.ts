@@ -9,6 +9,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { openGatesOfCopy } from "./helpers/gates.ts";
 import { gone } from "./helpers/gone.ts";
 import { loadSchema } from "../../src/json.ts";
+import { launcher } from "./launcher.ts";
+import { HANG_MS } from "./helpers/hang.ts";
 
 const REPOSITORY = fileURLToPath(new URL("../../", import.meta.url));
 const validate = loadSchema("command-output");
@@ -28,14 +30,19 @@ function folder(t: TestContext) {
   return { dir, at, write };
 }
 
+// check-env starts Java with the runner JAR, and Z3: these stand-ins start as those do.
+const STARTING_JAVA = "#!/bin/sh\necho 'requirement failed: usage: --input <file.vpr>' >&2\nexit 1\n";
+const STARTING_Z3 = "#!/bin/sh\necho 'Z3 version 4.13.3'\n";
+
 // Stand-in Java, Z3 and runner, and a host configuration that names them.
-function setup(t: TestContext, more: object = {}, java = "java") {
+function setup(t: TestContext, more: object = {}, java = STARTING_JAVA) {
   const f = folder(t);
   const config = {
     schemaVersion: 1,
     javaPath: f.write("jdk/bin/java", java, 0o755),
     runnerJarPath: f.write("runner.jar", "runner"),
-    z3Path: f.write("z3", "z3"),
+    z3Path: f.write("z3", STARTING_Z3, 0o755),
+    confinePath: launcher(),
     ...more,
   };
   f.write("jdk/lib/modules", "modules");
@@ -46,7 +53,7 @@ function setup(t: TestContext, more: object = {}, java = "java") {
 
 // A copy of the program, for what the command line must not be able to change: the
 // lock file, which here pins the stand-in tools, and the modules.
-function program(f: ReturnType<typeof folder>, files: Record<string, string> = {}, java = "java") {
+function program(f: ReturnType<typeof folder>, files: Record<string, string> = {}, java = STARTING_JAVA) {
   cpSync(join(REPOSITORY, "src"), f.at("program/src"), { recursive: true });
   cpSync(join(REPOSITORY, "schemas"), f.at("program/schemas"), { recursive: true });
   cpSync(join(REPOSITORY, "semantics"), f.at("program/semantics"), { recursive: true });
@@ -59,7 +66,7 @@ function program(f: ReturnType<typeof folder>, files: Record<string, string> = {
       // The design's rule for a folder, written out for the two files.
       java: { version: "21", sha256: h(`${h(java)} bin/java\n${h("modules")} lib/modules\n`) },
       runner: { version: "0.1.0", sha256: h("runner"), url: "https://example.invalid/r" },
-      z3: { version: "4.13.3", sha256: h("z3"), url: "https://example.invalid/z3" },
+      z3: { version: "4.13.3", sha256: h(STARTING_Z3), url: "https://example.invalid/z3" },
     },
   };
   f.write("program/toolchain.lock.json", JSON.stringify(lock));
@@ -80,7 +87,7 @@ function start(args: string[], env: Record<string, string>, root = REPOSITORY, c
     env,
     stdio: ["ignore", "pipe", "pipe"],
     // So that a defect fails the test and leaves no process. Only a real hang reaches it, also on a busy machine.
-    timeout: 300_000,
+    timeout: HANG_MS,
     killSignal: "SIGKILL",
   });
   let stdout = "";
@@ -137,7 +144,7 @@ test("check-env reports the tools with exit code 0, and --json changes nothing",
   assert.equal(first.value.profile, "m4");
   assert.deepEqual([first.value.replay, first.value.replayReason], ["unavailable", "not_configured"]);
   assert.deepEqual(first.value.tools.map((tool: { name: string; state: string }) => `${tool.name} ${tool.state}`), [
-    "typescript ok", "node ok", "java ok", "runner ok", "z3 ok",
+    "typescript ok", "node ok", "java ok", "runner ok", "z3 ok", "confine ok",
   ]);
   assert.deepEqual(await output(["check-env", "--json"], s.env, root), first);
   assert.deepEqual(readdirSync(s.at("tmp")), []);
@@ -225,7 +232,7 @@ test("SIGTERM during a check gives exit code 143, no output, and leaves nothing"
   });
   const f = folder(t);
   seen = f.at("seen");
-  const s = setup(t, engine(f, "exec sleep 60"));
+  const s = setup(t, engine(f, "exec sleep 600"));
   const { child, ended } = start(["check-env"], s.env);
   while (!existsSync(seen) && child.exitCode === null && child.signalCode === null) await new Promise((done) => setTimeout(done, 20));
   child.kill("SIGTERM");
@@ -285,7 +292,7 @@ test("SIGTERM during the test run removes the container and every folder", LIMIT
   });
   const f = folder(t);
   started = f.at("started");
-  const s = setup(t, replayEngine(f, { run: `echo $$ > ${f.at("pid")}; mv ${f.at("pid")} ${started}; exec sleep 60` }));
+  const s = setup(t, replayEngine(f, { run: `echo $$ > ${f.at("pid")}; mv ${f.at("pid")} ${started}; exec sleep 600` }));
   const { child, ended } = start(["check-env"], s.env);
   while (!existsSync(started) && child.exitCode === null && child.signalCode === null) {
     await new Promise((done) => setTimeout(done, 20));
@@ -402,20 +409,26 @@ test("an unexpected exception gives INTERNAL_ERROR and exit code 3", LIMIT, asyn
 });
 
 test("the output schema refuses what check-env never prints", () => {
-  const names = ["typescript", "node", "java", "runner", "z3"];
+  const names = ["typescript", "node", "java", "runner", "z3", "confine"];
   const tools = names.map((name) => ({ name, state: "ok", version: "1", sha256: "0".repeat(64) }));
-  const confinement = { mode: "confined", compiler: "unconfined", engine: "podman", version: "1", imageDigest: `sha256:${"0".repeat(64)}` };
+  const confinement = { mode: "confined", compiler: "confined", engine: "podman", version: "1", imageDigest: `sha256:${"0".repeat(64)}` };
   const report = { ready: true, profile: "m4", confinement, toolTrust: "pinned_hash", capabilities: [], replay: "available", tools };
   const but = (index: number, tool: object) => tools.map((original, i) => (i === index ? tool : original));
   const unpinned = { name: "runner", state: "missing" };
   assert.equal(validate(report), null);
   assert.equal(validate({ ...report, ready: false, tools: but(3, unpinned) }), null);
+  assert.equal(validate({ ...report, ready: false, confinement: { ...confinement, compiler: "unavailable" } }), null);
+  // By consent, the run goes on without viper-confine.
+  const consented = { ...confinement, compiler: "unconfined" };
+  assert.equal(validate({ ...report, confinement: consented, tools: but(5, { name: "confine", state: "missing" }) }), null);
   const bad = [
     { ...report, extra: 1 },
     { ...report, profile: "m3" },
     { ...report, tools: tools.slice(1) },
     { ...report, tools: [...tools, tools[4]] },
-    { ...report, tools: Array(5).fill(tools[4]) },
+    { ...report, tools: Array(6).fill(tools[4]) },
+    { ...report, confinement: { ...confinement, compiler: "unavailable" } },
+    { ...report, tools: but(5, { name: "confine", state: "mismatch", version: "1" }) },
     { ...report, replay: "unavailable" },
     { ...report, replayReason: "image_missing" },
     { ...report, ready: false },
@@ -447,6 +460,10 @@ test("a wrong verify command line gives INVALID_ARGUMENTS and writes nothing", L
     [["verify", "--project", "app", ...VERIFY.slice(3)], "--project must name a file that ends in .json"],
     ...["999", "3600001", "1000.5", "1e4", "-1", "x"].map((value): [string[], string] => [[...VERIFY, `--timeout-ms=${value}`], range]),
   ];
+  // The version of the receipt is chosen by reproduce alone, for a bundle of version 2.
+  for (const option of ["--receipt-version", "--receiptVersion"]) {
+    lines.push([[...VERIFY, option, "2"], `Unknown option: ${option}`], [[...VERIFY, `${option}=2`], `Unknown option: ${option}`]);
+  }
   await Promise.all(
     lines.map(async ([args, message]) => {
       assert.deepEqual(await output(args, { TMPDIR: f.at("tmp") }, undefined, f.dir), {
@@ -659,6 +676,14 @@ test("reproduce repeats the bundle of verify and prints a match, or the differen
       exitCode: 3,
       value: { status: "TOOL_ERROR", reasonCode: "CORRUPT_EVIDENCE", result: "mismatch", differences: [{ target: null, item: "bundle" }] },
     });
+  const report = ["report", "--bundle", "out", "--out", "redacted.json"];
+  assert.deepEqual(await output(report, s.env, root, s.dir), { exitCode: 0, value: { status: "WRITTEN", report: "redacted.json" } });
+  const again = await output(report, s.env, root, s.dir);
+  assert.deepEqual([again.exitCode, again.value.reasonCode], [2, "OUTPUT_EXISTS"]);
+  const repeated = await output(["reproduce", "--bundle", "redacted.json"], s.env, root, s.dir);
+  assert.deepEqual([repeated.exitCode, repeated.value.status, repeated.value.reasonCode], [2, "UNSUPPORTED", "REDACTED_REPORT"]);
+  const missing = await output(["report", "--bundle", "out"], s.env, root, s.dir);
+  assert.deepEqual([missing.exitCode, missing.value.message], [2, "--out is missing"]);
   assert.deepEqual(readdirSync(s.at("tmp")), []);
 });
 

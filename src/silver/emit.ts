@@ -6,17 +6,19 @@
 // the same run (M4 design "Calls").
 import { readFileSync } from 'node:fs';
 import { MAX_FILE_BYTES } from '../evidence/bundle.ts';
-import type { ViperPosition } from '../evidence/receipt.ts';
+import type { SourcePosition, ViperPosition } from '../evidence/receipt.ts';
 import type { ModelParameter } from '../evidence/model.ts';
 import type { Effect, Expression, FunctionIr, Statement, Type, ValueType, Variable } from '../lower/ir.ts';
 import { loopLines, type Loop, type LoopLine } from '../lower/loops.ts';
 import { ruleFor, type Rule } from '../lower/lower.ts';
 import { inTemporaries, throws } from '../lower/temporaries.ts';
+import { SEMANTICS_FILES, type Mapped, type Origin, type Reason } from './map.ts';
 import { numberBits } from '../values.ts';
 import { listObligations, type Listed, type Site } from './obligations.ts';
 
-export interface Program {
-  text: string;
+export interface Program extends Mapped {
+  // A callee's header also says which callee it is.
+  headers: { name: string; line: number; callee?: number }[];
   /** Every method and function in the program. */
   members: string[];
 }
@@ -198,12 +200,29 @@ class Writer {
   private silent = false;
 
   private readonly limit: number;
+  // From which offset of the method's text each origin holds, in the order of the offsets.
+  private readonly origins: { at: number; origin: Origin }[] = [];
+  // The callees, with the offset of each one's header.
+  private readonly headers: { name: string; at: number; callee: number }[] = [];
+  // Where each clause of the contract is written, and the first call of each callee.
+  readonly clauses: Mark[] = [];
+  readonly firstCalls = new Map<number, SourcePosition>();
 
   constructor(fn: FunctionIr, limit: number) {
     this.limit = limit;
     this.fn = fn;
     this.target = fn;
     this.fields = fn.fields.map(({ name, type }) => `field ${this.fieldName(name)}: ${this.type(type)}\n`).join('');
+  }
+
+  // What is written from here on is there for this reason.
+  from(span: Origin['span'], reason: Reason, origin: Origin['origin'] = 'generated', clauseId?: string): void {
+    this.origins.push({ at: this.text.length, origin: { span, reason, origin, ...(clauseId !== undefined && { clauseId }) } });
+  }
+
+  // A clause of the contract, written from `start` on: it has to be well-defined by itself.
+  clause({ id, span }: { id: string; span: SourcePosition }, start: number): void {
+    if (!this.silent) this.clauses.push({ kind: 'well_formed', clauseId: id, sourceSpan: span, start, end: this.text.length });
   }
 
   fieldName(name: string): string {
@@ -243,6 +262,7 @@ class Writer {
   callees(): void {
     for (const [index, { fn }] of this.target.callees.entries()) {
       this.borrow(fn, () => {
+        this.headers.push({ name: `m${index}_${plain(fn.name)}`, at: this.text.length, callee: index });
         signature(this, `m${index}_${plain(fn.name)}`);
         this.write('\n');
       });
@@ -360,7 +380,9 @@ class Writer {
    */
   call(target: Variable, { callee: index, arguments: args, span }: Extract<Expression, { kind: 'call' }>, indent: string): void {
     const { fn: callee } = this.fn.callees[index]!;
+    if (!this.firstCalls.has(index)) this.firstCalls.set(index, span);
     for (const effect of callee.effects) {
+      this.from(span, 'call-check');
       const argument = args[effect.parameter]!;
       if (argument.kind !== 'variable') throw new TypeError('a record argument that is not a variable');
       this.check(argument.variable, effect.field, effect.mode,
@@ -368,12 +390,14 @@ class Writer {
     }
     for (const clause of callee.requires) {
       const put = withArguments(clause.expression, args);
+      this.from(span, 'call-check');
       this.write('assert ');
       // A division in it has no obligation: the callee is proved, so its clauses are defined where they hold.
       const start = this.quietly(() => this.expression(put, clause.id));
       this.mark({ kind: 'call_requires', callee: { index, id: clause.id }, sourceSpan: span }, start, put);
       this.write(`\n${indent}`);
     }
+    this.from(span, 'assignment', 'source');
     const start = this.text.length;
     this.write(`${viperName(target)} := m${index}_${plain(callee.name)}(`);
     for (const [i, argument] of args.entries()) {
@@ -388,6 +412,7 @@ class Writer {
   private line(
     kind: 'loop_permission' | 'loop_frame', sourceSpan: Site['sourceSpan'], text: string, inner: number, indent: string,
   ): void {
+    this.from(sourceSpan, 'loop-line');
     this.write(`\n${indent}  invariant `);
     const start = this.text.length + inner;
     this.write(text);
@@ -428,22 +453,29 @@ class Writer {
       throw new ProgramLimitError(MAX_LOOP_RECORDS, `a loop has more than ${MAX_LOOP_RECORDS} record variables in scope`);
     }
     const inner = `${indent}  `;
+    this.from(loop.span, 'loop-structure');
     this.write(`label l_loop${loop.index}\n${indent}while (true)`);
     for (const line of loopLines(this.fn, loop)) this.automatic(line, loop, indent);
     for (const clause of loop.invariants) {
+      this.from(clause.span, 'invariant', 'contract', clause.id);
       this.write(`\n${inner}invariant `);
+      const at = this.text.length;
       const start = this.expression(clause.expression, clause.id);
       const found = { clauseId: clause.id, sourceSpan: clause.span };
       this.mark({ kind: 'invariant_entry', ...found }, start, clause.expression);
       this.mark({ kind: 'invariant_kept', ...found }, start, clause.expression);
+      this.clause(clause, at);
     }
+    this.from(loop.span, 'loop-structure');
     this.write(`\n${indent}{\n`);
     this.statements(loop.test, inner);
+    this.from(loop.condition.span, 'loop-structure', 'source');
     this.write(`${inner}if (!`);
     this.expression(loop.condition);
     this.write(`) {\n${inner}  goto l_exit${loop.index}\n${inner}}\n`);
     this.statements(loop.body, inner);
     this.statements(loop.update, inner);
+    this.from(loop.span, 'loop-structure');
     this.write(`${indent}}\n${indent}label l_exit${loop.index}`);
   }
 
@@ -467,11 +499,26 @@ class Writer {
     this.record({ ...found, start, end: this.text.length - inner });
   }
 
+  // The reason of the last line of an assignment.
+  private assigned(variable: Variable, value: Expression, span: Origin['span']): void {
+    if (variable.kind === 'temporary') this.from(span, 'temporary');
+    else if (variable.kind === 'copy' && value.kind === 'variable' && value.variable.kind === 'parameter') {
+      this.from(span, 'parameter-copy');
+    } else this.from(span, 'assignment', 'source');
+  }
+
   statements(list: Statement[], indent: string): void {
     for (const s of list) {
+      // Behind a check, the assignment or write has its own origin.
+      const access = s.kind === 'write' || (s.kind === 'assign' && s.value.kind === 'field');
+      if (access) this.from(s.span, 'access-check');
+      else if (s.kind === 'assign') this.assigned(s.variable, s.value, s.span);
+      else if (s.kind === 'return') this.from(s.span, 'return', 'source');
+      else if (s.kind === 'if') this.from(s.span, 'branch', 'source');
       this.write(indent);
       if (s.kind === 'write') {
         this.check(s.object, s.field, 'write', { kind: 'write_effect', sourceSpan: s.targetSpan }, indent);
+        this.from(s.span, 'assignment', 'source');
         this.write(`${viperName(s.object)}.${this.fieldName(s.field)} := `);
         this.expression(s.value);
       } else if (s.kind === 'assign') {
@@ -479,6 +526,7 @@ class Writer {
         else if (s.value.kind === 'call') this.call(s.variable, s.value, indent);
         else if (s.value.kind === 'field') {
           this.check(s.value.object, s.value.field, 'read', { kind: 'read_effect', sourceSpan: s.value.span }, indent);
+          this.assigned(s.variable, s.value, s.span);
           this.write(`${viperName(s.variable)} := `);
           this.field(s.value);
         } else {
@@ -499,12 +547,17 @@ class Writer {
         this.write(') {\n');
         // Silicon with --moreJoins=2 ends in an AssertionError on an empty then-branch behind a
         // negated condition, so such a branch gets a statement that changes nothing.
-        if (s.thenBody.length === 0) this.write(`${indent}  r_result := r_result\n`);
+        if (s.thenBody.length === 0) {
+          this.from(s.span, 'block');
+          this.write(`${indent}  r_result := r_result\n`);
+        }
         this.statements(s.thenBody, `${indent}  `);
         if (s.elseBody.length > 0) {
+          this.from(s.span, 'block');
           this.write(`${indent}} else {\n`);
           this.statements(s.elseBody, `${indent}  `);
         }
+        this.from(s.span, 'block');
         this.write(`${indent}}`);
       }
       this.write('\n');
@@ -512,15 +565,25 @@ class Writer {
   }
 
   // The entry values, which exist only for a counterexample: Silicon lists no contents of fields.
-  entryValues(indent: string): { declarations: string; assignments: string } {
-    const effects = layout(this.fn).effects.map((effect) => {
+  private entryValues() {
+    return layout(this.fn).effects.map((effect) => {
       const field = fieldIndex(this.fn, effect.field);
-      return { name: entryName(effect.parameter, field), type: this.fn.fields[field]!.type, cell: this.cell(effect) };
+      return { name: entryName(effect.parameter, field), type: this.fn.fields[field]!.type, cell: this.cell(effect), span: effect.span };
     });
-    return {
-      declarations: effects.map(({ name, type }) => `${indent}var ${name}: ${this.type(type)}\n`).join(''),
-      assignments: effects.map(({ name, cell }) => `${indent}${name} := ${cell}\n`).join(''),
-    };
+  }
+
+  declareEntries(indent: string): void {
+    for (const { name, type, span } of this.entryValues()) {
+      this.from(span, 'declaration');
+      this.write(`${indent}var ${name}: ${this.type(type)}\n`);
+    }
+  }
+
+  assignEntries(indent: string): void {
+    for (const { name, cell, span } of this.entryValues()) {
+      this.from(span, 'entry-value');
+      this.write(`${indent}${name} := ${cell}\n`);
+    }
   }
 
   // The prelude, the helpers and the fields in front of the method, the helpers in the order of their file.
@@ -529,8 +592,52 @@ class Writer {
     const prefix = (this.usesNumber ? `${PRELUDE}\n` : '') + used.map(([, text]) => `${text}\n`).join('') + this.fields;
     const members = [...used.map(([name]) => name), method];
     if (prefix.length + this.text.length > this.limit) throw new ProgramLimitError(this.limit);
+
+    const lines: (Origin | undefined)[] = [];
+    const headers: { name: string; line: number; callee?: number }[] = [];
+    // A block of semantics/ keeps its text: its node stands on the empty line behind it.
+    const block = (text: string, file: string) => {
+      const count = text.split('\n').length - 1;
+      for (let i = 0; i < count; i++) lines.push(undefined);
+      const span = { file, startByte: 0, endByte: Buffer.byteLength(text), startUtf16: 0, endUtf16: text.length };
+      lines.push({ span, origin: 'generated', reason: 'prelude' });
+    };
+    if (this.usesNumber) block(PRELUDE, SEMANTICS_FILES[1]);
+    for (const [name, text] of used) {
+      headers.push({ name, line: lines.length + 1 });
+      block(text, SEMANTICS_FILES[0]);
+    }
+    for (const _ of this.target.fields) lines.push({ span: this.target.span, origin: 'generated', reason: 'field-declaration' });
+
+    // The origin of a line is the one that holds where its text begins.
+    const before = lines.length;
+    const starts: number[] = [];
+    let segment = -1;
+    for (let at = 0; at < this.text.length;) {
+      const end = this.text.indexOf('\n', at);
+      const next = end < 0 ? this.text.length : end + 1;
+      let first = at;
+      while (this.text[first] === ' ') first++;
+      while (segment + 1 < this.origins.length && this.origins[segment + 1]!.at <= first) segment++;
+      starts.push(at);
+      lines.push(first < next - 1 || end < 0 ? this.origins[segment]?.origin : undefined);
+      at = next;
+    }
+    // The line of an offset of the method's text. A header begins at the start of a line or behind its end.
+    const lineAt = (offset: number) => {
+      let low = 0;
+      let high = starts.length - 1;
+      while (low < high) {
+        const middle = (low + high + 1) >> 1;
+        if (starts[middle]! <= offset) low = middle;
+        else high = middle - 1;
+      }
+      return before + low + 1;
+    };
+    for (const { name, at, callee } of this.headers) headers.push({ name, line: lineAt(at), callee });
+    headers.push({ name: method, line: lineAt(this.text.indexOf(`method ${method}(`)) });
     // Domain functions are not members: Silicon does not report them as checked.
-    return { text: prefix + this.text, members, offset: prefix.length };
+    return { text: prefix + this.text, members, lines, headers, offset: prefix.length };
   }
 }
 
@@ -559,16 +666,26 @@ const header = (out: Writer, name: string) =>
 
 // What the method assumes: the records, one permission for each location, then the user's preconditions.
 function requires(out: Writer): void {
-  for (const parameter of layout(out.fn).records) out.write(`\n  requires ${viperName(parameter)} != null`);
-  for (const { text } of permissions(out)) out.write(`\n  requires ${text}`);
+  for (const parameter of layout(out.fn).records) {
+    out.from(out.fn.span, 'non-null');
+    out.write(`\n  requires ${viperName(parameter)} != null`);
+  }
+  for (const { effect, text } of permissions(out)) {
+    out.from(effect.span, 'permission', 'contract', effect.id);
+    out.write(`\n  requires ${text}`);
+  }
   for (const clause of out.fn.requires) {
+    out.from(clause.span, 'requires', 'contract', clause.id);
     out.write('\n  requires ');
+    const at = out.text.length;
     out.expression(clause.expression, clause.id);
+    out.clause(clause, at);
   }
 }
 
 // An `ensures` line with its obligation. `inner` is the number of brackets that Silicon leaves out.
 function ensures(out: Writer, kind: 'frame' | 'permission_return', effect: Effect, text: string, inner = 0): void {
+  out.from(effect.span, kind === 'frame' ? 'frame' : 'permission-return', 'contract', effect.id);
   out.write('\n  ensures ');
   const start = out.text.length;
   out.write(text);
@@ -591,12 +708,16 @@ function returned(out: Writer): void {
 
 // The header of a method and its contract: of the target, and of each callee in the program of its caller.
 function signature(out: Writer, name: string): void {
+  out.from(out.fn.span, 'method-header', 'source');
   out.write(`${header(out, name)} returns (r_result: ${out.type(out.fn.returnType)})`);
   requires(out);
   returned(out);
   for (const clause of out.fn.ensures) {
+    out.from(clause.span, 'ensures', 'contract', clause.id);
     out.write('\n  ensures ');
+    const at = out.text.length;
     const start = out.expression(clause.expression, clause.id);
+    out.clause(clause, at);
     out.mark({ kind: 'postcondition', clauseId: clause.id, sourceSpan: clause.span }, start, clause.expression);
   }
 }
@@ -607,32 +728,61 @@ function signature(out: Writer, name: string): void {
  */
 export function emitProgram(
   fn: FunctionIr, { maxBytes = MAX_PROGRAM_LENGTH }: { maxBytes?: number } = {},
-): Program & { obligations: Listed[] } {
+): Program & { obligations: Listed[]; added: Listed[] } {
   const out = new Writer(fn, maxBytes);
   out.callees();
   signature(out, `m_${plain(fn.name)}`);
+  out.from(fn.span, 'block');
   out.write('\n{\n');
   const { temporaries, body } = inTemporaries(fn.body);
-  const entry = out.entryValues('  ');
-  out.write(entry.declarations);
-  for (const local of [...fn.locals, ...temporaries]) out.write(`  var ${out.declaration(local)}\n`);
-  out.write(entry.assignments);
+  out.declareEntries('  ');
+  for (const local of [...fn.locals, ...temporaries]) {
+    out.from(fn.span, local.kind === 'temporary' ? 'temporary' : 'declaration');
+    out.write(`  var ${out.declaration(local)}\n`);
+  }
+  out.assignEntries('  ');
   out.statements(body, '  ');
+  out.from(fn.span, 'block');
   out.write('  label l_end\n}\n');
 
-  const { text, members, offset } = out.program(`m_${plain(fn.name)}`);
+  const { offset, ...program } = out.program(`m_${plain(fn.name)}`);
+  const { text } = program;
   const position = positions(text);
   const sites = out.marks.map(({ start, end, ...site }) => ({ ...site, silverSpan: position(offset + start, offset + end) }));
-  return { text, members, obligations: listObligations(sites) };
+  // What version 3 adds, listed apart: the obligations of version 2 keep their numbers.
+  const lines = text.split('\n');
+  const lineOf = (line: number) => {
+    const content = lines[line - 1]!;
+    const first = content.length - content.trimStart().length;
+    return { startLine: line, startColumn: first + 1, endLine: line, endColumn: content.length + 1 };
+  };
+  const header = (name: string) => lineOf(program.headers.find((one) => one.name === name)!.line);
+  const method = program.members.at(-1)!;
+  const added: Parameters<typeof listObligations>[0] = [
+    ...out.clauses.map(({ start, end, ...site }) => ({ ...site, silverSpan: position(offset + start, offset + end) })),
+    { kind: 'precondition_admission', sourceSpan: fn.requires[0]?.span ?? fn.span, silverSpan: header(method) },
+    ...program.members.map((name) => ({ kind: 'closure_member' as const, sourceSpan: fn.span, silverSpan: header(name) })),
+    ...program.headers.flatMap(({ line, callee }) => (callee === undefined ? [] : [{
+      kind: 'closure_callee' as const, callee: { index: callee }, sourceSpan: out.firstCalls.get(callee)!, silverSpan: lineOf(line),
+    }])),
+  ];
+  return { ...program, obligations: listObligations(sites), added: listObligations(added) };
 }
 
 /** Silicon proves it exactly when no input satisfies the preconditions. */
 export function emitPrecondition(fn: FunctionIr): Program {
   const out = new Writer(fn, MAX_PROGRAM_LENGTH);
+  out.from(fn.span, 'method-header', 'source');
   out.write(header(out, `m_${plain(fn.name)}`));
   requires(out);
-  const entry = out.entryValues('  ');
-  out.write(`\n{\n${entry.declarations}${entry.assignments}  assert false\n}\n`);
-  const { text, members } = out.program(`m_${plain(fn.name)}`);
-  return { text, members };
+  out.from(fn.span, 'block');
+  out.write('\n{\n');
+  out.declareEntries('  ');
+  out.assignEntries('  ');
+  out.from(fn.span, 'vacuity-probe');
+  out.write('  assert false\n');
+  out.from(fn.span, 'block');
+  out.write('}\n');
+  const { offset: _, ...program } = out.program(`m_${plain(fn.name)}`);
+  return program;
 }

@@ -12,10 +12,13 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { test, type TestContext } from "node:test";
 import { loadSchema } from "../../src/json.ts";
 import {
-  checkContainerEngine, checkEnv, checkPlatform, checkTools, containerEnvironment, hostConfigPath, installedPrograms,
+  checkContainerEngine, checkEnv as check, checkPlatform, checkTools, containerEnvironment, hostConfigPath, installedPrograms,
   loadHostConfig, loadLockFile, LOCK_PATH, requireTools, toolchainUsed, typescriptDigest,
 } from "../../src/toolchain.ts";
+import { probeCompiler } from "../../src/compiler-probe.ts";
 import type { CheckEnvOptions, HostConfig, LockFile } from "../../src/toolchain.ts";
+import { launcher } from "./launcher.ts";
+import { HANG_MS } from "./helpers/hang.ts";
 
 // Stand-in tools: small files whose hashes are written here by hand or with the rule of the design.
 function folder(t: TestContext) {
@@ -172,6 +175,7 @@ function installation(t: TestContext) {
     javaPath: f.write("jdk/bin/java", "java"),
     runnerJarPath: f.write("runner.jar", "runner"),
     z3Path: f.write("z3", "z3"),
+    confinePath: launcher(),
   };
   f.write("jdk/B", "upper");
   f.write("jdk/a.txt", "dot");
@@ -204,6 +208,8 @@ function installation(t: TestContext) {
       },
       runner: { version: "0.1.0", sha256: h("runner"), url: "https://example.invalid/r" },
       z3: { version: "4.13.3", sha256: h("z3"), url: "https://example.invalid/z3" },
+      // The launcher of this computer is the one that the lock file of the repository pins.
+      confine: loadLockFile(LOCK_PATH).tools.confine!,
     },
   };
   return { ...f, config, installed, lock };
@@ -211,17 +217,17 @@ function installation(t: TestContext) {
 
 const states = async (s: ReturnType<typeof installation>) =>
   Object.fromEntries((await checkTools(s.lock, s.config, s.installed)).map((tool) => [tool.name, tool.state]));
-const allOk = { typescript: "ok", node: "ok", java: "ok", runner: "ok", z3: "ok" };
+const allOk = { typescript: "ok", node: "ok", java: "ok", runner: "ok", z3: "ok", confine: "ok" };
 
 test("checkTools gets the locked hashes, with the version and the path to run", async (t) => {
   const s = installation(t);
   const tools = await checkTools(s.lock, s.config, s.installed);
-  assert.deepEqual(tools.map((tool) => tool.name), ["typescript", "node", "java", "runner", "z3"]);
+  assert.deepEqual(tools.map((tool) => tool.name), ["typescript", "node", "java", "runner", "z3", "confine"]);
   for (const tool of tools) {
     const pin = s.lock.tools[tool.name]!;
     assert.deepEqual([tool.state, tool.version, tool.sha256], ["ok", pin.version, pin.sha256], tool.name);
   }
-  assert.deepEqual(tools.map((tool) => tool.path), [undefined, s.installed.node, s.config.javaPath, s.config.runnerJarPath, s.config.z3Path]);
+  assert.deepEqual(tools.map((tool) => tool.path), [undefined, s.installed.node, s.config.javaPath, s.config.runnerJarPath, s.config.z3Path, s.config.confinePath]);
   requireTools(tools);
 });
 
@@ -238,7 +244,7 @@ test("checkTools reports a changed, added or extra linked file as a mismatch wit
   s.write("jdk/lib/added", "new");
   symlinkSync(s.at("outside"), s.at("nm/typescript/lib/linked.js"));
   const tools = await checkTools(s.lock, s.config, s.installed);
-  assert.deepEqual(tools.map((tool) => tool.state), ["mismatch", "ok", "mismatch", "ok", "mismatch"]);
+  assert.deepEqual(tools.map((tool) => tool.state), ["mismatch", "ok", "mismatch", "ok", "mismatch", "ok"]);
   assert.equal(tools[4]!.sha256, h("other"));
   assert.throws(() => requireTools(tools), fails("TOOL_HASH_MISMATCH"));
 });
@@ -249,7 +255,7 @@ test("checkTools reports a missing tool, also a runner without a lock entry", as
   rmSync(s.installed.typescriptPlatform, { recursive: true });
   delete s.lock.tools.runner;
   const tools = await checkTools(s.lock, { ...s.config, javaPath: s.at("none/bin/java") }, s.installed);
-  assert.deepEqual(tools.map((tool) => tool.state), ["missing", "ok", "missing", "missing", "missing"]);
+  assert.deepEqual(tools.map((tool) => tool.state), ["missing", "ok", "missing", "missing", "missing", "ok"]);
   assert.deepEqual(tools[3], { name: "runner", state: "missing" });
   assert.deepEqual(tools[4], { name: "z3", state: "missing", version: "4.13.3" });
   assert.throws(() => requireTools(tools), fails("TOOL_MISSING"));
@@ -319,6 +325,13 @@ test("containerEnvironment passes DOCKER_HOST to Docker only", async (t) => {
   });
 });
 
+// Every answer of check-env in these tests has the form that its schema gives.
+async function checkEnv(options: CheckEnvOptions) {
+  const result = await check(options);
+  assert.equal(loadSchema("command-output")(result.report), null, JSON.stringify(result.report));
+  return result;
+}
+
 function environment(t: TestContext) {
   const s = installation(t);
   const config = { ...s.config, ...engine(s, "podman version 5.4.2") };
@@ -327,6 +340,8 @@ function environment(t: TestContext) {
     host: { XDG_CONFIG_HOME: s.at("xdg") },
     installed: s.installed,
     probeReplay: async () => undefined,
+    probeCompiler: async () => undefined,
+    probeTools: async () => undefined,
     platform: "linux-x64",
     ...more,
   });
@@ -334,7 +349,7 @@ function environment(t: TestContext) {
   return { ...s, config, options };
 }
 
-const entry = (s: ReturnType<typeof installation>, name: "typescript" | "node" | "java" | "runner" | "z3") =>
+const entry = (s: ReturnType<typeof installation>, name: "typescript" | "node" | "java" | "runner" | "z3" | "confine") =>
   ({ name, state: "ok", version: s.lock.tools[name]!.version, sha256: s.lock.tools[name]!.sha256 });
 
 test("checkEnv reports ready with exit code 0 and probes replay with the engine and image", async (t) => {
@@ -346,11 +361,11 @@ test("checkEnv reports ready with exit code 0 and probes replay with the engine 
     report: {
       ready: true,
       profile: "m4",
-      confinement: { mode: "confined", compiler: "unconfined", engine: "podman", version: "5.4.2", imageDigest: s.lock.replayImage.split("@")[1] },
+      confinement: { mode: "confined", compiler: "confined", engine: "podman", version: "5.4.2", imageDigest: s.lock.replayImage.split("@")[1] },
       toolTrust: "pinned_hash",
       capabilities: [...openCapabilities()].sort(),
       replay: "available",
-      tools: (["typescript", "node", "java", "runner", "z3"] as const).map((name) => entry(s, name)),
+      tools: (["typescript", "node", "java", "runner", "z3", "confine"] as const).map((name) => entry(s, name)),
     },
   });
   // The third argument takes what the test run did not expect.
@@ -406,6 +421,83 @@ test("checkEnv refuses a program that is not the configured engine, without prob
   assert.deepEqual([report.replay, report.replayReason], ["unavailable", "wrong_engine"]);
 });
 
+test("checkEnv is not ready, with the cause, when the compiler would not start", async (t) => {
+  const s = environment(t);
+  const asked: unknown[] = [];
+  const cause = "TypeScript failed: the compiler process was not started: hidden";
+  const { report, exitCode } = await checkEnv(s.options({ probeCompiler: async (use) => (asked.push(use), cause) }));
+  assert.equal(exitCode, 3);
+  assert.ok("tools" in report);
+  assert.deepEqual([report.ready, report.compilerFailure, report.confinement.compiler], [false, cause, "confined"]);
+  assert.equal(loadSchema("command-output")(report), null);
+  // The launcher as a run finds it, and the consent of the host configuration.
+  assert.equal(asked.length, 1);
+  const { tool, consent } = asked[0] as { tool: { name: string; state: string }; consent: boolean };
+  assert.deepEqual([tool.name, tool.state, consent], ["confine", "ok", false]);
+});
+
+test("checkEnv starts no compiler where verify would start none", async (t) => {
+  const s = environment(t);
+  rmSync(s.config.z3Path);
+  const { report } = await checkEnv(s.options({ probeCompiler: async () => assert.fail("started") }));
+  assert.equal(report.ready, false);
+  assert.ok("tools" in report && report.compilerFailure === undefined);
+});
+
+test("checkEnv is not ready, with the cause, when Java, the runner or Z3 does not start", async (t) => {
+  const s = environment(t);
+  const asked: unknown[] = [];
+  const probeTools: CheckEnvOptions["probeTools"] = async (paths) => (asked.push(paths), "Z3 does not start: exit code 127");
+  const { report, exitCode } = await checkEnv(s.options({ probeTools }));
+  assert.equal(exitCode, 3);
+  assert.ok("tools" in report);
+  assert.deepEqual([report.ready, report.toolFailure, report.compilerFailure], [false, "Z3 does not start: exit code 127", undefined]);
+  assert.equal(loadSchema("command-output")(report), null);
+  // The files that were hashed.
+  const real = (path: string) => realpathSync(path);
+  assert.deepEqual(asked, [{ javaPath: real(s.config.javaPath), runnerJarPath: real(s.config.runnerJarPath), z3Path: real(s.config.z3Path) }]);
+});
+
+test("checkEnv starts no proof tool where a hash is not right", async (t) => {
+  const s = environment(t);
+  s.write("z3", "other");
+  const { report } = await checkEnv(s.options({ probeTools: async () => assert.fail("started") }));
+  assert.ok("tools" in report && report.toolFailure === undefined);
+});
+
+// The launcher is asked once, so that the compiler probe cannot answer otherwise than the report.
+test("checkEnv decides the confinement once and starts the compiler by that decision", async (t) => {
+  const s = environment(t);
+  const [good] = execFileSync(s.config.confinePath!, ["--probe"], { encoding: "utf8", env: {} }).trim().split("\n");
+  // Gives a good report to its first probe only, and then starts the compiler.
+  const asked = s.at("asked");
+  const script = `#!/bin/sh
+case "$1" in --probe) echo >>'${asked}'; [ "$(wc -l <'${asked}')" -eq 1 ] && echo '${good}' || echo '{}'; exit 0;; esac
+exec "$VIPER_TS_COMPILER" "$@"
+`;
+  s.lock.tools.confine = { ...s.lock.tools.confine!, sha256: h(script) };
+  const configPath = s.write("once.json", JSON.stringify({ ...s.config, confinePath: s.write("launcher", script, 0o755) }));
+  mkdirSync(s.at("probe"));
+  const { report, exitCode } = await checkEnv(s.options({
+    configPath, probeCompiler: (use) => probeCompiler({ ...use, folder: s.at("probe") }),
+  }));
+  assert.ok("tools" in report);
+  assert.deepEqual([exitCode, report.ready, report.confinement.compiler, report.compilerFailure], [0, true, "confined", undefined]);
+  assert.equal(readFileSync(asked, "utf8"), "\n");
+});
+
+// verify refuses such a root for every project (R-SEC-02).
+test("checkEnv refuses an approved root that verify would refuse", async (t) => {
+  const s = environment(t);
+  for (const [i, root] of [s.at("no-such-folder"), s.config.z3Path].entries()) {
+    const configPath = s.write(`roots-${i}.json`, JSON.stringify({ ...s.config, externalRoots: [root] }));
+    assert.deepEqual(await checkEnv(s.options({ configPath })),
+      { exitCode: 3, report: { ready: false, reasonCode: "INVALID_HOST_CONFIG" } }, root);
+  }
+  const configPath = s.write("roots-ok.json", JSON.stringify({ ...s.config, externalRoots: [s.at("xdg")] }));
+  assert.equal((await checkEnv(s.options({ configPath }))).exitCode, 0);
+});
+
 test("checkEnv gives only the reason code when it cannot check the tools", async (t) => {
   const s = environment(t);
   // §8 of the spec: an unsupported environment is UNSUPPORTED, which is exit code 2 and not a tool failure.
@@ -436,7 +528,8 @@ for (const [cgroup, name] of [["none", "is not ready"], ["group", "is ready"]] a
     const configPath = s.write("traced.json", JSON.stringify({ ...s.config, containerPath: program }));
     const fixture = fileURLToPath(new URL("fixtures/checkenv.ts", import.meta.url));
     const output = JSON.parse(execFileSync(
-      process.execPath, [fixture, cgroup, JSON.stringify(s.options({ configPath }))], { encoding: "utf8", timeout: 60_000 }));
+      process.execPath, [fixture, cgroup, JSON.stringify(s.options({ configPath }))], { encoding: "utf8", timeout: HANG_MS }));
+    assert.equal(loadSchema("command-output")(output.report), null, JSON.stringify(output.report));
     if (cgroup === "group") {
       assert.deepEqual([output.exitCode, output.report.ready, output.report.replay, output.probed], [0, true, "available", true]);
       return;
@@ -586,7 +679,7 @@ test("loadLockFile and loadHostConfig do not open a named pipe", (t) => {
     for (const load of [loadLockFile, loadHostConfig]) {
       try { load(process.argv[1]); } catch (error) { console.log(error.reasonCode); }
     }`;
-  const out = execFileSync(process.execPath, ["--input-type=module", "-e", script, f.at("pipe")], { timeout: 10_000 });
+  const out = execFileSync(process.execPath, ["--input-type=module", "-e", script, f.at("pipe")], { timeout: HANG_MS });
   assert.equal(out.toString(), "INVALID_LOCK_FILE\nINVALID_HOST_CONFIG\n");
 });
 
@@ -667,7 +760,7 @@ test("checkTools reports a tool that cannot be read completely as a mismatch", a
     // Before the folder is removed.
     chmodSync(closed[2]!, 0o755);
   }
-  assert.deepEqual(tools.map((tool) => tool.state), ["mismatch", "ok", "mismatch", "ok", "mismatch"]);
+  assert.deepEqual(tools.map((tool) => tool.state), ["mismatch", "ok", "mismatch", "ok", "mismatch", "ok"]);
   assert.deepEqual(tools[4], { name: "z3", state: "mismatch", version: "4.13.3", path: s.at("z3") });
 });
 
@@ -700,7 +793,7 @@ echo past >&2`,
   writeFileSync(s.at("go"), "");
   const nothing = new Int32Array(new SharedArrayBuffer(4));
   // The limit only keeps a defect from hanging the test.
-  for (const end = Date.now() + 30_000; !/\) Z /.test(readFileSync(stat, "utf8")) && Date.now() < end; ) {
+  for (const end = Date.now() + HANG_MS; !/\) Z /.test(readFileSync(stat, "utf8")) && Date.now() < end; ) {
     Atomics.wait(nothing, 0, 0, 10);
   }
   assert.deepEqual(await result, { reason: "wrong_engine" });
@@ -772,7 +865,12 @@ test("loadHostConfig follows as many links as the system does", (t) => {
   f.write("app/keep", "");
   symlinkSync(f.at("app/keep"), f.at("40"));
   for (let i = 39; i > 0; i--) symlinkSync(f.at(`${i + 1}`), f.at(`${i}`));
-  assert.equal(readFileSync(f.at("1"), "utf8"), "");
+  // Forty links are as many as Linux follows, and one more is refused. That the forty lead to the end is asked
+  // of realpath(3), which follows them one at a time: the kernel can start a walk again, for a change anywhere,
+  // and then counts the links a second time, so that it sometimes refuses an open of these forty with ELOOP.
+  assert.equal(realpathSync.native(f.at("1")), f.at("app/keep"));
+  symlinkSync(f.at("1"), f.at("0"));
+  assert.throws(() => readFileSync(f.at("0")), { code: "ELOOP" });
   const path = f.write("config.json", JSON.stringify({ ...hostConfig(), z3Path: f.at("1") }));
   assert.throws(() => loadHostConfig(path, f.at("app")), fails("INVALID_HOST_CONFIG"));
 });
@@ -836,4 +934,22 @@ test("typescriptDigest reads nothing of a file that is over the limit", async (t
   });
   await assert.rejects(typescriptDigest(s.installed.typescript, s.installed.typescriptPlatform, { bytes: 100, entries: 20 }), { code: "EFBIG" });
   assert.ok(read.mock.calls.every((call) => String(call.arguments[0]) !== large));
+});
+
+test("checkEnv says what a run would do with the compiler, and is not ready when it would refuse", async (t) => {
+  const s = environment(t);
+  const check = async (config: object) => {
+    s.write("xdg/viper-ts/config.json", JSON.stringify({ ...s.config, ...config }));
+    const { report, exitCode } = await checkEnv(s.options());
+    assert.ok("tools" in report, JSON.stringify(report));
+    assert.equal(loadSchema("command-output")(report), null);
+    const tool = report.tools.find((one) => one.name === "confine")!;
+    return [report.confinement.compiler, tool.state, report.ready, exitCode];
+  };
+  assert.deepEqual(await check({}), ["confined", "ok", true, 0]);
+  assert.deepEqual(await check({ allowUnconfinedCompiler: true }), ["confined", "ok", true, 0]);
+  assert.deepEqual(await check({ confinePath: undefined }), ["unavailable", "missing", false, 3]);
+  assert.deepEqual(await check({ confinePath: undefined, allowUnconfinedCompiler: true }), ["unconfined", "missing", true, 0]);
+  const other = s.write("viper-confine", "#!/bin/sh\n");
+  assert.deepEqual(await check({ confinePath: other, allowUnconfinedCompiler: true }), ["unavailable", "mismatch", false, 3]);
 });

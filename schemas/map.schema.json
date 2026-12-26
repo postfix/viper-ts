@@ -1,0 +1,43 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "targets/<n>/map.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "sources", "origins", "members", "programs"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "sources": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["file", "sha256"],
+        "properties": {
+          "file": { "type": "string", "pattern": "^(?![\\s\\S]*(^|/)\\.{0,2}(/|$))[^\\u0000\\n]*$" },
+          "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+        }
+      }
+    },
+    "origins": { "type": "array", "items": { "type": "string", "pattern": "^\\d+ \\d+ \\d+ \\d+ \\d+ (source|contract|generated) [a-z-]+( [a-z\\[\\]0-9.]+)?$" } },
+    "members": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "node"],
+        "properties": { "name": { "type": "string", "minLength": 1 }, "node": { "type": "string", "pattern": "^(program|precondition)\\.vpr:[0-9a-z]+$" } }
+      }
+    },
+    "programs": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "program.vpr": { "$ref": "#/definitions/nodes" },
+        "precondition.vpr": { "$ref": "#/definitions/nodes" }
+      }
+    }
+  },
+  "definitions": {
+    "nodes": { "type": "array", "items": { "type": "string", "pattern": "^\\d+ \\d+( [a-z_]+:\\d+)*$" } }
+  }
+}

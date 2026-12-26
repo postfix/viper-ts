@@ -63,10 +63,11 @@ It prints one JSON object with `"status":"PROVED"`, exits with code 0 and writes
 | `check-env` | Says whether the tools are installed and match the pinned versions, and whether Viper-TS can stop the programs that it starts. |
 | `verify --project <tsconfig.json> --contracts <file> --out <folder>` | Checks the targets. Optional: `--witnesses <file>`, `--timeout-ms <n>`. `--out` must not exist yet. |
 | `reproduce --bundle <folder>` | Proves a saved bundle again and compares. Optional: `--timeout-ms <n>`. It prints `match` (exit 0), or `mismatch` or `undecided` (neither confirmed nor refuted) with exit code 3. When the bundle cannot be read or its own files contradict each other, it also prints `status` `TOOL_ERROR` with `reasonCode` `CORRUPT_EVIDENCE`. A bundle of a run that ended before any proof, such as one of a refused project, has nothing to repeat: `reproduce` prints `mismatch` and a `message` with the reason code of that run. When a tool fails, it prints `status` and `reasonCode` without `result` and exits with 3. An unsupported platform or an old receipt version gives `UNSUPPORTED` and exit code 2. |
+| `report --bundle <folder> --out <file>` | Writes a redacted report of a bundle: the statuses, the obligations and the toolchain, without the source, the contract, the inputs, the programs and the logs. It is not independently reproducible and says so, and `reproduce` answers `UNSUPPORTED` / `REDACTED_REPORT` for it. It keeps the request ID and the file and symbol names of the targets. `<file>` must not exist yet and must not be inside the bundle, and only you can read it. It is written whole or not at all, so its file system must allow hard links. It prints `status` `WRITTEN`. It needs the host configuration, and uses only the TypeScript package of the pinned tools. It refuses a `<file>` that exists with `OUTPUT_EXISTS` and one inside the bundle with `PATH_NOT_ALLOWED` (exit 2), a bundle that it cannot read with `CORRUPT_EVIDENCE` (exit 3), and a bundle of version 1 with `UNSUPPORTED_RECEIPT_VERSION` (exit 2). |
 
 `verify` prints one JSON object. A target that has diagnostics, such as a rejected one, has `diagnostics`: each entry has a `message` and, when it has a place, a `span` with the file and the position. A target without any has no `diagnostics` key. Diagnostics of the whole run, such as type errors, are in `diagnostics` beside `targets`.
 
-`check-env` answers `ready: true` and exits with 0 when proofs can run. **This does not cover replay**, without which no `VIOLATION` can be shown: look at `replay`, and when it is `unavailable`, at `replayReason`:
+`check-env` answers `ready: true` and exits with 0 when proofs can run. `confinement.compiler` says what a run would do with the TypeScript compiler: `confined`, `unconfined` (by your consent) or `unavailable`, which gives `ready: false`. With `unavailable`, `verify` and `reproduce` end with `TOOL_ERROR` / `CONFINEMENT_FAILED` before the compiler starts: see [toolchain.md](toolchain.md#compiler-confinement) for `confinePath` and `allowUnconfinedCompiler`. The other fields of `confinement`, such as `mode`, are about the replay container. When the tools are in order, `check-env` also starts the compiler as a run does: if that fails, it answers `ready: false` and says why in `compilerFailure`. It also starts Java with the runner JAR, and Z3, once each, without a proof and with 30 seconds for each; when one does not start or ends with an error, `ready` is `false` and `toolFailure` gives the cause. **`ready` does not cover replay**, without which no `VIOLATION` can be shown: look at `replay`, and when it is `unavailable`, at `replayReason`:
 
 | `replayReason` | Meaning | What to do |
 |---|---|---|
@@ -84,15 +85,19 @@ Put `verify` or `reproduce` before its options. Give each option once. Write a v
 
 Only the account that ran `verify` can read the bundle: its folders have mode 0700 and its files 0600. To let another account check it, give that account a copy that it can read. A bundle that cannot be read gives `CORRUPT_EVIDENCE`, as a damaged one does.
 
-A bundle made before receipt schema version 2 cannot be checked by this version: `reproduce` answers `UNSUPPORTED` / `UNSUPPORTED_RECEIPT_VERSION` with exit code 2. Repeat it with the version that made it.
+`verify` writes receipt schema version 3. `reproduce` and `report` read versions 2 and 3. A bundle of version 1 cannot be checked by this version: `reproduce` answers `UNSUPPORTED` / `UNSUPPORTED_RECEIPT_VERSION` with exit code 2. Repeat it with the version that made it.
 
 `reproduce` proves the source that is inside the bundle, not yours. To know that the result is about your file, compare `sourceSha256` in the receipt (under the target) with the output of `sha256sum` for your file.
 
+`confinement` in a receipt from someone else is the sender's statement. A repeat confines the compiler by the rules of your computer and cannot show how the sender's ran: an edit of `unconfined` to `confined` is not found. A bundle recorded as `confined` and repeated `unconfined`, or with another `mechanism`, gives a `confinement` difference and the result `undecided`.
+
 `match` does not confirm message texts, logs, the solver's counterexamples, or inputs in `replay.json` that only one of the two runs has. It holds for the saved files only. It does not show that the sender's project, or yours, has no other file that the compiler would take first, or that a path which the bundle shows as an ordinary file or folder is not a link there.
+
+A start in `invocations.json` must have its counterpart in the bundle: the program that a proof was given and its log, and a replay for each start of the compiler and the container. Some things cannot be compared, and the answer then names them in `message`, which begins `Not compared:`: the container starts when your computer has another container engine than the sender's, or the repeat has none (their arguments are still checked against those of Podman and Docker), the input of a container whose `replay.json` is absent or cut, and the start of a precondition program when the repeat started no proof. Never compared are the time limits of the starts, the temporary names, the values of the container's environment, and, in a `resource_limit` or `replay` difference, the compiler and container starts of that target. A variable that the sender added to the container's environment is not found.
 
 The bundle sets the proof time, up to an hour for each solver run. To stop sooner, press Ctrl+C or give `--timeout-ms`.
 
-If the compiler crashes, it can write unescaped text to the terminal. Only standard output and the exit code give the result. For a bundle or project that you do not trust, send standard error to a file (`2>errors.txt`) and do not print that file directly to the terminal.
+Only standard output and the exit code give the result.
 
 Every bundle records the folder where the project was on the computer that ran `verify` (`absoluteBase` in `links.json`), so that a project that depends on its place, for example through absolute paths in `tsconfig.json`, repeats elsewhere. That path can hold your user name: keep this in mind before you pass a bundle on. The receipt has no `absoluteBase`, but it can hold the same folder names, in `projectPath`, `externalRoots` and the paths of the saved files, when the compiler found something above the project or read an approved folder elsewhere. So a receipt that you pass on alone can also disclose the path and your user name.
 
@@ -126,7 +131,7 @@ A type alias of `number`, `bigint` or `boolean` works, also an imported one and 
 - `target` ES2020 or later.
 - `module` `es2020`, `es2022`, `esnext` or `preserve`. `node16`, `node18`, `node20` and `nodenext` work only for `.mts` files, or `.ts` files under a `package.json` with `"type": "module"`.
 - No type errors in the project.
-- The compiler must need nothing that Viper-TS does not read. If it asks for a file, a folder listing or a package outside the project folder, also through `paths`, `extends` or a link, the whole run ends with `INPUT_ERROR` and names the paths (`Not read: ...`, at most 100 and then how many more there are), even if the project compiles. The reason code is `INVALID_PROJECT`, or `TYPE_ERROR` when the project does not compile without the path. The reason: the compiler is told that the path is missing, and it could silently take another file with other types. `node_modules` folders and `package.json` files in parent folders are read. To let Viper-TS read a folder outside the project, name it in `externalRoots` of your host configuration, `viper-ts/config.json`, for example `"externalRoots": ["/home/me/repo/shared"]`. Only that file can approve a folder, Viper-TS only reads it, and the receipt and the bundle record the folders that were asked about. A target must still be inside the project. An ordinary npm or pnpm project has no such path. A link in a folder that the compiler lists also refuses the run when it leads to a folder outside the project, or to a source or configuration file outside it. A link such as `README.md -> ../README.md` does no harm. An `include` with the source folders, for example `["src"]`, avoids listing the others.
+- The compiler must need nothing that Viper-TS does not read. If it asks for a file, a folder listing or a package outside the project folder, also through `paths`, `extends` or a link, the whole run ends with `INPUT_ERROR` and names the paths (`Not read: ...`, at most 100 and then how many more there are), even if the project compiles. The reason code is `INVALID_PROJECT`, or `TYPE_ERROR` when the project does not compile without the path. The reason: the compiler is told that the path is missing, and it could silently take another file with other types. `node_modules` folders and `package.json` files in parent folders are read. To let Viper-TS read a folder outside the project, name it in `externalRoots` of your host configuration, `viper-ts/config.json`, for example `"externalRoots": ["/home/me/repo/shared"]`. An entry that is not a folder, or is `/`, gives `INVALID_HOST_CONFIG`, also in `check-env`. Only that file can approve a folder, Viper-TS only reads it, and the receipt and the bundle record the folders that were asked about. A target must still be inside the project. An ordinary npm or pnpm project has no such path. A link in a folder that the compiler lists also refuses the run when it leads to a folder outside the project, or to a source or configuration file outside it. A link such as `README.md -> ../README.md` does no harm. An `include` with the source folders, for example `["src"]`, avoids listing the others.
 - No `@ts-ignore`, `@ts-expect-error` or `@ts-nocheck` in a file that holds a target, also not as words in a comment.
 - No two source files, also of referenced projects, that are compiled to the JavaScript file of a target. Node could run either, so the target ends with `UNSUPPORTED_COMPILER_OPTIONS`.
 - If you set `outDir`, set `rootDir` too. Without it TypeScript 7.1.2 can report `TS5011`, and the result is `INVALID_PROJECT`.
@@ -311,7 +316,7 @@ export function twice(n: bigint): bigint {
 - **Where:** as a statement of its own, or as the last part of a `for`. As a value, such as `return x++` or `y = (x += 1n)`, it is refused.
 - **Types:** those of the operator. `%=` is for `bigint` only, and `&&=` and `||=` for `boolean`.
 - **Order:** the old value of the target is read before `e` is evaluated. In `a.f += g(a)`, the field is read before the call.
-- **Effects:** an update of `a.f` needs the `w` effect on it, also `a.f ||= e` when JavaScript would not write.
+- **Effects:** an update of `a.f` needs the `write` effect on it, also `a.f ||= e` when JavaScript would not write.
 - **Division:** `/=` and `%=` on `bigint` need a right side that is not zero, as `/` and `%` do.
 - **Refused:** `**=`, the shifts, `&=`, `|=`, `^=`, `??=`, an update in the first part of a `for`, and an update in brackets.
 
@@ -343,12 +348,16 @@ Each target gets its own status and reason code.
 | `PROVED` | Every input that meets `requires` and gives a normal return meets `ensures`, no `bigint` is divided by zero, and the function uses only the fields in `effects`. | Not that the function ends. See "What is assumed". |
 | `VIOLATION` | The function was run with an input that meets `requires`, and it broke a clause, divided a `bigint` by zero or used a field that `effects` does not allow. | Not that this is the only such input. |
 | `NOT_PROVED` | The proof failed, and no run showed a failing input. `CONTRACT_NOT_WELL_DEFINED`: a clause has no value for some input. | Not that the function is wrong. The solver can fail to prove a true contract. |
-| `INCONCLUSIVE` | Time or memory ran out, or no input that meets `requires` is known. | Nothing about the function. |
+| `INCONCLUSIVE` | Time or memory ran out, the solver gave up, or no input that meets `requires` is known. | Nothing about the function. |
 | `UNSUPPORTED` | The code, types, options, compiler version or computer (not Linux x64) are outside what Viper-TS handles. | Not that the code is wrong. |
 | `INPUT_ERROR` | Something that you gave is wrong: project, contract, witness file, a type error. `VACUOUS_CONTRACT`: no input can meet `requires`. | |
 | `TOOL_ERROR` | A tool is missing, has another hash, or failed. | Nothing about the function. |
 
 Only `PROVED` is a proof. The messages that explain a result are in `diagnostics`, in the printed object or in the receipt under the target.
+
+`SOLVER_UNKNOWN` means that the solver stopped looking: it has no method for the arithmetic, for example a claim about cubes of `bigint` variables, or it used up its resources. It does this for true claims and for false ones, and a longer `--timeout-ms` does not help. On such arithmetic it also often does not give up, and runs into `TIMEOUT`. A solver that gives up does not always say so: one that gives up with the reason `(incomplete quantifiers)` cannot be told from one that found the claim false, because plainly false claims get that reason too. Such a case is `NOT_PROVED`, like a false claim.
+
+A plainly false claim can also be `SOLVER_UNKNOWN`: for `return x;` on `(x, y, z)`, with a `requires` about the cubes, the claim `result !== 987654321n` gets the reason of the arithmetic. With a container, replay runs the function on the inputs that the solver suggests and the answer is `VIOLATION`; without one it is `INCONCLUSIVE`.
 
 ### Reasons for loops and calls
 
@@ -397,7 +406,13 @@ No call from outside the listed functions is checked, so a proof holds only for 
 
 To stop the processes that it starts, Viper-TS needs a `/proc` of its own PID namespace, or a cgroup v2 group that it can make. `unshare --pid --fork` without `--mount-proc`, and a container that is given the host's `/proc`, give it the `/proc` of another namespace. Where it then has no cgroup, it starts no program: `check-env` reports `ready: false` with `PROC_NOT_OWN_PID_NAMESPACE` (exit 3), and `verify` ends with a `TOOL_ERROR` that names this cause. Where it has one, it stops the group only: a process that has left the group is not searched for.
 
-Only the replay container confines code. The TypeScript compiler runs unconfined, and the receipt makes no confinement report: its `absent` field says so. It also gives a reason for every other field that the receipt lacks. After a failure of the whole run, the reason for a field of a target only says that the run's result replaced the target's own.
+The TypeScript compiler also needs a bound on its memory: a cgroup with a memory limit that Viper-TS can make, or a `/proc` that shows the memory of a process. Without both, `verify` and `reproduce` end with `TOOL_ERROR` / `COMPILER_FAILED` and a message that starts with `TypeScript failed: the compiler process was not started`, and names the cause. A running compiler whose memory `/proc` stops showing is ended, with `TypeScript failed: the memory limit of the compiler process cannot be kept`. `check-env` starts the compiler in the same way, on a file of its own, and where a run could not, it answers `ready: false` (exit 3) with that message in `compilerFailure`.
+
+The replay container confines the code that is run. `viper-confine` confines the TypeScript compiler (see [toolchain.md](toolchain.md#compiler-confinement)). Java, the runner, Silicon and Z3 run without confinement.
+
+A confined compiler gets the project's files only through Viper-TS. It cannot open a file, use the network, start a process or signal one, and its standard error is dropped, so a compiler that crashes says only that its process ended. It can still ask for the names, sizes, times and link targets of files on your computer (`stat`, `readlink`) and report them in a message. On a kernel without Landlock it can also run another program, which stays under the same limits.
+
+The receipt says in `confinement` how the compiler ran: `mode` is `confined` or `unconfined`, and `mechanism` names `viper-confine` with its hash, or your consent. A receipt of version 2 has no such report. The `absent` field of a receipt gives a reason for every field that it lacks. After a failure of the whole run, the reason for a field of a target only says that the run's result replaced the target's own.
 
 A proof is about the files and settings that were read in that run. It does not replace tests.
 
@@ -420,6 +435,8 @@ A proof is about the files and settings that were read in that run. It does not 
 | `.js`, `.jsx`, `.tsx`, `.cts`, `.d.ts` files | A `.ts` or `.mts` source file. |
 | Files outside the project folder, also reached through `paths`, `extends` or a link | Keep them inside the folder of `tsconfig.json`, or approve their folder in `externalRoots`. Otherwise the run ends with `INPUT_ERROR`, see "Project settings". |
 
+Strings and tagged values (unions with a discriminant, `null` and `undefined`) are refused in v1, so `===` and `!==` on them are refused too (R-SEM-03). They are planned for milestone M5.
+
 Viper-TS also does not protect against untyped callers, supports only one TypeScript version, and has no server, plugin or result cache.
 
 ## Limits
@@ -432,7 +449,9 @@ Only the proof time is a setting.
 | `if` statements in a row that are proved in the default time | about 300 on `bigint`, about 15 that each calculate with a `number`, depending on the contract and the computer | `INCONCLUSIVE` / `TIMEOUT` |
 | Memory for a proof | up to about 12 GiB: 4 GiB Java and 4 GiB for each of two Z3 processes | `INCONCLUSIVE` / `OUT_OF_MEMORY` |
 | TypeScript analysis of a run | 10 minutes | `TOOL_ERROR` / `COMPILER_FAILED` |
-| Memory for the TypeScript compiler | 4 GiB, only where it can have a cgroup of its own with a memory limit, which needs a group that Viper-TS has to itself | `TOOL_ERROR` / `COMPILER_FAILED` |
+| Memory for the TypeScript compiler | 4 GiB. In a cgroup of its own the kernel holds it, which needs a group that Viper-TS has to itself; elsewhere Viper-TS looks every 100 ms. There the bound rests on `/proc`, also for root, and the compiler does not start, or is ended, where `/proc` does not show its memory (such as under gVisor). `viper-confine` allows no more than 6 GiB of address space | `TOOL_ERROR` / `COMPILER_FAILED` |
+| Threads of the TypeScript compiler | 4096. For root, only Viper-TS keeps this limit, by `/proc` | `TOOL_ERROR` / `COMPILER_FAILED` |
+| Output of the TypeScript compiler | 1 GiB | `TOOL_ERROR` / `COMPILER_FAILED` |
 | TypeScript packages of the project | 512 MiB and 20,000 entries | `UNSUPPORTED` / `UNSUPPORTED_COMPILER_VERSION` |
 | A `package.json` read in the search for the compiler | 1 MiB | `UNSUPPORTED` / `UNSUPPORTED_COMPILER_VERSION` |
 | Source files that are read | 64 MiB together | `INPUT_ERROR` / `INPUT_TOO_LARGE` |
@@ -475,16 +494,16 @@ Only the proof time is a setting.
 | Time of one replayed input | 0.25 s, then 1 s, 4 s and the rest of the 30 seconds; 256 MB of heap | The input has no result |
 | Replay container | 30 seconds, 512 MiB, 64 processes | Replay fails; `NOT_PROVED` or `INCONCLUSIVE` stays |
 | Replay container, with its creation, start and removal | The 30 seconds above count only the function. The rest has 120 seconds, and a removal 120; at most 270 seconds for one run | Replay fails; `NOT_PROVED` or `INCONCLUSIVE` stays |
-| One file of a bundle | 64 MiB; `receipt.json` 185 MiB | `EVIDENCE_WRITE_FAILED` |
-| Values and key names of the JSON files of a bundle | 8,000,000 values in `receipt.json`, 16,000,000 in another file, 80,000,000 together, 3,000,000 key names | `verify` leaves parts out; `reproduce`: a `bundle` difference |
-| All files of a bundle | 512 MiB. Reading such a bundle can need more than 512 MiB of memory. | `verify` leaves parts out, see below. `EVIDENCE_WRITE_FAILED` when that is not enough |
+| One file of a bundle | 64 MiB; a `.vpr` file and `map.json` 192 MiB; `invocations.json` 4 MiB; `receipt.json` 200 MiB | `EVIDENCE_WRITE_FAILED` |
+| Values and key names of the JSON files of a bundle | 8,500,000 values in `receipt.json`, 20,000,000 in a `map.json`, 16,000,000 in another file, 120,000,000 together, 3,000,000 key names | `verify` leaves parts out; `reproduce`: a `bundle` difference |
+| All files of a bundle | 512 MiB without the node comments of the programs, the maps, `resolved-contract.json` and `invocations.json`; 1,792 MiB with them. Reading such a bundle can need more memory than its size. | `verify` leaves parts out, see below. `EVIDENCE_WRITE_FAILED` when that is not enough |
 | Paths in a bundle | 100,000 files; 4,096 bytes for a path | `EVIDENCE_WRITE_FAILED` |
 
 The limit of work counts operations, not seconds, so it ends at the same place on every computer. Only very large contracts, or clauses that compute with numbers of many thousand digits, reach it. When the search for an input stops there, the target is `INCONCLUSIVE` / `PRECONDITION_INHABITATION_UNKNOWN`; make the preconditions smaller, or give an input in the witness file. A witness that needs more work than the limit is not used, and a message names it. A replay that cannot check all its inputs or results, and finds no violation, is `failed`. A result that is too much work for its postconditions is no violation of them; an access that the effects do not allow still is one. A bundle made before these limits existed can give `mismatch` in `reproduce` when its witness needs more work.
 
 ## Before you share a bundle
 
-**A bundle contains your source code.** Look through it before you send it to anyone. It reveals:
+**A bundle contains your source code.** Look through it before you send it to anyone. To pass on results without the source, send the file that `report` writes instead. A bundle reveals:
 
 - The full content of every project and dependency file that the compiler read, under `source/`.
 - The contents of `.json` files that the project names or links to. Keep secrets out of them.
@@ -498,6 +517,8 @@ The receipt (`receipt.json`) names the files of the project by their path from t
 
 Removing files from a bundle makes `reproduce` refuse it.
 
+`map.json` says which place of the source each line of a program comes from. A reader checks it against the other files of the bundle; only `reproduce`, which writes it again, finds a place that was moved inside the same file.
+
 ## Known problems
 
 - **More than about 300 `if` statements in a row**, or about 15 that each calculate with a `number`, can run out of time. A longer `--timeout-ms` or splitting the function can help.
@@ -506,6 +527,7 @@ Removing files from a bundle makes `reproduce` refuse it.
 - **Monorepo packages** that link to a sibling package cannot be checked from their own folder: the run ends with `TYPE_ERROR` or `INVALID_PROJECT`. Give `--project` a `tsconfig.json` in the root folder of the monorepo, whose own `include` contains the target, for example `"include": ["packages/*/src"]`; the paths in the contract file are then relative to the root. A root file with `"files": []` and only `references` does not work: the result is `TARGET_NOT_FOUND`.
 - **Many large targets** do not fit one receipt: about 8 targets that each read a record of 4,096 fields do, and each further one ends with `UNSUPPORTED_SYNTAX` before its proof. Small targets are still proved, wherever they stand in the contract file. Use several contract files.
 - **A function with more than about 15,000 field reads, field writes and divisions** ends with `UNSUPPORTED_SYNTAX`, because it would have more than 16 MiB in the receipt.
+- **`--timeout-ms` limits only the solver runs.** The analysis by the compiler has its own limit of 10 minutes, and each replayed input one of 30 seconds. A function of 8 KB with 1,000 `?:` nested in each other took 54 seconds in the compiler in one trial, only to end with `UNSUPPORTED_SYNTAX` for more than 200 nested levels.
 - **A source file of many megabytes** needs much memory and analysis time, because the compiler hands over the whole file. In trials with functions of 256 KiB each, a 5 MB file needed 3.2 GiB; a 10 MB file was stopped under a limit of 4 GiB and needed about 7 GiB without it, with no receipt under the limit; a 25 MB file needed 15 GiB and ended with `COMPILER_FAILED` for every target at the analysis time limit of 10 minutes. Split such a file.
 - **A run with very large results keeps less of them.** When all files of the bundle together would be over 512 MiB, `verify` leaves out, in this order and only as much as needed: the runs of `replay.json` files, the largest first; the middle of logs over 64 KiB; all but the first error and the counterexample of the results of failed proofs. It does the same when the JSON files would have too many values or key names. No status or reason changes. A replay that found a violation keeps the run that shows it; one that did not is then `failed`. A line of the target says what was left out, and `reproduce` answers `match` or `undecided` for such a target, as for a replay that did not finish. A `match` does not confirm the marks (`"cut": true`) or the lines about files that were cut: `reproduce` does not compare them.
 - **Judging the results of replay has no time limit of its own for a target.** Each result has 500,000 units of work. A witness file of 1 MiB with large postconditions can make this take tens of minutes; Ctrl-C ends the run.

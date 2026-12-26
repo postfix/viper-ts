@@ -5,10 +5,12 @@ import {
   type PropertyAccessExpression, type SourceFile,
 } from 'typescript/ast';
 import { serverFS, type FileSystemCallbacks } from 'typescript/fs';
+import { ruleOn } from '../lower/lower.ts';
 import { JsonInputError, loadSchema, parseProjectJson } from '../json.ts';
 import type { ValueType } from '../values.ts';
 import { covers } from './effects.ts';
 import { PADDING } from './precheck.ts';
+import { clientOptions, type CompilerStart } from '../confine.ts';
 import { watched } from './project.ts';
 import type { SourcePosition } from './snapshot.ts';
 import type { RecordType } from './records.ts';
@@ -141,7 +143,9 @@ function expressionOf(file: SourceFile, text: string): ParsedClause {
  * A compiler that crashes or passes the time limit gives a ProjectError with COMPILER_FAILED.
  * `limitMs` is the time left for the analysis of the run; without it, watched() gives the whole limit.
  */
-export async function parseClauses(clauses: Clause[], compiler?: string, limitMs?: number): Promise<Map<Clause, ParsedClause>> {
+export async function parseClauses(
+  clauses: Clause[], start: CompilerStart, compiler?: string, limitMs?: number,
+): Promise<Map<Clause, ParsedClause>> {
   const parsed = new Map<Clause, ParsedClause>();
   const files = new Map<string, { clause: Clause; text: string }>();
   for (const [i, clause] of clauses.entries()) {
@@ -162,7 +166,7 @@ export async function parseClauses(clauses: Clause[], compiler?: string, limitMs
     writeFile: serverFS.noop,
     removeFile: serverFS.noop,
   };
-  const api = new API({ cwd: '/', fs, runExternalCode: false, ...(compiler && { tsserverPath: compiler }) });
+  const api = new API({ cwd: '/', fs, runExternalCode: false, ...clientOptions(start, compiler) });
   await watched(api, async () => {
     const program = await api.createProgram([...files.keys()], { noLib: true, noResolve: true });
     for (const [name, { clause, text }] of files) {
@@ -170,7 +174,7 @@ export async function parseClauses(clauses: Clause[], compiler?: string, limitMs
       const errors = await program.getSyntacticDiagnostics(name);
       parsed.set(clause, errors.length > 0 ? { problem: `TS${errors[0]!.code}: ${errors[0]!.text}` } : expressionOf(file, text));
     }
-  }, limitMs);
+  }, limitMs, start.started);
   return parsed;
 }
 
@@ -293,7 +297,7 @@ export function checkClauses(
           reject(`${root} has no field ${field}`);
           return undefined;
         }
-        used.add('read-field');
+        used.add(ruleOn('read-field', member.type));
         return member.type;
       },
       call(node: CallExpression, depth: number) {

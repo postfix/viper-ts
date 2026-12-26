@@ -1,18 +1,19 @@
 // Repeats the run of a bundle and compares the two (design "`reproduce`"). A bundle can come from another
 // person: nothing in it chooses a program or an option, and nothing is written but into the temporary folder.
-import { mkdtemp, realpath, writeFile } from "node:fs/promises";
+import { LABEL } from "./evidence/redacted.ts";
+import { mkdtemp, realpath, writeFile, lstat, readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { setImmediate as turn } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import type { RunnerInput, RunnerRun } from "./backend/runner.ts";
-import { BundleError, MAX_FILE_BYTES, readBundle, type Bundle } from "./evidence/bundle.ts";
+import { BundleError, MAX_FILE_BYTES, MAX_RECEIPT_BYTES, MAX_RECEIPT_MARKS, readBundle, type Bundle } from "./evidence/bundle.ts";
 import { checkInput, fromFile, type FileInput } from "./evidence/input.ts";
 import type { replayTarget } from "./evidence/replay.ts";
 import { isLeftOutNote, isSearchNote, type Backend, type Diagnostic, type ReasonCode, type TargetResult, type Toolchain } from "./evidence/receipt.ts";
 import type { CallsSink } from "./analysis.ts";
 import { calleeRow, statusOf, type CallAt } from "./decision.ts";
-import { loadSchema, parseProjectJson, stableStringify, type ParseOptions } from "./json.ts";
+import { loadSchema, parseProjectJson, stableStringify, structureOf, type ParseOptions, parsePlainJson } from "./json.ts";
 import type { HostEnvironment } from "./process.ts";
 import { removeFolderOrName } from "./terminal.ts";
 import {
@@ -20,12 +21,13 @@ import {
   toolchainUsed, type LockFile,
 } from "./toolchain.ts";
 import type { CapabilityId } from "./frontend/capabilities.ts";
+import { invocationsDiffer, proofFor, type InvocationFile, type Repeat } from "./evidence/invocations.ts";
 import { verify, type Recorded, type VerifyOptions } from "./verify.ts";
 
 export interface Difference {
   // null outside `targets`.
   target: number | null;
-  item: "bundle" | "toolchain" | "replay" | "resource_limit" | "program" | "obligations" | "status" | "reasonCode" | "receipt";
+  item: "bundle" | "toolchain" | "replay" | "resource_limit" | "program" | "obligations" | "status" | "reasonCode" | "receipt" | "confinement";
 }
 
 type Item = Difference["item"];
@@ -34,7 +36,7 @@ type Item = Difference["item"];
 export type Calls = readonly (readonly CallAt[] | undefined)[];
 
 // Differences that come from this computer alone.
-const LOCAL: Item[] = ["toolchain", "replay", "resource_limit"];
+const LOCAL: Item[] = ["toolchain", "replay", "resource_limit", "confinement"];
 
 // Only a match confirms the evidence, so every other result has the exit code of an evidence error (§9 of the
 // spec).
@@ -233,8 +235,11 @@ async function compareTarget(
     !isDeepStrictEqual(identity, b.replay.executionIdentity));
   differ("replay", replay && !limit);
   differ("resource_limit", limit);
-  differ("program", !same(old("program.vpr"), now("program.vpr")) || !same(old("precondition.vpr"), now("precondition.vpr")));
-  differ("receipt", !isDeepStrictEqual(a.target, b.target) || !isDeepStrictEqual(a.claim, b.claim));
+  // The resolved contract follows from the claim, so another claim is the one difference of both.
+  const claimed = !isDeepStrictEqual(a.claim, b.claim);
+  differ("program", !same(old("program.vpr"), now("program.vpr")) || !same(old("precondition.vpr"), now("precondition.vpr")) ||
+    !same(old("map.json"), now("map.json")) || (!claimed && !same(old("resolved-contract.json"), now("resolved-contract.json"))));
+  differ("receipt", !isDeepStrictEqual(a.target, b.target) || claimed);
   // The sender chooses the recorded time limit, so what the repeat shows without regard to time is compared
   // also here: no limit makes PROVED from VIOLATION, and the recorded witnesses are tried first in every run.
   // Only the new run may find a violation or an input, because Silicon can suggest other ones.
@@ -299,8 +304,58 @@ async function compareTarget(
   return order(found);
 }
 
-const ORDER: Item[] = ["bundle", "replay", "resource_limit", "program", "obligations", "status", "reasonCode", "receipt"];
+const ORDER: Item[] = ["bundle", "replay", "resource_limit", "confinement", "program", "obligations", "status", "reasonCode", "receipt"];
 const order = (found: Set<Item>) => ORDER.filter((item) => found.has(item));
+
+// How the compiler ran on the sender's computer is the sender's statement: a repeat cannot show it. A repeat
+// confines under the rules of this computer, so a confined run that was recorded as unconfined is no difference.
+// A report that one side lacks differs like any other field.
+function confinementDifference(recorded: Bundle["receipt"]["confinement"], repeated: Bundle["receipt"]["confinement"]): "confinement" | "receipt" | null {
+  if (!recorded || !repeated) return recorded === repeated ? null : "receipt";
+  if (recorded.mode === "unconfined" && repeated.mode === "confined") return null;
+  return isDeepStrictEqual(recorded, repeated) ? null : "confinement";
+}
+
+// The targets whose replay finished in neither run: whether it got as far as its container depends on each computer.
+const unfinishedIn = (a: Bundle["receipt"], b: Bundle["receipt"]) => new Set(a.targets.flatMap(({ replay }, index) =>
+  (lacking(replay?.status) && lacking(b.targets[index]?.replay?.status) ? [index] : [])));
+
+const startsOf = ({ files }: Bundle) => readStrict<InvocationFile>(files.get("invocations.json"));
+
+async function startsDiffer(recorded: Bundle, repeated: Bundle, repeat: Repeat): Promise<boolean> {
+  const [a, b] = [recorded, repeated].map(({ files }) => files.has("invocations.json"));
+  if (!a || !b) return a !== b;
+  return invocationsDiffer((await startsOf(recorded))!, (await startsOf(repeated))!, repeat);
+}
+
+const otherEngine = (a: Bundle, b: Bundle) =>
+  !isDeepStrictEqual(a.receipt.toolchain.containerEngine, b.receipt.toolchain.containerEngine);
+
+// What no comparison of two runs covers, and no reader of the bundle could check against its own files. The
+// answer says it (doc/support.md).
+async function notCompared(recorded: Bundle, repeated: Bundle): Promise<string | undefined> {
+  const [a, b] = [await startsOf(recorded), await startsOf(repeated)];
+  if (!a || !b) return undefined;
+  const left = new Set<string>();
+  for (const { target, tool } of a.runs) {
+    if (tool === "container") {
+      const has = b.runs.some((one) => one.tool === tool && one.target === target);
+      if (!has && unfinishedIn(recorded.receipt, repeated.receipt).has(target!)) {
+        left.add(`the container start of targets/${target}, whose replay finished in neither run`);
+      }
+      if (otherEngine(recorded, repeated)) {
+        const none = repeated.receipt.toolchain.containerEngine === undefined;
+        left.add(`the container starts, as ${none ? "this repeat has no" : "this computer has another"} container engine`);
+      }
+      const record = read<{ cut?: true }>(recorded.files.get(`targets/${target}/replay.json`));
+      if (!record || record.cut) left.add(`the input of the container of targets/${target}, which is not saved whole`);
+    }
+    if (tool === "precondition" && !proofFor(b, target)) {
+      left.add(`the precondition start of targets/${target}, as this computer started no proof`);
+    }
+  }
+  return left.size > 0 ? `Not compared: ${[...left].join("; ")}` : undefined;
+}
 
 // Every difference between the recorded bundle and that of the repeated run.
 export async function differences(recorded: Bundle, repeated: Bundle, calls: Calls = []): Promise<Difference[]> {
@@ -314,12 +369,14 @@ export async function differences(recorded: Bundle, repeated: Bundle, calls: Cal
   const sources = recorded.source.size === repeated.source.size &&
     [...recorded.source].every(([path, bytes]) => repeated.source.get(path)?.equals(bytes));
   if (
-    a.scope !== b.scope || !isDeepStrictEqual(a.confinement, b.confinement) || !sources || !isDeepStrictEqual(recorded.links, repeated.links) || !isDeepStrictEqual(a.inputs, b.inputs) ||
+    a.scope !== b.scope || !sources || !isDeepStrictEqual(recorded.links, repeated.links) || !isDeepStrictEqual(a.inputs, b.inputs) ||
     !isDeepStrictEqual(spans(a.diagnostics), spans(b.diagnostics)) || a.targets.length !== b.targets.length ||
     ["contracts.json", "witnesses.json"].some((path) => !same(recorded.files.get(path), repeated.files.get(path)))
   ) {
     run.add("receipt");
   }
+  const confinement = confinementDifference(a.confinement, b.confinement);
+  if (confinement) run.add(confinement);
   for (const item of run) found.push({ target: null, item });
 
   const count = Math.min(a.targets.length, b.targets.length);
@@ -335,10 +392,24 @@ export async function differences(recorded: Bundle, repeated: Bundle, calls: Cal
     }
     return known;
   };
+  const replayDiffers = new Set<number>();
+  const limited = new Set<number>();
+  const programDiffers = new Set<number>();
   for (let index = 0; index < count; index++) {
     // A signal is handled from the event loop, so each target waits for one turn of it.
     await turn();
-    for (const item of await items(index)) found.push({ target: index, item });
+    for (const item of await items(index)) {
+      found.push({ target: index, item });
+      if (item === "replay") replayDiffers.add(index);
+      if (item === "resource_limit") limited.add(index);
+      if (item === "program") programDiffers.add(index);
+    }
+    // Which proofs and replays a caller has that its callees ended in one run follows from the callees.
+    if ([a, b].some(({ targets }) => endedByCallees(targets[index]!))) limited.add(index);
+  }
+  const repeat = { replayDiffers, limited, programDiffers, unfinished: unfinishedIn(a, b), otherEngine: otherEngine(recorded, repeated) };
+  if (a.schemaVersion !== 2 && !run.has("receipt") && await startsDiffer(recorded, repeated, repeat)) {
+    found.splice(run.size, 0, { target: null, item: "receipt" });
   }
   return found;
 }
@@ -368,16 +439,16 @@ export type ReproduceOutput =
   // It was not repeated: a tool failed, or this computer or the bundle cannot be handled.
   | { status: "TOOL_ERROR" | "UNSUPPORTED"; reasonCode: ReasonCode }
   // Only reproduce has this reason: no receipt is made for it.
-  | { status: "UNSUPPORTED"; reasonCode: "UNSUPPORTED_RECEIPT_VERSION"; message: string };
+  | { status: "UNSUPPORTED"; reasonCode: "UNSUPPORTED_RECEIPT_VERSION" | "REDACTED_REPORT"; message: string };
 
 interface Reproduced { output: ReproduceOutput; exitCode: 0 | 2 | 3 }
 
-function ended(found: Difference[]): Reproduced {
+function ended(found: Difference[], message?: string): Reproduced {
   const { result, exitCode } = resultOf(found);
   if (found.some(({ item }) => item === "bundle")) {
     return { output: { status: "TOOL_ERROR", reasonCode: "CORRUPT_EVIDENCE", result: "mismatch", differences: found }, exitCode: 3 };
   }
-  return { output: { result, differences: found }, exitCode };
+  return { output: { result, differences: found, ...(message !== undefined && { message }) }, exitCode };
 }
 const only = (item: Item) => ended([{ target: null, item }]);
 const failure = (reasonCode: ReasonCode): Reproduced => statusOf(reasonCode) === "UNSUPPORTED"
@@ -412,6 +483,31 @@ function recordedOf({ nonVacuity, replay, trace }: TargetResult, index: number, 
   };
 }
 
+const checkRedacted = loadSchema("redacted-report");
+// A report says less of each target than its receipt, so it is not longer than the longest receipt and has no
+// more values.
+const MAX_REDACTED_BYTES = MAX_RECEIPT_BYTES;
+// Its schema names each key that it may have, some tens of them, however long it is.
+const MAX_REDACTED_KEY_NAMES = 1_000;
+
+// Whether `path` is a redacted report, which has nothing to repeat (R-EVD-01). Anything else is left to the
+// reader of a bundle.
+async function isRedacted(path: string): Promise<boolean> {
+  try {
+    const found = await lstat(path);
+    if (!found.isFile() || found.size > MAX_REDACTED_BYTES) return false;
+    const bytes = await readFile(path);
+    // Before it is parsed, which no signal stops: what it costs grows with the values, and most of all with
+    // different key names, not with the bytes alone.
+    const names = new Set<string>();
+    if (structureOf(bytes, names, MAX_REDACTED_KEY_NAMES).marks > MAX_RECEIPT_MARKS || names.size > MAX_REDACTED_KEY_NAMES) return false;
+    parsePlainJson(bytes, { maxBytes: MAX_REDACTED_BYTES, validate: checkRedacted });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function reproduce(options: ReproduceOptions): Promise<Reproduced> {
   let lock: LockFile;
   try {
@@ -420,6 +516,9 @@ export async function reproduce(options: ReproduceOptions): Promise<Reproduced> 
   } catch (error) {
     if (error instanceof ToolError) return failure(error.reasonCode);
     throw error;
+  }
+  if (await isRedacted(options.bundle)) {
+    return { output: { status: "UNSUPPORTED", reasonCode: "REDACTED_REPORT", message: LABEL }, exitCode: 2 };
   }
   // Reading a bundle parses its JSON with the TypeScript package, which runs only once its hash is checked.
   const installed = await installedToolchain(lock, options);
@@ -485,6 +584,7 @@ export async function reproduce(options: ReproduceOptions): Promise<Reproduced> 
       ...(options.runner && { runner: options.runner }),
       ...(options.replay && { replay: options.replay }),
       skipProjectCompiler: true,
+      ...(receipt.schemaVersion === 2 && { receiptVersion: 2 as const }),
       saved: {
         projectPath,
         files: [...recorded.source].map(([path, bytes]) => ({ path, bytes })),
@@ -507,7 +607,7 @@ export async function reproduce(options: ReproduceOptions): Promise<Reproduced> 
       status === "TOOL_ERROR" && receipt.targets[index]?.status !== "TOOL_ERROR");
     if (broke) return failure(broke.reasonCode!);
     if (repeated.receipt.scope === "run" && repeated.receipt.status === "TOOL_ERROR") return failure(repeated.receipt.reasonCode!);
-    return ended(await differences(recorded, repeated, calls));
+    return ended(await differences(recorded, repeated, calls), await notCompared(recorded, repeated));
   } finally {
     // On a signal, the caller removes the folder around it.
     if (work !== undefined) removeFolderOrName(work);

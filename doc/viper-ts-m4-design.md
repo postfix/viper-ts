@@ -423,6 +423,8 @@ Both programs were proved, in 3.6 s and 3.8 s. With `result === old(b.value) + 3
 | `call` | `call.closed` | A call, used or dropped | `sec-function-calls` |
 | `import-function` | `call.closed` | A callee from another file | `sec-imports` |
 
+Each rule ID has one operand representation since then. `call` is the call with a `bigint` result; `call-boolean` and `call-number` are the others. Passing an argument has rules of its own, `argument`, `argument-boolean`, `argument-number` and `argument-record`, of `call.closed`, by the type of the argument.
+
 **Names.** Everything is numbered. No source name can give one of these: a source name always follows a letter, a number and `_`, or `m_`.
 
 | Part | Name |
@@ -586,6 +588,7 @@ A difference gives `TOOL_ERROR` / `RESULT_INCONSISTENT`: one of the two does not
 | The trace has a false invariant clause | `NOT_PROVED` / `INVARIANT_FALSE` |
 | The trace has a false `requires` clause at a call | `NOT_PROVED` / `CALL_PRECONDITION_FALSE` |
 | Neither, and every rejected obligation is a `contract_division`, also one in an invariant | `NOT_PROVED` / `CONTRACT_NOT_WELL_DEFINED`, as today |
+| Neither, and Z3 gave up on every check that failed (M1 design "How a status is chosen") | `INCONCLUSIVE` / `SOLVER_UNKNOWN` |
 | Neither, and another obligation is rejected | `NOT_PROVED` / `OBLIGATION_REJECTED`. The message adds for an invariant: "no tried input makes the clause false, so it may be true and too weak to prove". When the trace is `not_finished`, it also says that some inputs were not followed to their end. |
 | Neither, and the time ran out | `INCONCLUSIVE` / `TIMEOUT`, as today |
 
@@ -666,7 +669,7 @@ A missing `claim.invariants`, `claim.callees` or `trace` has a reason in `absent
 `validateReceipt` checks in addition:
 
 *   Each invariant clause has exactly one `invariant_entry` and one `invariant_kept`. `claim.invariants` is there exactly when `features` has `while` or `for`, and no two entries have one loop. Each loop lies inside `target.byteSpan`, and two loops are apart or one is inside the other.
-*   `claim.callees` is there exactly when `features` has `call`, and names no function twice. Each `target` is another target of this receipt with the same file and symbol, status `PROVED` and the same `contractSha256`. The callees have no cycle. With scope `run`, where the status of the run replaces the target's own, the status of the callee is not compared.
+*   `claim.callees` is there exactly when `features` has `call`, `call-boolean` or `call-number`, and names no function twice. Each `target` is another target of this receipt with the same file and symbol, status `PROVED` and the same `contractSha256`. The callees have no cycle. With scope `run`, where the status of the run replaces the target's own, the status of the callee is not compared.
 *   For each callee, the numbers of `call_effect` and `call_requires` are the number of its `call_transfer` times the number of its effects and of its preconditions. Each callee has at least one `call_transfer`.
 *   `INVARIANT_FALSE` and `CALL_PRECONDITION_FALSE` come with `trace.status` `clause_false`, the fitting `kind`, and a clause whose obligation is `REJECTED` or `UNKNOWN`. The input passes `checkInput`. `trace.first.span` is the loop of that clause or, for a call, the span of a `call_requires` obligation of that callee and clause.
 *   A target with a `CALLEE_*` reason, `INVALID_CALLEE` or `UNSUPPORTED_CALL` has no claim.
@@ -674,7 +677,7 @@ A missing `claim.invariants`, `claim.callees` or `trace` has a reason in `absent
 
 `checkTargets` in `bundle.ts` compares `claim.invariants` with `contracts.json`, and the hash and positions of the loops with the saved source.
 
-**The size of `receipt.json`.** A trace adds at most two long values, its input and its `state`, of 128 KiB each. They are counted with the long values of the run limits: the estimate of a target with `bigint` values has six of them in place of four, 768 KiB in place of 512 KiB, or 75 MiB for 100 targets in place of 50. The targets keep their 80 MiB, and the 30 MiB for the rest of the run stay. So `MAX_RECEIPT_BYTES` in `bundle.ts` becomes 185 MiB in place of 160. The 512 MiB for all files stay: `fit.ts` leaves out replay records, logs and results until the total fits. The rows of the claim, the obligations and the diagnostics in "What a run writes and keeps" stay; the row of the witnesses also names `trace.input` and `trace.first.state`.
+**The size of `receipt.json`.** A trace adds at most two long values, its input and its `state`, of 128 KiB each. They are counted with the long values of the run limits: the estimate of a target with `bigint` values has six of them in place of four, 768 KiB in place of 512 KiB, or 75 MiB for 100 targets in place of 50. The targets keep their 80 MiB, and the 30 MiB for the rest of the run stay. So `MAX_RECEIPT_BYTES` in `bundle.ts` becomes 185 MiB in place of 160. Receipt version 3 adds obligations and raises it to 200 MiB, and raises the limit for all files of a bundle ([evidence design](viper-ts-evidence-design.md#limits)). The 512 MiB for all files stay: `fit.ts` leaves out replay records, logs and results until the total fits. The rows of the claim, the obligations and the diagnostics in "What a run writes and keeps" stay; the row of the witnesses also names `trace.input` and `trace.first.state`.
 
 **The other limits of a bundle** do not change. M4 writes no new file for a target, so there are at most nine, `NAMED` in `receipt.ts`, `MAX_BUNDLE_FILES` and the steps of `fit.ts` stay as they are. The compiled files of imported modules are not saved; `executionIdentity.files` has their hashes, and `reproduce` makes them again from the saved source.
 
@@ -691,7 +694,7 @@ A missing `claim.invariants`, `claim.callees` or `trace` has a reason in `absent
 
 `control.loop` and `call.closed` are closed until their rules are qualified, by the procedure of M2. `CapabilityId`, `rules.schema.json`, `qualification.schema.json` (six capabilities), `FOLDERS` and `references` in `tests/unit/helpers/qualification.ts`, and `ALL_CAPABILITIES` in `helpers/gates.ts` learn them. While a gate is closed, a target that needs it ends with `UNSUPPORTED_SYNTAX`, at the first loop or call. It shows no reason that only an open gate can give: no `MISSING_INVARIANT`, no `UNSUPPORTED_CALL` and no `INVALID_CONTRACT` of an invariant. Other refused syntax is still listed behind the message of the gate. An entry in `invariants` needs the gate of loops too. While `call.closed` is closed, no name of a callee is looked up. Both gates are independent: a loop needs only the first.
 
-`FOLDERS`: `while` has `statements/while`; `for` has `statements/for`; `call` has `expressions/call` and `statements/function`; `import-function` has `module-code`.
+`FOLDERS`: `while` has `statements/while`; `for` has `statements/for`; `call` has `expressions/call` and `statements/function`; `argument` has `expressions/call`; `import-function` has `module-code`.
 
 Every change to `src/` needs the recorded runs of all rules again.
 

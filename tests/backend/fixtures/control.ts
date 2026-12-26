@@ -118,6 +118,13 @@ export const CASES: Case[] = [
   one('true-call-number', `export function g(x: number): number { return x; }
     export function f(x: number): number { return g(x); }`,
   [{ symbol: 'g', requires: ['x === x'], ensures: ['result === x'] }], {}, ['x'], [[2.5]]),
+  one('true-call-flag', `export function pick(p: boolean): bigint { return p ? 1n : 2n; }
+    export function f(p: boolean): bigint { return pick(p); }`,
+  [{ symbol: 'pick', ensures: ['result === (p ? 1n : 2n)'] }], {}, ['p'], [[true], [false]]),
+  // A callee with a boolean result, for the rule call-boolean.
+  one('call-boolean-result', `export function g(p: boolean): boolean { return !p; }
+    export function f(p: boolean): boolean { return g(p); }`,
+  [{ symbol: 'g', ensures: ['result === !p'] }], {}, ['p'], [[true], [false]]),
   // A record without a modeled field, which a loop assigns and a callee takes.
   one('record-without-fields', `export function kept(t: { tag: bigint }): bigint { return 1n; }
     export function f(n: bigint): bigint {

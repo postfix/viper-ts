@@ -5,9 +5,11 @@
   "additionalProperties": false,
   "required": ["schemaVersion", "obligations"],
   "properties": {
-    "schemaVersion": { "const": 2 },
+    "schemaVersion": { "enum": [2, 3] },
     "obligations": { "type": "array", "items": { "$ref": "#/definitions/obligation" } }
   },
+  "if": { "type": "object", "properties": { "schemaVersion": { "const": 2 } } },
+  "then": { "type": "object", "properties": { "obligations": { "type": "array", "items": { "type": "object", "not": { "type": "object", "required": ["gaveUp"] } } } } },
   "definitions": {
     "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
     "absent": { "type": "object", "additionalProperties": { "type": "string", "minLength": 1 } },
@@ -81,7 +83,7 @@
       "required": ["id", "kind", "sourceSpan", "silverSpan", "state", "origin", "sourceSha256"],
       "properties": {
         "id": { "type": "string" },
-        "kind": { "enum": ["postcondition", "frame", "permission_return", "read_effect", "write_effect", "source_division", "contract_division", "invariant_entry", "invariant_kept", "loop_permission_entry", "loop_permission_kept", "loop_frame_entry", "loop_frame_kept", "call_effect", "call_requires", "call_transfer"] },
+        "kind": { "enum": ["postcondition", "frame", "permission_return", "read_effect", "write_effect", "source_division", "contract_division", "invariant_entry", "invariant_kept", "loop_permission_entry", "loop_permission_kept", "loop_frame_entry", "loop_frame_kept", "call_effect", "call_requires", "call_transfer", "well_formed", "precondition_admission", "closure_member", "closure_callee"] },
         "clauseId": { "type": "string" },
         "callee": {
           "type": "object",
@@ -93,33 +95,43 @@
         "silverSpan": { "$ref": "#/definitions/viperPosition" },
         "state": { "enum": ["PROVED", "REJECTED", "UNKNOWN", "NOT_RUN", "UNSUPPORTED"] },
         "diagnostic": { "type": "string", "minLength": 1 },
+        "gaveUp": { "const": true },
         "origin": { "enum": ["source", "contract"] },
         "sourceSha256": { "$ref": "#/definitions/sha256" },
-        "nodeId": { "type": "string", "minLength": 1 },
+        "nodeId": { "type": "string", "pattern": "^program\\.vpr:[0-9a-z]+$" },
         "absent": { "$ref": "#/definitions/absent" }
       },
       "allOf": [
         {
-          "if": { "type": "object", "properties": { "kind": { "enum": ["source_division", "read_effect", "write_effect", "loop_permission_entry", "loop_permission_kept", "loop_frame_entry", "loop_frame_kept", "call_effect", "call_requires", "call_transfer"] } } },
+          "if": { "type": "object", "properties": { "kind": { "enum": ["source_division", "read_effect", "write_effect", "loop_permission_entry", "loop_permission_kept", "loop_frame_entry", "loop_frame_kept", "call_effect", "call_requires", "call_transfer", "closure_member", "closure_callee"] } } },
           "then": { "type": "object", "properties": { "origin": { "const": "source" } }, "not": { "type": "object", "required": ["clauseId"] } },
-          "else": { "type": "object", "required": ["clauseId"], "properties": { "origin": { "const": "contract" } } }
+          "else": {
+            "type": "object",
+            "if": { "type": "object", "properties": { "kind": { "const": "precondition_admission" } } },
+            "then": { "type": "object", "not": { "type": "object", "required": ["clauseId"] } },
+            "else": { "type": "object", "required": ["clauseId"], "properties": { "origin": { "const": "contract" } } }
+          }
         },
         {
           "if": { "type": "object", "properties": { "kind": { "enum": ["call_effect", "call_requires"] } } },
           "then": { "type": "object", "required": ["callee"], "properties": { "callee": { "type": "object", "required": ["id"] } } }
         },
         {
-          "if": { "type": "object", "properties": { "kind": { "const": "call_transfer" } } },
+          "if": { "type": "object", "properties": { "kind": { "enum": ["call_transfer", "closure_callee"] } } },
           "then": { "type": "object", "required": ["callee"], "properties": { "callee": { "type": "object", "not": { "type": "object", "required": ["id"] } } } }
         },
         {
-          "if": { "type": "object", "properties": { "kind": { "not": { "enum": ["call_effect", "call_requires", "call_transfer"] } } } },
+          "if": { "type": "object", "properties": { "kind": { "not": { "enum": ["call_effect", "call_requires", "call_transfer", "closure_callee"] } } } },
           "then": { "type": "object", "not": { "type": "object", "required": ["callee"] } }
         },
         {
           "if": { "type": "object", "properties": { "state": { "enum": ["PROVED", "NOT_RUN"] } } },
           "then": { "type": "object", "not": { "type": "object", "required": ["diagnostic"] } },
           "else": { "type": "object", "required": ["diagnostic"] }
+        },
+        {
+          "if": { "type": "object", "required": ["gaveUp"] },
+          "then": { "type": "object", "properties": { "state": { "const": "UNKNOWN" } } }
         }
       ]
     }

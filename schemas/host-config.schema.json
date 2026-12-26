@@ -9,6 +9,8 @@
     "javaPath": { "$ref": "#/definitions/path" },
     "runnerJarPath": { "$ref": "#/definitions/path" },
     "z3Path": { "$ref": "#/definitions/path" },
+    "confinePath": { "$ref": "#/definitions/path" },
+    "allowUnconfinedCompiler": { "type": "boolean" },
     "containerPath": { "$ref": "#/definitions/path" },
     "containerEngine": { "enum": ["podman", "docker"] },
     "externalRoots": {

@@ -2,8 +2,9 @@
 import { setImmediate } from "node:timers/promises";
 import { openProject } from "../../../../src/frontend/project.ts";
 import { onInterrupt } from "../../../../src/process.ts";
+import { DIRECT } from "../../../../src/confine.ts";
 
-const project = await openProject({ projectFile: process.argv[2]!, projectCompiler: "skip" });
+const project = await openProject({ projectFile: process.argv[2]!, projectCompiler: "skip", start: DIRECT });
 // Runs before the project's own cleanup, and holds the end back until the caller could have run.
 onInterrupt(async () => {
   for (let turn = 0; turn < 5; turn++) await setImmediate();

@@ -1,4 +1,5 @@
 // Opens a project with the approved compiler and finds its targets (design "Scope" and "Compiler options and errors").
+import { readdirSync, readFileSync } from "node:fs";
 import { once } from "node:events";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { ChildProcess } from "node:child_process";
@@ -19,9 +20,10 @@ import { stableStringify } from "../json.ts";
 import { isInterrupted, onInterrupt } from "../process.ts";
 import { installedPrograms, type Pin } from "../toolchain.ts";
 import { checkProjectCompiler, CompilerError } from "./compiler.ts";
+import { clientOptions, type CompilerStart } from "../confine.ts";
 import { crashesCompiler } from "./precheck.ts";
 import { replacements, exportsValue } from "./replaced.ts";
-import { createTree, type Tree } from "../cgroup.ts";
+import { createTree, procIsOwn, type Tree } from "../cgroup.ts";
 import { kernelPath, shortPath, SnapshotError, SourceSnapshot, unsaveablePath, type SavedSource } from "./snapshot.ts";
 
 export type ProjectReasonCode =
@@ -116,6 +118,11 @@ export interface OpenOptions {
   // The approved TypeScript. "skip" is only for reproduce, whose saved source has no typescript
   // package. The command line of verify must never be able to reach it.
   projectCompiler: Pin | "skip";
+  // How the compiler is started (R-SEC-03).
+  start: CompilerStart;
+  // The limits on what the compiler writes and on its threads. Only tests pass others.
+  outputLimitBytes?: number;
+  threadLimit?: number;
   // The roots outside the project that the host approved (R-SEC-02), as real paths. With `source`, those that the
   // bundle names count instead.
   externalRoots?: readonly string[];
@@ -617,6 +624,88 @@ const ANALYSIS_LIMIT_MS = 10 * 60_000;
 const POLL_MS = 1000;
 // Design limit "Memory for the compiler" (R-SEC-03).
 const COMPILER_MEMORY_BYTES = 4 * 1024 * 1024 * 1024;
+// Far more than the compiler makes. Each thread holds memory of the kernel.
+const COMPILER_THREADS = 4096;
+// How often its memory and threads are looked at. A compiler takes some hundred megabytes in that time.
+const INSPECT_MS = 100;
+// How long /proc may not show the memory of a running compiler. A compiler that is ending shows none for a
+// moment before it is a zombie; the next look then ends one that stays so.
+const UNSEEN_MS = INSPECT_MS / 2;
+
+// The fields of a status file of /proc that the watch needs.
+const statusField = (status: string, name: string) => {
+  const value = new RegExp(`^${name}:\\s*(\\d+)`, "m").exec(status)?.[1];
+  return value === undefined ? undefined : Number(value);
+};
+
+// The kernel's mark of a thread that has begun to exit (PF_EXITING in include/linux/sched.h).
+const PF_EXITING = 0x4;
+const SIGKILL_PENDING = 1n << 8n;
+
+// Whether every thread of a process is ending: it has begun to exit, has ended, or has a SIGKILL that it has not
+// taken yet, as the other threads of an exiting process do. Such a process shows no memory on its way to the end,
+// however long that takes on a loaded computer. No, where the threads cannot be looked at.
+function ending(pid: number): boolean {
+  try {
+    const tasks = readdirSync(`/proc/${pid}/task`);
+    // A list with no thread tells nothing.
+    return tasks.length > 0 && tasks.every((task) => {
+      const stat = readFileSync(`/proc/${pid}/task/${task}/stat`, "utf8");
+      // The state follows the name, which is in parentheses and can hold any character. The flags are 6 fields on.
+      const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+      if (/[ZX]/.test(fields[0]!) || (Number(fields[6]) & PF_EXITING) !== 0) return true;
+      const pending = /^SigPnd:\s*([0-9a-f]+)$/m.exec(readFileSync(`/proc/${pid}/task/${task}/status`, "utf8"))?.[1];
+      return pending !== undefined && (BigInt(`0x${pending}`) & SIGKILL_PENDING) !== 0n;
+    });
+  } catch {
+    return false;
+  }
+}
+
+// Each call looks at a compiler once: its memory and threads, or nothing once it has ended. `unseen` says why
+// its memory has not been seen for UNSEEN_MS while it runs, such as after its main thread has ended.
+export function compilerView(pid: number) {
+  let since: number | undefined;
+  return (): { bytes?: number; threads?: number; unseen?: string } => {
+    let threads: number | undefined;
+    let why: string;
+    try {
+      const status = readFileSync(`/proc/${pid}/status`, "utf8");
+      const resident = statusField(status, "VmRSS");
+      const swapped = statusField(status, "VmSwap");
+      threads = statusField(status, "Threads");
+      if (resident !== undefined && swapped !== undefined && threads !== undefined) {
+        since = undefined;
+        return { bytes: (resident + swapped) * 1024, threads };
+      }
+      // A zombie with one thread has ended. With others, only its main thread has.
+      const zombie = /^State:\s*[ZX]/m.test(status);
+      if (zombie && threads === 1) return {};
+      why = zombie ? "its main thread has ended and others run" : "the proc file system does not show its memory";
+    } catch (error) {
+      const { code } = error as NodeJS.ErrnoException;
+      // Ended and reaped.
+      if (code === "ENOENT" || code === "ESRCH") return {};
+      why = `its status in the proc file system cannot be read (${code})`;
+    }
+    if (ending(pid)) {
+      since = undefined;
+      return { threads };
+    }
+    since ??= performance.now();
+    return performance.now() - since < UNSEEN_MS ? { threads } : { threads, unseen: why };
+  };
+}
+
+// Why this computer does not show the memory of a process, or nothing where it does.
+function memoryHidden(): string | undefined {
+  if (!procIsOwn()) return "the proc file system cannot be read, or shows another PID namespace";
+  const status = readFileSync("/proc/self/status", "utf8");
+  return ["VmRSS", "VmSwap", "Threads"].some((name) => statusField(status, name) === undefined)
+    ? "the proc file system does not show the memory of a process" : undefined;
+}
+// Design limit "Output of the compiler": the client sets none of its own.
+const COMPILER_OUTPUT_BYTES = 1024 * 1024 * 1024;
 
 // The API client does not show its process. The package is pinned by hash, so its fields are fixed.
 interface Client {
@@ -634,14 +723,40 @@ const hasReason = (error: unknown) => error instanceof Error && "reasonCode" in 
 
 // A compiler that has died during a request never answers it, so each use of the compiler waits
 // for its process and for the time limit too. Only the time inside run() counts.
-function watch(api: API, limitMs: number, quoted = true, memoryLimitBytes = COMPILER_MEMORY_BYTES) {
+function watch(
+  api: API, limitMs: number, quoted = true, memoryLimitBytes = COMPILER_MEMORY_BYTES, outputLimitBytes = COMPILER_OUTPUT_BYTES,
+  threadLimit = COMPILER_THREADS, started?: CompilerStart["started"],
+) {
   const client = (api as unknown as { client: Client }).client;
   let left = limitMs;
   let failure: ProjectError | undefined;
   // The group that holds the compiler under its memory limit, where the computer allows one.
   let tree: Tree | undefined;
   let outOfMemory = false;
+  let tooManyThreads = false;
+  let watching: NodeJS.Timeout | undefined;
+  // Whether the kernel keeps the compiler to memoryLimitBytes. Then the watch of its memory is not needed.
+  let held = false;
+  let unwatched: string | undefined;
+  let written = 0;
+  // Ends the compiler at the output limit.
+  const count = (data: Buffer) => {
+    written += data.length;
+    if (written > outputLimitBytes) client.process?.kill("SIGKILL");
+  };
+  // Where no cgroup holds the compiler, no limit of the kernel keeps it to memoryLimitBytes: the one on its data
+  // lets memory that is mapped over a reservation pass, which is how the compiler takes its own.
+  const inspect = (view: ReturnType<typeof compilerView>) => {
+    const { bytes = 0, threads = 0, unseen } = view();
+    const over = !held && bytes > memoryLimitBytes;
+    const many = threads > threadLimit;
+    outOfMemory ||= over;
+    tooManyThreads ||= many;
+    if (!held) unwatched ??= unseen;
+    if (over || many || unwatched !== undefined) client.process?.kill("SIGKILL");
+  };
   const release = () => {
+    clearInterval(watching);
     outOfMemory ||= tree?.close().memoryLimitReached === true;
     tree = undefined;
   };
@@ -649,13 +764,33 @@ function watch(api: API, limitMs: number, quoted = true, memoryLimitBytes = COMP
   async function limit(): Promise<void> {
     if (client.process !== undefined) return;
     // Before the compiler starts: the memory controller can be turned on only while nothing else runs.
-    const made = createTree(undefined, memoryLimitBytes);
-    if (made.way !== "proc") tree = made;
-    await client.connect();
-    const { pid } = client.process!;
-    if (tree === undefined || pid === undefined) return;
+    let made: Tree | undefined;
+    let hidden: string | undefined;
     try {
-      made.adopt(pid);
+      hidden = memoryHidden();
+      made = createTree(undefined, memoryLimitBytes);
+    } catch (error) {
+      hidden ??= (error as Error).message;
+    }
+    // Without the limit of a cgroup, the watch is all that bounds the memory: no compiler runs without it.
+    if (hidden !== undefined && !made?.memory) {
+      made?.close();
+      throw new ProjectError("COMPILER_FAILED", `TypeScript failed: the compiler process was not started: ${hidden}, ` +
+        "and no cgroup with a memory limit can be made");
+    }
+    if (made !== undefined && made.way !== "proc") tree = made;
+    await client.connect();
+    // The library builds the arguments and keeps them only here.
+    started?.(client.process!.spawnargs.slice(1));
+    client.process!.stdout!.on("data", count);
+    const { pid } = client.process!;
+    if (pid === undefined) return;
+    // Where /proc shows the IDs of another PID namespace, it would show another process.
+    if (hidden === undefined) watching = setInterval(inspect, INSPECT_MS, compilerView(pid)).unref();
+    if (tree === undefined) return;
+    try {
+      tree.adopt(pid);
+      held = tree.memory;
     } catch {
       // Such as a compiler that has ended already, which the work then reports.
     }
@@ -672,7 +807,10 @@ function watch(api: API, limitMs: number, quoted = true, memoryLimitBytes = COMP
   const fail = (why: string) => {
     if (ended()) release();
     failure ??= new ProjectError("COMPILER_FAILED",
-      `TypeScript failed: ${outOfMemory ? "the compiler process reached its memory limit" : why}`);
+      `TypeScript failed: ${outOfMemory ? "the compiler process reached its memory limit"
+        : unwatched !== undefined ? `the memory limit of the compiler process cannot be kept: ${unwatched}`
+        : tooManyThreads ? `the compiler process made more than ${threadLimit} threads`
+        : written > outputLimitBytes ? `the compiler wrote more than ${outputLimitBytes} bytes` : why}`);
     void stop();
     return failure;
   };
@@ -731,8 +869,10 @@ function watch(api: API, limitMs: number, quoted = true, memoryLimitBytes = COMP
 // COMPILER_FAILED when the compiler dies or the limit passes. The client is closed afterwards.
 // An error that carries its own reasonCode passes through. No project root is known here, so
 // the compiler's text, which can name any folder, is left out.
-export async function watched<T>(api: API, work: () => Promise<T>, limitMs = ANALYSIS_LIMIT_MS): Promise<T> {
-  const compiler = watch(api, limitMs, false);
+export async function watched<T>(
+  api: API, work: () => Promise<T>, limitMs = ANALYSIS_LIMIT_MS, started?: CompilerStart["started"],
+): Promise<T> {
+  const compiler = watch(api, limitMs, false, undefined, undefined, undefined, started);
   try {
     return await compiler.run(work);
   } finally {
@@ -793,11 +933,12 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
   const api = new API({
     cwd: snapshot.root,
     fs: snapshot.callbacks,
-    tsserverPath: options.compiler ?? join(approved, "lib", "tsc"),
+    ...clientOptions(options.start, options.compiler ?? join(approved, "lib", "tsc")),
     // The project must not start programs through its configuration.
     runExternalCode: false,
   });
-  const compiler = watch(api, options.analysisLimitMs ?? ANALYSIS_LIMIT_MS, true, options.memoryLimitBytes);
+  const compiler = watch(api, options.analysisLimitMs ?? ANALYSIS_LIMIT_MS, true, options.memoryLimitBytes, options.outputLimitBytes,
+    options.threadLimit, options.start.started);
   // Once for each file of a project: a run asks again for each function that a caller calls in it.
   const emits = new Map<Project["program"], Map<string, Promise<Emitted>>>();
   const verdicts = new Map<string, Promise<string | undefined>>();

@@ -39,7 +39,7 @@ const divides = (rule: Rule) => rule.syntax === '/' || rule.syntax === '%';
 
 function write(rule: Rule, operands: string[]): string {
   if (operands.length === 1) return `${rule.syntax}(${operands[0]})`;
-  if (rule.id === 'conditional') return `(${operands[0]}) ? (${operands[1]}) : (${operands[2]})`;
+  if (rule.id.startsWith('conditional')) return `(${operands[0]}) ? (${operands[1]}) : (${operands[2]})`;
   return `(${operands[0]}) ${rule.syntax} (${operands[1]})`;
 }
 
@@ -62,13 +62,13 @@ const groups: Group[] = rules.filter((rule) => rule.signatures.length > 0).flatM
       other.signatures.some((s) => JSON.stringify(s) === JSON.stringify(signature)));
     const replace = (operands: string[]): string => {
       if (operands.length === 1) return operands[0]!;
-      if (rule.id === 'conditional') return write(rule, [operands[0]!, operands[2]!, operands[1]!]);
+      if (rule.id.startsWith('conditional')) return write(rule, [operands[0]!, operands[2]!, operands[1]!]);
       return write(next!, operands);
     };
     const all = combinations(signature.operands);
     // Node has no result for a zero divisor.
     const nonZero = (list: string[][], dividing: boolean) => list.filter((operands) => !(dividing && operands[1] === '0n'));
-    const unary = signature.operands.length === 1 || rule.id === 'conditional';
+    const unary = signature.operands.length === 1 || rule.id.startsWith('conditional');
     return {
       name,
       right: nonZero(all, divides(rule)).map((o) => claim(write(rule, o), node(write(rule, o)))),
@@ -82,7 +82,7 @@ const groups: Group[] = rules.filter((rule) => rule.signatures.length > 0).flatM
 // signature, the claims and the same with the wrong rule.
 const RECORD_CASES: [string, [string, string][]][] = [
   ['read-field', [['a.v', 'a.w'], ['a.w', 'a.v'], ['b.v', 'b.w'], ['b.w', 'b.v']]],
-  ['read-field', [['a.o', 'a.q'], ['a.q', 'a.o'], ['b.o', 'b.q'], ['b.q', 'b.o']]],
+  ['read-field-boolean', [['a.o', 'a.q'], ['a.q', 'a.o'], ['b.o', 'b.q'], ['b.q', 'b.o']]],
   ['equal-record', [['a === b', 'a !== b'], ['b === a', 'b !== a'], ['a === a', 'a !== a']]],
   ['not-equal-record', [['a !== b', 'a === b'], ['b !== a', 'b === a'], ['a !== a', 'a === a']]],
   ['conditional-record', [['(p ? a : b) === a', '(p ? b : a) === a'], ['(p ? a : b).v', '(p ? b : a).v']]],

@@ -9,7 +9,9 @@ export interface Requirement {
   /** The demands of the requirement that no linked test shows, built or not. */
   open?: string;
 }
-export interface Traceability { schemaVersion: 1; requirements: Requirement[] }
+/** A demand of the spec that has no requirement ID. */
+export interface Sentence { sentence: string; tests: Reference[]; open?: string }
+export interface Traceability { schemaVersion: 1; requirements: Requirement[]; sentences: Sentence[] }
 export interface Inputs {
   traceability: Traceability;
   spec: string;
@@ -75,17 +77,24 @@ export function problems({ traceability, spec, design, rules, cases }: Inputs): 
     if (!sources.has(file)) sources.set(file, existsSync(new URL(file, root)) ? read(file).toString() : null);
     return sources.get(file)!;
   };
+  const link = (of: string, tests: Reference[]) => {
+    for (const { file, test } of tests) {
+      const text = source(file);
+      if (text === null) found.push(`${of}: no test file ${file}`);
+      else if (!names(text, rules, test)) found.push(`${of}: no test "${test}" in ${file}`);
+    }
+  };
   for (const [i, { id, tests, open, ...entry }] of entries.entries()) {
     if (!required.includes(id)) found.push(`${id} is no requirement of the spec`);
     if (entries.findIndex((one) => one.id === id) !== i) found.push(`${id} stands twice`);
     if (listed.includes(id) && open === undefined) found.push(`${id}: the design lists it as not built, and it has no open`);
     for (const rule of entry.rules) if (!rules.includes(rule)) found.push(`${id}: no rule ${rule}`);
     for (const one of entry.cases) if (!known.has(one)) found.push(`${id}: no case ${one}`);
-    for (const { file, test } of tests) {
-      const text = source(file);
-      if (text === null) found.push(`${id}: no test file ${file}`);
-      else if (!names(text, rules, test)) found.push(`${id}: no test "${test}" in ${file}`);
-    }
+    link(id, tests);
+  }
+  for (const { sentence, tests } of traceability.sentences) {
+    if (!spec.includes(sentence)) found.push(`the spec has no sentence "${sentence}"`);
+    link(sentence, tests);
   }
 
   const ruled = new Set(entries.flatMap((one) => one.rules));

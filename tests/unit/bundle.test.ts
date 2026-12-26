@@ -1,4 +1,5 @@
-import { assumptionsOf, explainObligation, explained, obligationsFile } from "../../src/evidence/receipt.ts";
+import { assumptionsOf, contractDigestOf, PERMISSION_POLICY, explainObligation, explained, obligationsFile } from "../../src/evidence/receipt.ts";
+import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
@@ -9,10 +10,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import {
-  BundleError, filesBelow, pathsProblem, readBundle, writeBundle, type BundleContents, type Links, type SnapshotContents,
-} from "../../src/evidence/bundle.ts";
+import { BundleError, filesBelow, pathsProblem, readBundle, writeBundle, type BundleContents, type Links, type SnapshotContents, checkContent, checkSizes, contentBytes, valueCounter } from "../../src/evidence/bundle.ts";
 import { fileListDigest, sha256 } from "../../src/hash.ts";
+import { HANG_MS } from "./helpers/hang.ts";
 
 const root = mkdtempSync(join(tmpdir(), "viper-ts-bundle-"));
 after(() => rmSync(root, { recursive: true, force: true }));
@@ -25,7 +25,7 @@ const saved = (path: string, text: string) => ({ path, bytes: Buffer.from(text),
 function contents(): BundleContents {
   return {
     receipt: explained({
-      schemaVersion: 2, requestId: "0f8fad5b-d9cb-469f-a165-70867728950e",
+      schemaVersion: 3, requestId: "0f8fad5b-d9cb-469f-a165-70867728950e",
       status: "INPUT_ERROR", reasonCode: "TYPE_ERROR", diagnostics: [], scope: "run",
       inputs: {}, options: { timeoutMs: 60000 }, toolchain: { frontend: "0.1.0" },
       targets: [{
@@ -209,7 +209,7 @@ test("a signal that arrives with the last file written leaves no folder", async 
     await writeBundle(${JSON.stringify(join(parent, "run"))}, input);
     console.log("answered");
   `;
-  const child = spawn(process.execPath, ["--input-type=module", "--eval", script], { timeout: 60_000 });
+  const child = spawn(process.execPath, ["--input-type=module", "--eval", script], { timeout: HANG_MS });
   let output = "";
   child.stdout.on("data", (data) => (output += data));
   assert.deepEqual(await once(child, "close"), [143, null]);
@@ -237,7 +237,7 @@ test("writeBundle does not start after a signal, also while an earlier cleanup s
     setInterval(() => {}, 1000);
     process.kill(process.pid, "SIGTERM");
   `;
-  const child = spawn(process.execPath, ["--input-type=module", "--eval", script], { timeout: 20000 });
+  const child = spawn(process.execPath, ["--input-type=module", "--eval", script], { timeout: HANG_MS });
   let output = "";
   child.stdout.on("data", (data) => (output += data));
   assert.deepEqual(await once(child, "close"), [143, null]);
@@ -316,8 +316,8 @@ test("writeBundle counts receipt.json in the total", async () => {
   const large = new Uint8Array(64 * MiB);
   const parent = folder();
   const input = contents();
-  // Exactly the limit without the receipt.
-  input.files = NAMES.slice(0, 8).map((path) => ({ path, bytes: large }));
+  // Exactly the limit without the receipt, with the room for what version 3 adds to it.
+  input.files = [...NAMES.slice(0, 8).map((path) => ({ path, bytes: large })), { path: NAMES[8]!, bytes: large.subarray(0, 15 * MiB) }];
   delete input.source;
   await assert.rejects(writeBundle(join(parent, "run"), input), code("EVIDENCE_WRITE_FAILED"));
   assert.deepEqual(listing(parent), []);
@@ -637,8 +637,47 @@ test("a bundle holds at most 100,000 saved files, and the writer and the listing
 
 const EFFECT = { id: "effects[0]", root: "a", field: "value", mode: "write" as const };
 
+// The map of a made-up target without a program: one node on line 1, which has every obligation.
+const mapOf = (contracts: Buffer, obligations: { id: string }[]) => Buffer.from(JSON.stringify({
+  schemaVersion: 1, sources: [{ file: "contracts.json", sha256: sha256(contracts) }], origins: ["0 0 1 0 1 contract ensures"],
+  members: [], programs: { "program.vpr": [["1 0", ...obligations.map(({ id }) => id)].join(" ")] },
+}));
+
+// The resolved-contract.json of a made-up target, from its claim.
+function resolvedOf({ receipt }: { receipt: BundleContents["receipt"] }) {
+  const { target, claim } = receipt.targets[0]!;
+  const span = { file: "contracts.json", startByte: 0, endByte: 1, startUtf16: 0, endUtf16: 1 };
+  const resolved = (clauses: { id: string; text: string }[]) => clauses.map((clause) => ({ ...clause, span, expression: "true:boolean" }));
+  return Buffer.from(JSON.stringify({
+    schemaVersion: 1, target: { file: target.relativePath, symbol: target.symbol }, contractSha256: contractDigestOf(claim!),
+    clauses: resolved([...claim!.preconditions, ...claim!.postconditions]),
+    loops: (claim!.invariants ?? []).map(({ id, loop, clauses }) => ({ id, loop, clauses: resolved(clauses) })),
+    inputDomain: claim!.inputDomain, effects: claim!.effects.map((effect) => ({ ...effect, span })),
+    features: claim!.features, assumptions: claim!.assumptions, callees: claim!.callees ?? [],
+  }));
+}
+
+const withResolved = (contents: BundleContents): BundleContents => ({
+  ...contents, files: [...contents.files, { path: "targets/0/resolved-contract.json", bytes: resolvedOf(contents) }],
+});
+
+// The obligations that version 3 adds to a target with these clauses, one member and a witness.
+const added = (contracts: Buffer, span: object, clauses: string[], sourceSha256: string) => {
+  const one = (kind: "well_formed" | "precondition_admission" | "closure_member", n: number, more: object) => ({
+    id: `${kind}:${n}`, kind, silverSpan: { startLine: 1, startColumn: 1 + n, endLine: 1, endColumn: 2 + n }, nodeId: "program.vpr:0",
+    ...(kind === "well_formed"
+      ? { sourceSpan: span as never, origin: "contract" as const, sourceSha256: sha256(contracts), state: "UNKNOWN" as const, diagnostic: "d" }
+      : { sourceSpan: { ...span, file: "src/f.ts" } as never, origin: "source" as const, sourceSha256, state: "PROVED" as const }),
+    ...more,
+  });
+  return [...clauses.map((clauseId, n) => one("well_formed", n, { clauseId })), one("precondition_admission", 0, {}), one("closure_member", 0, {})];
+};
+
 // A NOT_PROVED target of a record with one effect. `asked` are the effects in contracts.json.
 function ofRecord(asked: unknown): BundleContents {
+  return withResolved(recordContents(asked));
+}
+function recordContents(asked: unknown): BundleContents {
   const hash = "a".repeat(64);
   const contracts = Buffer.from(JSON.stringify({ schemaVersion: 1, targets: [
     { file: "src/f.ts", symbol: "f", requires: [], ensures: ["true"], effects: asked, invariants: [] },
@@ -648,21 +687,22 @@ function ofRecord(asked: unknown): BundleContents {
   const span = { file: "contracts.json", startByte: 0, endByte: 1, startUtf16: 0, endUtf16: 1 };
   const obligation = (kind: "postcondition" | "permission_return", clauseId: string) => ({
     id: `${kind}:0`, kind, clauseId, sourceSpan: span, silverSpan, state: "REJECTED" as const, diagnostic: "d",
-    origin: "contract" as const, sourceSha256: sha256(contracts),
+    origin: "contract" as const, sourceSha256: sha256(contracts), nodeId: "program.vpr:0",
   });
-  const obligations = [obligation("postcondition", "ensures[0]"), obligation("permission_return", "effects[0]")];
+  const obligations = [obligation("postcondition", "ensures[0]"), obligation("permission_return", "effects[0]"),
+    ...added(contracts, span, ["ensures[0]"], hash)];
   const tool = { version: "1", sha256: hash };
   const outcome = { status: "NOT_PROVED" as const, reasonCode: "OBLIGATION_REJECTED" as const };
   return {
     receipt: explained({
-      schemaVersion: 2, requestId: "0f8fad5b-d9cb-469f-a165-70867728950e", ...outcome, diagnostics: [], scope: "targets",
+      schemaVersion: 3, requestId: "0f8fad5b-d9cb-469f-a165-70867728950e", ...outcome, diagnostics: [], scope: "targets",
       inputs: { contractDigest: sha256(contracts) }, options: { timeoutMs: 60_000 },
       toolchain: { frontend: "0.1.0", parser: tool, compiler: tool },
       targets: [{
         target: { relativePath: "src/f.ts", symbol: "f", sourceSha256: hash, utf16Span: { start: 0, end: 1 }, byteSpan: { start: 0, end: 1 } },
         ...outcome, diagnostics: [],
         claim: {
-          kind: "functional", profile: "m3", features: ["heap.record"], inputDomain: domain,
+          kind: "functional", permissionPolicy: PERMISSION_POLICY, profile: "m3", features: ["heap.record"], inputDomain: domain,
           assumptions: assumptionsOf("src/f.ts", domain, [], [EFFECT]), conditionalOn: "external-callers",
           preconditions: [], postconditions: [{ id: "ensures[0]", text: "true" }], effects: [EFFECT],
         },
@@ -681,6 +721,7 @@ function ofRecord(asked: unknown): BundleContents {
     files: [
       { path: "contracts.json", bytes: contracts },
       { path: "targets/0/obligations.json", bytes: obligationsFile(obligations.map(explainObligation)) },
+      { path: "targets/0/map.json", bytes: mapOf(contracts, obligations) },
     ],
   };
 }
@@ -714,7 +755,7 @@ test("a receipt over the limit of the other files is written and read", async ()
 // file is read, so their number has a limit for the writer and the reader.
 const empties = (marks: number) => `[${"{},".repeat(marks / 2 - 1)}{}]`;
 
-test("a JSON file with too many values is refused before it is parsed, and is not written", { timeout: 120_000 }, async () => {
+test("a JSON file with too many values is refused before it is parsed, and is not written", { timeout: HANG_MS }, async () => {
   const parent = folder();
   const input = contents();
   input.files[0] = { path: "contracts.json", bytes: Buffer.from(empties(17_000_000)) };
@@ -722,7 +763,7 @@ test("a JSON file with too many values is refused before it is parsed, and is no
   assert.deepEqual(listing(parent), []);
 });
 
-test("a forged receipt.json with millions of values is refused by their number", { timeout: 120_000 }, async () => {
+test("a forged receipt.json with millions of values is refused by their number", { timeout: HANG_MS }, async () => {
   const out = join(folder(), "run");
   await writeBundle(out, contents());
   const receipt = readFileSync(join(out, "receipt.json"), "utf8");
@@ -730,10 +771,10 @@ test("a forged receipt.json with millions of values is refused by their number",
   await assert.rejects(readBundle(out), /too many values/);
 });
 
-test("forged files of a bundle are refused by the number of their values, also all together", { timeout: 300_000 }, async () => {
+test("forged files of a bundle are refused by the number of their values, also all together", { timeout: HANG_MS }, async () => {
   const out = join(folder(), "run");
   const input = contents();
-  input.files = NAMES.slice(0, 8).map((path) => ({ path, bytes: Buffer.from("{}") }));
+  input.files = [...NAMES, "contracts.json", "targets/0/map.json"].map((path) => ({ path, bytes: Buffer.from("{}") }));
   delete input.source;
   const receipt = await writeBundle(out, input);
   const forge = (marks: number, paths: string[]) => {
@@ -746,13 +787,13 @@ test("forged files of a bundle are refused by the number of their values, also a
     writeFileSync(join(out, "receipt.json"), JSON.stringify(receipt));
   };
   const json = receipt.artifacts.map((a) => a.relativePath).filter((path) => path.endsWith(".json"));
-  forge(14_000_000, json);
-  assert.ok(json.length * 14_000_000 > 80_000_000, String(json.length));
+  forge(15_900_000, json);
+  assert.ok(json.length * 15_900_000 > 120_000_000, String(json.length));
   await assert.rejects(readBundle(out), /too many values/);
 });
 
 // Each new name of a key costs the engine several microseconds when a file is parsed.
-test("files with too many different keys are refused before they are parsed", { timeout: 120_000 }, async () => {
+test("files with too many different keys are refused before they are parsed", { timeout: HANG_MS }, async () => {
   const out = join(folder(), "run");
   const input = contents();
   const keys = Array.from({ length: 1_600_000 }, (_, i) => `"${i.toString(36)}":""`).join(",");
@@ -769,6 +810,13 @@ function ofLoop(
   // Changes the place of the loop in both files.
   moved = 0,
 ): BundleContents {
+  return withResolved(loopContents(asked, claimed, moved));
+}
+function loopContents(
+  asked: (entry: { loop: { startByte: number; endByte: number }; clauses: string[] }) => unknown,
+  claimed: (loop: { startByte: number; endByte: number; startLine: number }) => void,
+  moved: number,
+): BundleContents {
   const text = "// é\nexport function f(n: bigint): bigint {\n  while (n > 0n) { n = n - 1n; }\n  return n;\n}\n";
   const bytes = Buffer.from(text);
   const startByte = bytes.indexOf("while") + moved;
@@ -784,22 +832,23 @@ function ofLoop(
   const clauseId = "invariants[0].clauses[0]";
   const obligation = (kind: "postcondition" | "invariant_entry" | "invariant_kept", clause: string) => ({
     id: `${kind}:0`, kind, clauseId: clause, sourceSpan: span, silverSpan, state: "REJECTED" as const, diagnostic: "d",
-    origin: "contract" as const, sourceSha256: sha256(contracts),
+    origin: "contract" as const, sourceSha256: sha256(contracts), nodeId: "program.vpr:0",
   });
-  const obligations = [obligation("postcondition", "ensures[0]"), obligation("invariant_entry", clauseId), obligation("invariant_kept", clauseId)];
+  const obligations = [obligation("postcondition", "ensures[0]"), obligation("invariant_entry", clauseId), obligation("invariant_kept", clauseId),
+    ...added(contracts, span, ["ensures[0]", clauseId], sha256(bytes))];
   const tool = { version: "1", sha256: "a".repeat(64) };
   const outcome = { status: "NOT_PROVED" as const, reasonCode: "OBLIGATION_REJECTED" as const };
   const end = { start: 0, end: bytes.length };
   return {
     receipt: explained({
-      schemaVersion: 2, requestId: "0f8fad5b-d9cb-469f-a165-70867728950e", ...outcome, diagnostics: [], scope: "targets",
+      schemaVersion: 3, requestId: "0f8fad5b-d9cb-469f-a165-70867728950e", ...outcome, diagnostics: [], scope: "targets",
       inputs: { contractDigest: sha256(contracts), projectPath: "." }, options: { timeoutMs: 60_000 },
       toolchain: { frontend: "0.4.0", parser: tool, compiler: tool },
       targets: [{
         target: { relativePath: "src/f.ts", symbol: "f", sourceSha256: sha256(bytes), utf16Span: end, byteSpan: end },
         ...outcome, diagnostics: [],
         claim: {
-          kind: "functional", profile: "m4", features: ["control.loop", "while"], inputDomain,
+          kind: "functional", permissionPolicy: PERMISSION_POLICY, profile: "m4", features: ["control.loop", "while"], inputDomain,
           assumptions: assumptionsOf("src/f.ts", inputDomain, [], [], { loops: [`src/f.ts:${loop.startLine} in f`], imports: false }),
           conditionalOn: "external-callers", preconditions: [], postconditions: [{ id: "ensures[0]", text: "true" }], effects: [],
           invariants: [{ id: "invariants[0]", loop, sourceSha256: sha256(bytes), clauses: [{ id: clauseId, text: "n >= 0n" }] }],
@@ -813,7 +862,7 @@ function ofLoop(
         replay: { status: "no_violation_found" },
       }],
     }),
-    files: [{ path: "contracts.json", bytes: contracts }],
+    files: [{ path: "contracts.json", bytes: contracts }, { path: "targets/0/map.json", bytes: mapOf(contracts, obligations) }],
     source: { projectPath: ".", files: [saved("src/f.ts", text)], links: [], unreadFiles: [], unreadFolders: [] },
   };
 }
@@ -841,7 +890,7 @@ test("readBundle compares the invariants of a claim with contracts.json and the 
 });
 
 // M4 design "Receipt": a trace adds two long values to each target.
-test("a receipt that holds 100 traces of the longest values beside all else is written and read", { timeout: 300_000 }, async () => {
+test("a receipt that holds 100 traces of the longest values beside all else is written and read", { timeout: HANG_MS }, async () => {
   const out = join(folder(), "run");
   const input = contents();
   // 80 MiB for the targets, 75 MiB of long values and 30 MiB for the rest of the run are at most 185 MiB.
@@ -852,7 +901,7 @@ test("a receipt that holds 100 traces of the longest values beside all else is w
 
 // A saved source can have 64 MiB of line ends, and two targets can share it. The reader counts the lines in one
 // pass, without a list of them: with a heap of 512 MiB a list would not fit.
-test("the lines of a large saved source are counted without a list of them", { timeout: 300_000 }, async () => {
+test("the lines of a large saved source are counted without a list of them", { timeout: HANG_MS }, async () => {
   const out = join(folder(), "run");
   const input = ofLoop();
   const file = input.source!.files[0]!;
@@ -861,6 +910,7 @@ test("the lines of a large saved source are counted without a list of them", { t
   const [first] = input.receipt.targets;
   first!.target.sourceSha256 = file.sha256;
   first!.claim!.invariants![0]!.sourceSha256 = file.sha256;
+  for (const obligation of first!.obligations) if (obligation.origin === "source") obligation.sourceSha256 = file.sha256;
   input.receipt.inputs.snapshotDigest = fileListDigest(input.source!.files);
   await writeBundle(out, { ...input, receipt: explained(input.receipt) });
   const script = `import { readBundle } from ${JSON.stringify(new URL("../../src/evidence/bundle.ts", import.meta.url).href)};
@@ -892,4 +942,66 @@ test("readBundle refuses an invented trace at a place that is not the loop", asy
   const { absent: _, ...bare } = target;
   input.receipt.targets[0] = bare;
   await assert.rejects(writeBundle(join(folder(), "run"), { ...input, receipt: explained(input.receipt) }), /span/);
+});
+
+// Evidence design "Limits". Sizes only: no file of these sizes is written.
+test("what version 3 adds has its own room, to the byte", () => {
+  assert.equal(contentBytes("targets/0/program.vpr", Buffer.from("a//@0\nb//@1\n")), 4);
+  for (const path of ["targets/0/map.json", "targets/0/resolved-contract.json", "invocations.json"]) {
+    assert.equal(contentBytes(path, Buffer.from("{}")), 0, path);
+  }
+  const fits = (files: [string, number][], receipt = 0) => checkSizes(files, "bundle", receipt);
+  const over = (files: [string, number][], receipt = 0) => assert.throws(() => fits(files, receipt), code("bundle"));
+  const full: [string, number][] = Array.from({ length: 8 }, (_, i) => [`targets/${i}/log.txt`, 64 * MiB]);
+  for (const [path, most] of [["targets/0/program.vpr", 192], ["targets/0/map.json", 192], ["contracts.json", 64]] as const) {
+    fits([[path, most * MiB]]);
+    over([[path, most * MiB + 1]]);
+  }
+  fits([], 200 * MiB);
+  over([], 200 * MiB + 1);
+  // 512 MiB of the files of version 2 and 15 MiB for the receipt, beside programs and new files.
+  fits([...full, ["targets/0/program.vpr", 100 * MiB], ["targets/0/map.json", 100 * MiB]], 15 * MiB);
+  over(full, 15 * MiB + 1);
+  const added: [string, number][] = [...full, ...Array.from({ length: 6 }, (_, i): [string, number] => [`targets/${i}/program.vpr`, 192 * MiB]),
+    ["targets/6/map.json", 113 * MiB]];
+  fits(added, 15 * MiB);
+  over([...added, ["invocations.json", 1]], 15 * MiB);
+  const large = new Uint8Array(64 * MiB);
+  const content = full.map(([path]): [string, Uint8Array] => [path, large]);
+  checkContent(content, "bundle", 15 * MiB);
+  assert.throws(() => checkContent(content, "bundle", 15 * MiB + 1), code("bundle"));
+});
+
+test("the values of receipt.json, of a map and of a bundle have their limits of version 3", { timeout: 600_000 }, () => {
+  const most = (path: string, marks: number) => {
+    valueCounter("bundle")(path, Buffer.from(empties(marks)));
+    assert.throws(() => valueCounter("bundle")(path, Buffer.from(empties(marks + 2))), /too many values/, path);
+  };
+  most("receipt.json", 8_500_000);
+  most("targets/0/map.json", 20_000_000);
+  const count = valueCounter("bundle");
+  const map = Buffer.from(empties(20_000_000));
+  for (let i = 0; i < 6; i++) count(`targets/${i}/map.json`, map);
+  assert.throws(() => count("contracts.json", Buffer.from("[1]")), /together/);
+});
+
+// The hashes that readBundle has checked are used again: one hash for each file, however often it is named.
+test("a saved program is hashed once, also with a start that names its hash", async (t) => {
+  const program = Buffer.from("method m()\n");
+  const given = contents();
+  given.files.push({ path: "targets/0/log.txt", bytes: Buffer.from("log") }, { path: "invocations.json", bytes: Buffer.from(JSON.stringify({
+    schemaVersion: 1, command: { name: "verify", timeoutMs: 1000, witnesses: false },
+    runs: [{ target: 0, tool: "runner", program: "<javaPath>", arguments: [], environment: {}, inputSha256: sha256(program) }],
+  })) });
+  const out = join(folder(), "run");
+  await writeBundle(out, given);
+  const hash = Object.getPrototypeOf(createHash("sha256")) as { update: (data: unknown) => unknown };
+  const { update } = hash;
+  let times = 0;
+  t.mock.method(hash, "update", function (this: unknown, data: unknown) {
+    if (Buffer.isBuffer(data) && data.equals(program)) times++;
+    return update.call(this, data);
+  });
+  await readBundle(out);
+  assert.equal(times, 1);
 });

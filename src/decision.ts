@@ -6,7 +6,7 @@ import type { Outcome, RunnerError, RunnerRun } from "./backend/runner.ts";
 import { isDivisionByZero } from "./evaluate.ts";
 import type { FileInput } from "./evidence/input.ts";
 import {
-  effectObligationsFit, exitCode, explainObligation, sharedPosition,
+  effectObligationsFit, exitCode, explainObligation, ADDED_KINDS, sharedPosition,
   type Claim, type Diagnostic, type NonVacuity, type Obligation, type ReasonCode, type Replay, type SourcePosition,
   type Status,
 } from "./evidence/receipt.ts";
@@ -22,6 +22,7 @@ const STATUSES: Record<ReasonCode, Status> = {
   RUNTIME_ERROR: "VIOLATION", POSTCONDITION_VIOLATED: "VIOLATION",
   CONTRACT_NOT_WELL_DEFINED: "NOT_PROVED", OBLIGATION_REJECTED: "NOT_PROVED", EFFECT_VIOLATED: "VIOLATION",
   TIMEOUT: "INCONCLUSIVE", OUT_OF_MEMORY: "INCONCLUSIVE", PRECONDITION_INHABITATION_UNKNOWN: "INCONCLUSIVE",
+  SOLVER_UNKNOWN: "INCONCLUSIVE",
   UNSUPPORTED_PLATFORM: "UNSUPPORTED", UNSUPPORTED_COMPILER_VERSION: "UNSUPPORTED", UNSUPPORTED_COMPILER_OPTIONS: "UNSUPPORTED", UNSUPPORTED_SYNTAX: "UNSUPPORTED",
   UNSUPPORTED_TYPE: "UNSUPPORTED", MISSING_RETURN: "UNSUPPORTED",
   INVALID_ARGUMENTS: "INPUT_ERROR", INVALID_PROJECT: "INPUT_ERROR", INVALID_CONTRACT: "INPUT_ERROR",
@@ -146,21 +147,23 @@ export interface MainProof {
   counterexamples: Record<string, string>[];
 }
 
-export function readMainProof(program: ProgramRun, obligations: readonly UnjudgedObligation[]): MainProof {
+// A bundle of version 2 repeats as the run that made it judged it, which did not look at why Z3 failed.
+export function readMainProof(program: ProgramRun, obligations: readonly UnjudgedObligation[], receiptVersion?: 2): MainProof {
   const unfit = unusable(program);
   const { outcome, result } = program.run;
   const errors = outcome === "verification_failure" ? (result?.errors ?? []) : [];
   // obligations.ts matches by position. An error of a member that the program does not have matches nothing.
   const own = ({ member }: RunnerError) => member === null || program.members.includes(member);
+  const read = receiptVersion === 2 ? errors.map(({ reasonUnknown: _, ...error }): RunnerError => error) : errors;
   const judged = judgeProof(obligations.map((obligation): Obligation => ({ ...obligation, state: "NOT_RUN" })),
-    { outcome, result: result && { ...result, errors: errors.filter(own) } });
-  const stray = errors.find((error) => !own(error) || judged.unmatched.includes(error));
+    { outcome, result: result && { ...result, errors: read.filter(own) } });
+  const stray = read.find((error) => !own(error) || judged.unmatched.includes(error));
   const failure = unfit ?? (stray ? inconsistent(`The error ${stray.kind} belongs to no obligation`) : null);
-  const rejected = judged.obligations.some(({ state }) => state === "REJECTED");
+  const failed = judged.obligations.some(({ state, gaveUp }) => state === "REJECTED" || gaveUp);
   return {
     obligations: judged.obligations,
     failure,
-    replayDue: failure === null && (rejected || outcome === "timeout" || outcome === "out_of_memory"),
+    replayDue: failure === null && (failed || outcome === "timeout" || outcome === "out_of_memory"),
     counterexamples: counterexamplesOf(errors),
   };
 }
@@ -192,8 +195,13 @@ export interface Facts {
   // The loops of the lowered body, and the entries of `invariants` in the contract.
   lowered: readonly LoweredLoop[];
   invariants: readonly InvariantEntry[];
+  // What version 3 adds, listed apart from the program that makes it, see addedOf in analysis.ts. Without it
+  // there is none.
+  added?: readonly Needed[];
   // What textProblem found in the program.
   text?: string;
+  // Only for the repeat of a bundle of version 2.
+  receiptVersion?: 2;
   // Each callee of the target, with the status that it has in this run.
   callees: readonly { symbol: string; status: Status }[];
   // Of a rejected proof, or how the trace and Node disagreed.
@@ -289,12 +297,35 @@ function weakInvariant({ status }: TraceReport, refused: readonly Obligation[]):
   return [{ message, span: rejected.sourceSpan }];
 }
 
+// The obligations that no error of Silicon judges.
+function byFacts(obligation: Obligation, { nonVacuity, callees, main }: Facts): Obligation {
+  const { diagnostic: _, ...bare } = obligation;
+  const open = (state: "UNKNOWN" | "REJECTED", diagnostic: string): Obligation => ({ ...bare, state, diagnostic });
+  const proved: Obligation = { ...bare, state: "PROVED" };
+  switch (obligation.kind) {
+    case "precondition_admission":
+      if (nonVacuity.status === "witness_found") return proved;
+      return nonVacuity.status === "impossible" ? open("REJECTED", "no input satisfies the preconditions")
+        : open("UNKNOWN", "no input is known that satisfies the preconditions");
+    case "closure_member": {
+      if (!main) return obligation;
+      // In the order of the members of the program, as the IDs are.
+      const member = main.members[Number(obligation.id.slice("closure_member:".length))];
+      return member !== undefined && main.run.result?.checkedMembers.includes(member) ? proved
+        : open("UNKNOWN", "Silicon did not report a check of it");
+    }
+    case "closure_callee":
+      return callees[obligation.callee!.index]?.status === "PROVED" ? proved : open("UNKNOWN", "the called function is not PROVED");
+    default: return obligation;
+  }
+}
+
 export function decide(facts: Facts): Decision {
   const { nonVacuity, replay } = facts;
   const precondition = facts.precondition && readPrecondition(facts.precondition);
-  const main = facts.main && readMainProof(facts.main, facts.obligations);
+  const main = facts.main && readMainProof(facts.main, facts.obligations, facts.receiptVersion);
   const obligations = (main?.obligations ?? facts.obligations.map((obligation): Obligation => ({ ...obligation, state: "NOT_RUN" })))
-    .map(explainObligation);
+    .map((obligation) => explainObligation(byFacts(obligation, facts)));
   const end = (reasonCode: ReasonCode | null): Decision => ({ ...because(reasonCode), obligations, diagnostics: [] });
   // The message says that the tool failed, so that it does not read as a statement about the code.
   const broken = ({ reasonCode, message }: ToolFailure): Decision => ({
@@ -355,10 +386,16 @@ export function decide(facts: Facts): Decision {
       return { ...end(invariant ? "INVARIANT_FALSE" : "CALL_PRECONDITION_FALSE"), diagnostics: [{ message, span: first.span }] };
     }
   }
-  const refused = obligations.filter((obligation) => obligation.state === "REJECTED");
+  const refused = obligations.filter(({ kind, state }) => state === "REJECTED" && kind !== "precondition_admission");
   if (refused.length > 0) {
-    if (refused.every(({ kind }) => kind === "contract_division")) return end("CONTRACT_NOT_WELL_DEFINED");
+    if (refused.every(({ kind }) => kind === "contract_division" || kind === "well_formed")) return end("CONTRACT_NOT_WELL_DEFINED");
     return { ...end("OBLIGATION_REJECTED"), diagnostics: trace ? weakInvariant(trace, refused) : [] };
+  }
+  const undecided = obligations.filter(({ gaveUp }) => gaveUp);
+  if (undecided.length > 0) {
+    const message = "Z3 gave up on the proof, so this says neither that the clause holds nor that it can be false";
+    const weak = trace ? weakInvariant(trace, undecided) : [];
+    return { ...end("SOLVER_UNKNOWN"), diagnostics: [{ message, span: undecided[0]!.sourceSpan }, ...weak] };
   }
   const limits: Partial<Record<Outcome, ReasonCode>> = { timeout: "TIMEOUT", out_of_memory: "OUT_OF_MEMORY" };
   const limit = limits[run.outcome];
@@ -381,6 +418,13 @@ export function decide(facts: Facts): Decision {
   const divided = obligations.filter(({ kind }) => kind === "source_division" || kind === "contract_division");
   if (!isDeepStrictEqual(sorted(divided), sorted(facts.divisions))) {
     return disagree("The obligations are not one for each division and remainder of the body and the clauses");
+  }
+  if (!isDeepStrictEqual(sorted(obligations.filter(({ kind }) => ADDED_KINDS.has(kind))), sorted(facts.added ?? []))) {
+    return disagree("The obligations are not those of the clauses, the admission and the closure of the program");
+  }
+  // PROVED needs every one of them, also those that no error of Silicon judges.
+  if (run.outcome === "success" && obligations.some(({ state }) => state !== "PROVED")) {
+    return disagree("An obligation is open although the proof succeeded");
   }
   if (sharedPosition(obligations)) return disagree("Two obligations of one kind are at one place in the Viper program");
   // Every function has at least a `return`, so an empty list is a missing one.

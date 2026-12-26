@@ -30,10 +30,13 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, readlinkSync, rmdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { sendSignal } from "./signal.ts";
 
 export interface Tree {
   // "cgroup-only": the group is stopped, and what has left it is not searched for.
   way: "cgroup" | "cgroup-only" | "proc";
+  // Whether the kernel keeps the group to the memory limit: only with the memory controller.
+  memory: boolean;
   // Calls start(), which starts the program before it returns, with the variables that
   // the program must get.
   spawn<T extends { pid?: number }>(start: (env: Record<string, string>) => T): T;
@@ -76,7 +79,7 @@ const read = (path: string) => readFileSync(path, "utf8");
 // of a namespace that does not hold the own one has no "self". Without the line (gVisor, Linux before
 // 4.1 or without PID namespaces) the ID in "status" and the one that "self" leads to must both be the
 // own. Throws when no file descriptor is free, which says nothing about /proc.
-function procIsOwn(): boolean {
+export function procIsOwn(): boolean {
   const own = (text: string | undefined) => Number(text) === process.pid;
   try {
     const status = read("/proc/self/status");
@@ -236,7 +239,7 @@ function cgroupTree(root: string, memoryLimitBytes: number | undefined, searchab
     if (pid !== undefined) {
       began(pid);
       search.kill();
-      attempt(() => process.kill(-pid, "SIGKILL"));
+      attempt(() => void sendSignal(pid, "SIGKILL", true));
     }
     const own = join(root, `viper-ts-${process.pid}-self`);
     attempt(() => mkdirSync(own));
@@ -260,6 +263,7 @@ function cgroupTree(root: string, memoryLimitBytes: number | undefined, searchab
     }
   }
   return {
+    memory: limited,
     get way() {
       return way;
     },
@@ -499,8 +503,7 @@ function procSearch() {
     if (!ownUser(one.pid) || entry(one.pid)?.start !== one.start || (one.byIdOnly && !marked(one.pid))) return false;
     if (one.bySession && ownSession() === undefined) return false;
     try {
-      process.kill(one.pid, name);
-      return true;
+      return sendSignal(one.pid, name);
     } catch {
       return false; // It has ended.
     }
@@ -578,6 +581,7 @@ function procTree(): Tree {
   const search = procSearch();
   return {
     way: "proc",
+    memory: false,
     spawn(start) {
       const child = start(search.env);
       try {
@@ -587,7 +591,7 @@ function procTree(): Tree {
         // its group until Node has collected it, which it cannot have done yet.
         search.byMark(child.pid!);
         search.kill();
-        attempt(() => process.kill(-child.pid!, "SIGKILL"));
+        attempt(() => void sendSignal(child.pid, "SIGKILL", true));
         throw error;
       }
       return child;
