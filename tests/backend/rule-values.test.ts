@@ -20,7 +20,9 @@ const rules = withoutNumber.filter((rule) => !onRecords(rule));
 const folder = temporaryFolder();
 const LIMIT = { timeout: 900_000 };
 
-const text = (value: bigint | boolean) => (typeof value === 'bigint' ? `${value}n` : `${value}`);
+type Value = bigint | boolean | number | string | null | undefined;
+const text = (value: Value) =>
+  (typeof value === 'bigint' ? `${value}n` : typeof value === 'string' ? JSON.stringify(value) : `${value}`);
 const node = (expression: string): bigint | boolean => new Function(`return (${expression});`)();
 
 const VALUES: Record<string, string[]> = {
@@ -87,18 +89,25 @@ const RECORD_CASES: [string, [string, string][]][] = [
   ['equal-record', [['a === b', 'a !== b'], ['b === a', 'b !== a'], ['a === a', 'a !== a']]],
   ['not-equal-record', [['a !== b', 'a === b'], ['b !== a', 'b === a'], ['a !== a', 'a === a']]],
   ['conditional-record', [['(p ? a : b) === a', '(p ? b : a) === a'], ['(p ? a : b).v', '(p ? b : a).v']]],
+  // Fields that can be `null` or `undefined`, one pair for each signature: in each record one of a pair has a value.
+  ...([['i', 'j'], ['c', 'd'], ['e', 'f'], ['g', 'h']] as const).map(([x, y]): [string, [string, string][]] =>
+    ['read-field-tagged', [[`a.${x}`, `a.${y}`], [`a.${y}`, `a.${x}`], [`b.${x}`, `b.${y}`], [`b.${y}`, `b.${x}`]]]),
 ];
-const R = '{ v: bigint; w: bigint; o: boolean; q: boolean }';
-const EFFECTS = ['a', 'b'].flatMap((root) => ['v', 'w', 'o', 'q'].map((field) => `r ${root}.${field}`));
-const FIRST = { v: 1n, w: 2n, o: true, q: false };
-const SECOND = { v: 3n, w: 4n, o: false, q: true };
+const R = '{ v: bigint; w: bigint; o: boolean; q: boolean; i: bigint | null; j: bigint | null; '
+  + 'c: boolean | undefined; d: boolean | undefined; e: number | null; f: number | null; '
+  + 'g: string | undefined; h: string | undefined }';
+const FIRST: Record<string, Value> =
+  { v: 1n, w: 2n, o: true, q: false, i: null, j: 5n, c: true, d: undefined, e: 1.5, f: null, g: undefined, h: 'a' };
+const SECOND: Record<string, Value> =
+  { v: 3n, w: 4n, o: false, q: true, i: 6n, j: null, c: undefined, d: false, e: null, f: 2.5, g: 'b', h: undefined };
+const EFFECTS = ['a', 'b'].flatMap((root) => Object.keys(FIRST).map((field) => `r ${root}.${field}`));
 
 // One group for each signature and each input: with one object or two, and both values of p.
 const recordGroups: Group[] = RECORD_CASES.flatMap(([id, claims], n) => [true, false].flatMap((same) =>
   [true, false].map((p): Group => {
     const a = FIRST;
     const b = same ? a : SECOND;
-    const value = (expression: string) => new Function('a', 'b', 'p', `return (${expression});`)(a, b, p) as bigint | boolean;
+    const value = (expression: string) => new Function('a', 'b', 'p', `return (${expression});`)(a, b, p) as Value;
     // A clause cannot read a field of a choice, so `.v` of it is asked as a choice of the two fields.
     const clause = (expression: string) => expression.replace(/\(p \? (\w) : (\w)\)\.v/, '(p ? $1.v : $2.v)');
     const requires = [same ? 'a === b' : 'a !== b', `p === ${p}`, ...Object.entries(a).map(([f, v]) => `a.${f} === ${text(v)}`),
