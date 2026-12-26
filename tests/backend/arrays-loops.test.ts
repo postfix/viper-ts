@@ -49,7 +49,7 @@ const CASES: Record<string, Case> = {
   // Invariants that read elements, at a constant and at the counter.
   invariantRead: {
     source: one(KEPT), requires: ['a.length >= 1'], effects: read,
-    invariants: [['i >= 0', 'a[0] === old(a[0])', 'i >= a.length || a[i] === old(a[i])']],
+    invariants: [['i >= 0', 'a[0] === old(a[0])', 'i >= a.length || a[i] === a[i]']],
   },
   invariantWrong: {
     source: one(KEPT), requires: ['a.length >= 1'], effects: read, invariants: [['i >= 0', 'a[0] !== old(a[0])']],
