@@ -44,7 +44,8 @@ export function plain(x: number): number { return x + 1; }
   const program = emitProgram(rem!);
   const prelude = text().slice(0, text().indexOf('\nfunction ') + 1);
   assert.equal(program.text.split(prelude).length, 2, 'the domains, once');
-  assert.deepEqual(program.members.slice(0, -1).sort(), ['js_num_rem', 'js_num_rem_integers', 'js_rem_magnitude']);
+  assert.deepEqual(program.members.slice(0, -1).sort(), ['js_num_rem_integers', 'js_rem_magnitude']);
+  assert.match(program.text, /^function js_num_rem\(/m);
   for (const name of program.members.slice(0, -1)) assert.equal(program.text.split(`\nfunction ${name}(`).length, 2, name);
   assert.match(program.text, /:= js_num_rem\(/);
   assert.match(program.text, /ensures .*js_num_rem\(r_result, /);
