@@ -23,7 +23,7 @@ import { lowerFunction, type Callee } from "../../src/lower/lower.ts";
 import type { FunctionIr } from "../../src/lower/ir.ts";
 import type { HostEnvironment } from "../../src/process.ts";
 import { hostConfigPath, installedPrograms, loadLockFile } from "../../src/toolchain.ts";
-import { numberOf, numberText } from "../../src/values.ts";
+import { stringOf, stringText, numberOf, numberText } from "../../src/values.ts";
 import { reviewHash, treeHashes } from "../unit/helpers/content.ts";
 import { openGatesOfCopy } from "../unit/helpers/gates.ts";
 import { DIRECT } from "../../src/confine.ts";
@@ -123,6 +123,10 @@ export function floors(cases: CorpusCase[]) {
   };
 }
 
+// The rules whose gate is closed: a case can use one, and they have no lists of cases yet.
+const CLOSED_RULES: ReadonlySet<string> = new Set(
+  JSON.parse(readFileSync(new URL("../../semantics/rules-closed.json", import.meta.url), "utf8")).rules.map((rule: { id: string }) => rule.id));
+
 export function checkManifest(manifest: Manifest, rules: Rule[], folders: string[]): string[] {
   const problems: string[] = [];
   const ids = manifest.cases.map((c) => c.id);
@@ -161,7 +165,9 @@ export function checkManifest(manifest: Manifest, rules: Rule[], folders: string
     if (group === "false" && !callees && statuses.includes("PROVED")) problems.push(`${id}: a false case expects PROVED`);
     if (group === "rejected" && expected.status === "PROVED") problems.push(`${id}: a rejected case expects PROVED`);
     if (group !== "rejected" && used.length === 0) problems.push(`${id}: no rules`);
-    for (const rule of used) if (!rules.some((known) => known.id === rule)) problems.push(`${id}: unknown rule ${rule}`);
+    for (const rule of used) {
+      if (!CLOSED_RULES.has(rule) && !rules.some((known) => known.id === rule)) problems.push(`${id}: unknown rule ${rule}`);
+    }
   }
   for (const rule of rules) {
     for (const group of ["true", "false"] as const) {
@@ -216,7 +222,8 @@ function parse(text: string): any {
 const show = (value: unknown) => JSON.stringify(value);
 
 const read = (value: Value): unknown =>
-  value.type === "bigint" ? BigInt(value.value) : value.type === "number" ? numberOf(value.value) : "value" in value ? value.value : value.type === "null" ? null : undefined;
+  value.type === "bigint" ? BigInt(value.value) : value.type === "number" ? numberOf(value.value) : value.type === "string" ? stringOf(value.value)
+    : "value" in value ? value.value : value.type === "null" ? null : undefined;
 
 // `ran` gets the status that the command printed for the whole run, what it printed, and the bundle folder.
 export async function runCase(
@@ -337,6 +344,9 @@ const TRACE_WORK = 5_000_000;
 const written = (value: unknown): Value =>
   typeof value === "number" ? { type: "number", value: numberText(value) }
     : typeof value === "bigint" ? { type: "bigint", value: String(value) }
+    : typeof value === "string" ? { type: "string", value: stringText(value) }
+    : value === null ? { type: "null" }
+    : value === undefined ? { type: "undefined" }
     : { type: "boolean", value: value as boolean };
 
 // Node runs the sources as they are: it strips the types and takes x.ts for an import of x.js.
