@@ -95,7 +95,8 @@ test('a loop that calls a writer keeps the permissions and names the passed arra
     `${SET0}export function f(a: bigint[], b: bigint[]): bigint { let i = 0n; while (i < 3n) { set0(a); i++; } return b[0]!; }`,
     [set0, { symbol: 'f', requires: ['a.length > 0 && b.length > 0'], effects: ['w a.[]', 'r b.[]'], invariants: [['i >= 0n']] }]);
   assert.ok(body.includes('invariant forall l: Ref :: {l.js_el_bigint} l in js_locs_bigint ==> acc(l.js_el_bigint)\n'), body);
-  assert.ok(body.includes('js_slot(v0_a, k) in js_locs_bigint\n'), body);
+  // In the loop: the line of the requires has the same text.
+  assert.match(body, /\n +invariant forall k: Int :: \{js_slot\(v0_a, k\)\} [^\n]*js_slot\(v0_a, k\) in js_locs_bigint\n/);
   assert.ok(body.includes('invariant forall l: Ref :: {l.js_el_bigint} l in js_locs_bigint && !(l == js_slot(v0_a, js_slot_k(l)) && 0 <= js_slot_k(l) && js_slot_k(l) < js_length(v0_a)) ==> l.js_el_bigint == old[l_loop0]('), body);
 });
 
@@ -157,4 +158,12 @@ test('what an update holds is no variable of the state at a false clause', LIMIT
   const got = traceFunction(fn!, { arguments: [{ type: 'record', ref: 'o0' }], objects: [{ id: 'o0', elements: [{ type: 'number', value: '0000000000000000' }] }] }, new Work(1e9));
   assert.ok(got.first, JSON.stringify(got));
   assert.deepEqual(got.first.state.map(({ name }) => name).filter((name) => name === ''), []);
+});
+
+test('a variable that the loop assigns and passes to a writer keeps the write effect in its line', LIMIT, async () => {
+  const { body } = await programOf(
+    `${SET0}export function f(a: bigint[], b: bigint[]): bigint { let c = a; let i = 0; while (i < 3) { set0(c); c = c === a ? b : a; i++; } return 0n; }`,
+    [set0, { symbol: 'f', requires: ['a.length > 0 && b.length > 0'], effects: ['w a.[]', 'r b.[]'], invariants: [['c.length > 0']] }]);
+  // Only a has the write effect: a line in the mode read would take b too.
+  assert.ok(body.includes('invariant (v2_c == v0_a || (v2_c != v0_a && v2_c != v1_b))\n'), body);
 });

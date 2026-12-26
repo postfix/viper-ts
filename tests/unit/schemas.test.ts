@@ -211,6 +211,13 @@ const CASES: Record<string, Case> = {
     expected: ["POSTCONDITION_VIOLATED"],
     older: null,
   },
+  // The accesses of the clauses count to the limit of those of the body.
+  arrayAccesses: {
+    source: `export function f(a: bigint[]): bigint {\n  let s = 0n;\n  ${"s = a[0]!; ".repeat(199)}\n  return s;\n}\n`,
+    contracts: { f: { requires: ["a.length > 0 && a[0] === a[0]"], ensures: [], effects: [{ root: "a", elements: true, mode: "read" }] } },
+    expected: ["INVALID_CONTRACT"],
+    older: null,
+  },
   noTarget: { bodies: { f: "return x;" }, contracts: { f: { symbol: "gone" } }, expected: ["TARGET_NOT_FOUND"] },
 };
 
