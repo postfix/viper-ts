@@ -26,7 +26,7 @@ import { traceTarget, type TraceReport } from "./evidence/trace.ts";
 import { checkWitnesses, findInput, readWitnesses, satisfiesInTurns } from "./evidence/witness.ts";
 import { OutOfWork } from "./evaluate.ts";
 import { callsOf, runOrder, type CalleeName } from "./frontend/calls.ts";
-import { capabilitiesOf, capabilityOf, isType, openCapabilities, type CapabilityId } from "./frontend/capabilities.ts";
+import { capabilitiesOf, capabilityOf, closedMessage, isType, openCapabilities, type CapabilityId } from "./frontend/capabilities.ts";
 import { checkClauses, namedConstants, parseClauses, readContracts, type ParsedClause, type TargetContract, type Clause } from "./frontend/contracts.ts";
 import { openProject, ProjectError, type OpenProject, type ProjectTarget } from "./frontend/project.ts";
 import { readChecked } from "./frontend/snapshot.ts";
@@ -284,9 +284,6 @@ interface Judged { signature?: Omit<CalleeSignature, "target">; ir?: FunctionIr;
 // The capabilities whose gate is judged before everything that a loop or a call can bring.
 const LOOPS_AND_CALLS: readonly CapabilityId[] = ["control.loop", "call.closed"];
 
-const closedMessage = (id: CapabilityId) =>
-  `the capability ${id} is closed: its rules are not qualified, see semantics/qualification.json`;
-
 // M4 design "Capability": while a gate is closed, a target that needs it ends with UNSUPPORTED_SYNTAX at the
 // first loop or call, as before there were any. Without it the check would give a reason that only a loop or a
 // call brings, such as a missing invariant. An invariant in the contract needs the gate of loops.
@@ -534,6 +531,7 @@ function neededByExpression(e: Expression, callees: FunctionIr["callees"]): Need
     case "unary":
     case "wrap":
     case "length":
+    case "array-length":
     case "narrow": return all(e.operand);
     case "binary": return all(e.left, e.right);
     case "conditional": return all(e.condition, e.whenTrue, e.whenFalse);
@@ -627,6 +625,7 @@ function dividing(e: Expression, clauseId?: string): Division[] {
     case "field": return [];
     case "unary":
     case "wrap":
+    case "array-length":
     case "length": return all(e.operand);
     case "narrow": {
       const found = { kind: "narrowing" as const, ...(clauseId !== undefined && { clauseId }), sourceSpan: e.span };
@@ -713,7 +712,8 @@ async function checkTargetSource(run: TargetRun): Promise<Ended | Checked> {
   const check = await project.analyze(() => checkFunction(node.getSourceFile(), node, checker, contract, found, entries,
     { inferResult: (options.openCapabilities ?? openCapabilities()).has("function.inferred-result"),
       // Constants are looked up also while their gate is closed, so that the refusal can name the gate.
-      constants: true }));
+      constants: true,
+      arrays: (options.openCapabilities ?? openCapabilities()).has("heap.array") }));
   // A callee has a signature when its parameters, result type and effects are accepted. A wrong clause or a
   // missing invariant, which are checked after its types, leave it.
   const reason = check.reasonCode as ReasonCode | null;
@@ -852,11 +852,12 @@ async function lowerTarget(run: TargetRun, { found, target, check, parsed, used,
     kind: contract.ensures.length > 0 ? "functional" : "safety-only",
     // A target without a loop or a call keeps the profile of M3, and so its receipt is that of M3. One with a
     // string has m5 (doc/viper-ts-strings-design.md, "Values in files").
-    profile: needs.capabilities.some((id) => id === "scalar.string" || id === "scalar.tagged" || id === "function.inferred-result" || id === "scalar.math" || id === "module.constant") ? "m5" : check.loops.length > 0 || ir.callees.length > 0 ? "m4" : "m3",
+    profile: needs.capabilities.includes("heap.array") ? "m6" : needs.capabilities.some((id) => id === "scalar.string" || id === "scalar.tagged" || id === "function.inferred-result" || id === "scalar.math" || id === "module.constant") ? "m5" : check.loops.length > 0 || ir.callees.length > 0 ? "m4" : "m3",
     // The rules and their capabilities.
     features,
     inputDomain: check.parameters,
-    assumptions: assumptionsOf(file, check.parameters, texts(contract.requires), claimEffects, closureOf(index, member), needs.capabilities.includes("scalar.string")),
+    assumptions: assumptionsOf(file, check.parameters, texts(contract.requires), claimEffects, closureOf(index, member), needs.capabilities.includes("scalar.string"),
+      needs.capabilities.includes("heap.array")),
     conditionalOn: "external-callers",
     preconditions: texts(contract.requires),
     postconditions: texts(contract.ensures),

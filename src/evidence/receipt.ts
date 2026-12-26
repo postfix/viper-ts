@@ -53,7 +53,7 @@ export const PERMISSION_POLICY = {
 
 export interface Claim {
   kind: "functional" | "safety-only";
-  profile: "m1" | "m2" | "m3" | "m4" | "m5";
+  profile: "m1" | "m2" | "m3" | "m4" | "m5" | "m6";
   features: string[];
   inputDomain: Parameter[];
   assumptions: Assumption[];
@@ -250,6 +250,9 @@ export const ASSUMPTIONS: readonly Assumption[] = [
 // Added to trusted-tools for a target with a string.
 const TRUSTED_STRINGS = "The same holds for the meaning of semantics/string.vpr and Z3's sequence theory. No string has more than 2^53 - 1 code units (ECMA-262), which a proof of a target with .length assumes of its inputs. A concatenation longer than the JavaScript engine allows throws RangeError, a resource failure that a proof does not cover";
 
+// Added to trusted-tools for a target with an array (M6 design "Receipt and `reproduce`"), behind that of math.vpr.
+const TRUSTED_ARRAYS = "The same holds for the meaning of semantics/array.vpr and semantics/index.vpr, with the facts that relate array keys to numbers, and for the methods js_init_array_*, which give a new array its length and one permission for each element";
+
 // The texts of a target with a record parameter (M3 design "Assumptions"). A target without one keeps all
 // its texts, because a stored receipt is compared with the texts of the running version.
 const TYPED_RECORD_CALLERS = "for each parameter, every caller passes a value that inputDomain describes: a value of the listed type, or an object with the listed fields. Other fields of a declared record type are neither checked nor assumed, so two parameters count as possibly one object also when their types exclude it. The compiler does not check this for all callers";
@@ -283,6 +286,13 @@ function parameterAssumptions(
   const annotated = (id: string, text: string): Assumption => ({ id, text, source: file, origin: "type-annotation" });
   const one = (literals?: readonly string[]) =>
     (literals ? `, one of ${literals.map((text) => JSON.stringify(stringOf(text))).join(", ")}` : "");
+  if (parameter.type === "array") {
+    const length = parameter.length === undefined ? "" : ` with the length ${parameter.length}`;
+    return [
+      annotated(`domain[${i}]`, `${name} is an ordinary array${length}: not a proxy, a typed array or an instance of a subclass of Array. It may be the same object as another parameter`),
+      annotated(`domain[${i}].elements`, `every index below ${name}.length is an own data property of ${name} with a value of type ${parameter.element}; ${name} has no holes among them`),
+    ];
+  }
   if (parameter.type !== "record") {
     const also = (parameter.nullable ?? []).map((nullish) => `, or ${nullish}`).join("");
     return [annotated(`domain[${i}]`, `${name} is a value of type ${type}${one(parameter.literals)}${also}`)];
@@ -369,11 +379,17 @@ function closureAssumptions({ loops, more = 0, imports, constants, math }: Closu
 // Everything that the claim of a target takes for granted.
 export function assumptionsOf(
   file: string, domain: Claim["inputDomain"], preconditions: Clause[], effects: Claim["effects"] = [],
-  closure: Closure = { loops: [], imports: false }, strings = false,
+  closure: Closure = { loops: [], imports: false }, strings = false, arrays = false,
 ): Assumption[] {
   const records = domain.some(({ type }) => type === "record");
   const written = new Set(effects.flatMap(({ root, field, mode }) => (mode === "write" ? [key(root, field)] : [])));
-  const trusted = [...(strings ? [TRUSTED_STRINGS] : []), ...(closure.math ? [TRUSTED_MATH] : [])];
+  // A program with an array has the domain of semantics/math.vpr for its index facts.
+  const trusted = [...(strings ? [TRUSTED_STRINGS] : []), ...(closure.math || arrays ? [TRUSTED_MATH] : []),
+    ...(arrays ? [TRUSTED_ARRAYS] : [])];
+  // What no other code may change, beside the records.
+  const interference = arrays
+    ? { ...NO_INTERFERENCE, text: `no other code changes the ${records ? "records or arrays" : "arrays"}, their property descriptors or their prototypes during the call` }
+    : NO_INTERFERENCE;
   return [
     ...ASSUMPTIONS.map((assumption) =>
       (records && assumption.id === "typed-callers" ? { ...assumption, text: TYPED_RECORD_CALLERS }
@@ -383,7 +399,7 @@ export function assumptionsOf(
     ...preconditions.map(({ id, text }): Assumption =>
       ({ id, text: `every caller satisfies: ${text}`, source: "contracts.json", origin: "contract" })),
     ...closureAssumptions(closure),
-    ...(records ? [NO_INTERFERENCE] : []),
+    ...(records || arrays ? [interference] : []),
   ];
 }
 
@@ -475,6 +491,8 @@ const usesAny = ({ features }: Claim, base: string) => {
 const hasLoop = ({ features }: Claim) => features.includes("while") || features.includes("for");
 const hasCall = (claim: Claim) => usesAny(claim, "call");
 const hasStrings = (claim: Claim) => claim.features.includes("scalar.string");
+// An array brings the profile m6, whatever else the target uses.
+const hasArrays = (claim: Claim) => claim.features.includes("heap.array");
 // Strings, tagged values and the forms of M5, which the profile m5 brings.
 const isM5 = (claim: Claim) =>
   hasStrings(claim) || claim.features.includes("scalar.tagged") || claim.features.includes("function.inferred-result") ||
@@ -497,7 +515,7 @@ export function explainTarget({ absent: _, ...given }: TargetResult, scope: Rece
   }
   // Only a target with a loop or a call says why it lacks what only such a target has: a stored receipt of
   // another target has no such entry.
-  if ((claim?.profile === "m4" || claim?.profile === "m5") && hasLoopOrCall(claim)) {
+  if ((claim?.profile === "m4" || claim?.profile === "m5" || claim?.profile === "m6") && hasLoopOrCall(claim)) {
     if (!claim.invariants) absent["claim.invariants"] = "the function has no loop";
     if (!claim.callees) absent["claim.callees"] = "the function has no call";
     if (!target.trace) absent.trace = traceLacks(target, scope);
@@ -726,12 +744,13 @@ function effectsProblem({ effects, inputDomain }: Claim): string | null {
 
 // Design "Inputs": the types and field names of the records, and the profile that has records.
 function domainProblem({ profile, inputDomain }: Claim): string | null {
+  if (profile !== "m6" && inputDomain.some(({ type }) => type === "array")) return "a target with an array has profile m6";
   const types = new Map<string, ValueType>();
   let records = 0;
   let count = 0;
   for (const parameter of inputDomain) {
     if (parameter.type !== "record") continue;
-    if (profile !== "m3" && profile !== "m4" && profile !== "m5") return "a target with a record parameter has profile m3 or m4";
+    if (profile !== "m3" && profile !== "m4" && profile !== "m5" && profile !== "m6") return "a target with a record parameter has profile m3 or m4";
     if (++records > MAX_RECORD_PARAMETERS) return `inputDomain has more than ${MAX_RECORD_PARAMETERS} record parameters`;
     // reproduce reads all of them again for each recorded run of replay.
     count += parameter.fields.length;
@@ -955,7 +974,7 @@ function loopsAndCallsProblem({ claim, obligations }: TargetResult, targets: Tar
 function domainsOf({ inputDomain, effects }: Claim): string[] {
   return [
     ...inputDomain.flatMap((parameter, i) =>
-      (parameter.type !== "record" && (parameter.literals || parameter.nullable) ? [`domain[${i}]`] : [])),
+      (parameter.type !== "record" && parameter.type !== "array" && (parameter.literals || parameter.nullable) ? [`domain[${i}]`] : [])),
     ...effects.flatMap(({ root, field }) => {
       const i = inputDomain.findIndex(({ name }) => name === root);
       const parameter = inputDomain[i];
@@ -1022,7 +1041,7 @@ function constantsProblem({ constants, features }: Claim): string | null {
 // and a call, names them when it imports files: an imported module has the path of its source.
 function filesProblem(files: WorkFile[] | undefined, claim: Claim): string | null {
   // m5 is that of strings: with a loop or a call it names files as m4 does, and else as m3 does.
-  const profile = claim.profile !== "m5" ? claim.profile : hasLoopOrCall(claim) ? "m4" : "m3";
+  const profile = claim.profile !== "m5" && claim.profile !== "m6" ? claim.profile : hasLoopOrCall(claim) ? "m4" : "m3";
   if (!files) return profile === "m4" ? "executionIdentity of profile m4 names no files" : null;
   if (profile !== "m4" && !(profile === "m3" && files.some(({ path }) => path !== undefined))) {
     return "executionIdentity names files only in profile m4, and in profile m3 with those of imported modules";
@@ -1044,18 +1063,20 @@ function checkTarget(result: TargetResult, index: number, receipt: Receipt, dige
   if (!numbered(claim.preconditions, "requires") || !numbered(claim.postconditions, "ensures")) return "clause IDs are not in order";
   const domain = claim.inputDomain.flatMap((parameter) => (parameter.type === "record" ? parameter.fields : [parameter]));
   const strings = domain.some(({ type }) => type === "string");
-  const tagged = claim.inputDomain.some((parameter) => parameter.type !== "record" && parameter.nullable !== undefined);
-  if ((strings && !hasStrings(claim)) || (tagged && !claim.features.includes("scalar.tagged")) || isM5(claim) !== (claim.profile === "m5")) {
+  const tagged = claim.inputDomain.some((parameter) => "nullable" in parameter && parameter.nullable !== undefined);
+  if (hasArrays(claim) !== (claim.profile === "m6")) return "a target with an array, and no other, has profile m6";
+  if ((strings && !hasStrings(claim)) || (tagged && !claim.features.includes("scalar.tagged")) ||
+    (isM5(claim) && !hasArrays(claim)) !== (claim.profile === "m5")) {
     return "a target with a string, a tagged value or another form of M5, and no other, has profile m5";
   }
-  if (claim.profile !== "m4" && claim.profile !== "m5" && (hasLoopOrCall(claim) || result.trace !== undefined)) {
+  if (claim.profile !== "m4" && claim.profile !== "m5" && claim.profile !== "m6" && (hasLoopOrCall(claim) || result.trace !== undefined)) {
     return "a target with a loop or a call has profile m4";
   }
   const wrongClosure = invariantsProblem(result) ?? calleesProblem(result, index, receipt, digestOf);
   if (wrongClosure !== null) return wrongClosure;
   const closure = closureOf(index, (at) => targets[at] && { file: targets[at].target.relativePath, symbol: targets[at].target.symbol, claim: targets[at].claim });
   const assumptions = assumptionsOf(target.relativePath, claim.inputDomain, claim.preconditions, claim.effects, closure,
-    hasStrings(claim));
+    hasStrings(claim), hasArrays(claim));
   if (!isDeepStrictEqual(claim.assumptions, assumptions)) {
     return "the assumptions are not those of the claim";
   }

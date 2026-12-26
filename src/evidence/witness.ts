@@ -1,5 +1,5 @@
 // Finds an input that satisfies the preconditions (design "Witness search" and "Witness file").
-import { baseOf, type Nullish, type ValueType } from "../values.ts";
+import { baseOf, isArray, type Nullish, type ScalarType, type ValueType } from "../values.ts";
 import { setImmediate } from "node:timers/promises";
 import { readPrecondition, type ProgramRun } from "../decision.ts";
 import { argumentsOf, clauseValue, OutOfWork, Work, WORK_BUDGET } from "../evaluate.ts";
@@ -179,7 +179,7 @@ function listsOf(fn: FunctionIr): (type: Type, literals?: readonly string[], nul
   const values = valueLists(fn);
   const domains = new Map<string, Value[]>();
   return (type, literals, nullable) => {
-    const base = type === "record" || type === "nullish" ? type : baseOf(type) as ValueType;
+    const base = type === "record" || type === "nullish" ? type : baseOf(type as ScalarType) as ValueType;
     if (!literals && !nullable) return values[base as Listed];
     const key = `${base} ${literals?.join() ?? "*"} ${nullable?.join() ?? ""}`;
     let list = domains.get(key);
@@ -305,6 +305,8 @@ function* scalarCandidates(fn: FunctionIr): Generator<Input> {
 
 // The first 1,000 inputs in the design's order. The witness search and replay share it.
 export function* candidates(fn: FunctionIr): Generator<Input> {
+  // No input holds an array yet, so a target with one has no candidate: the precondition program decides.
+  if (fn.parameters.some(({ type }) => isArray(type))) return;
   const all = fn.parameters.some(({ type }) => type === "record") ? recordCandidates(fn) : scalarCandidates(fn);
   let count = 0;
   for (const input of all) {

@@ -30,6 +30,7 @@ export function loweredRules(fn: FunctionIr): Set<string> {
       case 'wrap': used.add('wrap-tagged'); return expression(e.operand);
       case 'narrow': used.add('narrow'); return expression(e.operand);
       case 'length': used.add('length-string'); return expression(e.operand);
+      case 'array-length': used.add('array-length'); return expression(e.operand);
       case 'field': return void used.add(ruleOn('read-field', e.type));
       case 'unary': used.add(operation(e.operator, [e.operand])); return expression(e.operand);
       case 'binary': {

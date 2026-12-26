@@ -1,21 +1,21 @@
 // Writes one Viper program for a target, and its precondition program (design "Lowering and Viper
 // output"). The forms of expressions come from semantics/rules.json. The program must never contain
-// `assume`, `inhale`, a domain other than the unchanged texts of semantics/number.vpr and
-// string.vpr, a function without a
-// body, or a call to the method that is checked: with any of these, Silicon can report success for a false
-// contract. A method without a body stands only for a callee in `fn.callees`, which `decide` wants proved in
-// the same run (M4 design "Calls").
+// `assume`, `inhale`, a domain other than the unchanged texts of the prelude files of semantics/, a function
+// without a body, or a call to the method that is checked: with any of these, Silicon can report success for a
+// false contract. A method without a body stands only for a callee in `fn.callees`, which `decide` wants proved
+// in the same run (M4 design "Calls"). The one other exception are the fact functions of the unchanged text of
+// semantics/index.vpr, with the domain and the axiom of array.vpr (M6 design "What the emitter may write").
 import { readFileSync } from 'node:fs';
 import { MAX_FILE_BYTES } from '../evidence/bundle.ts';
 import type { SourcePosition, ViperPosition } from '../evidence/receipt.ts';
 import type { ModelParameter } from '../evidence/model.ts';
 import type { Effect, Expression, FunctionIr, Statement, Type, ValueType, Variable } from '../lower/ir.ts';
-import { comparesLengths, integralConstant } from '../lower/lengths.ts';
+import { comparesLengths, integralConstant, isLength } from '../lower/lengths.ts';
 import { loopLines, type Loop, type LoopLine } from '../lower/loops.ts';
 import { ruleFor, type Rule } from '../lower/lower.ts';
 import { inTemporaries, throws } from '../lower/temporaries.ts';
 import { SEMANTICS_FILES, type Mapped, type Origin, type Reason } from './map.ts';
-import { baseOf, isTagged, numberBits, stringOf, type Nullish, type ScalarType } from '../values.ts';
+import { baseOf, isArray, isTagged, numberBits, stringOf, type Nullish, type ScalarType } from '../values.ts';
 const staticType = (type: string, nullable?: readonly Nullish[]) => (nullable ? `${type}?` : type) as ScalarType;
 import { listObligations, type Listed, type Site } from './obligations.ts';
 
@@ -54,6 +54,11 @@ const NARROWING = readFileSync(new URL('../../semantics/tagged.vpr', import.meta
 // The domain of Math, in the same way as that of number, and behind it the functions, which are helpers.
 const MATH = readFileSync(new URL('../../semantics/math.vpr', import.meta.url), 'utf8');
 const MATH_PRELUDE = MATH.slice(0, MATH.indexOf('\nfunction ') + 1);
+// Locations, lengths and the facts about array keys (M6 design "Prelude"). A program with an array holds both.
+const ARRAY_PRELUDE = readFileSync(new URL('../../semantics/array.vpr', import.meta.url), 'utf8');
+const INDEX_PRELUDE = readFileSync(new URL('../../semantics/index.vpr', import.meta.url), 'utf8');
+// ECMA-262, "Array instances": no length is greater.
+const MAX_ARRAY_LENGTH = 4294967295n;
 const HELPERS = new Map([...`${semantics}${NARROWING}${MATH}`.matchAll(/^function (\w+)\([^]*?^}\n/gm)].map((found) => [found[1]!, found[0]]));
 
 // The prefixes v, c, m_, r_ and l_ keep every name away from Viper's reserved words.
@@ -65,8 +70,8 @@ export const viperName = ({ kind, index, name }: Variable) =>
 const TYPE_NAMES: Record<ValueType | 'nullish' | 'record', string> = {
   bigint: 'Int', boolean: 'Bool', number: 'JSNumber', string: 'JSString', nullish: 'Int', record: 'Ref',
 };
-// The type of the payload of a tagged type, or the type itself.
-const payload = (type: Type) => (type === 'record' ? type : baseOf(type));
+// The type of the payload of a tagged type, or the type itself. An array is a reference, as a record is.
+const payload = (type: Type) => (type === 'record' || isArray(type) ? 'record' : baseOf(type));
 // The second Viper variable of a tagged variable: 0 for a value, else as below.
 const tagName = (variable: Variable) => `${viperName(variable)}_t`;
 const TAGS: Record<Nullish, number> = { null: 1, undefined: 2 };
@@ -137,7 +142,8 @@ function operandsOf(e: Operation, field: string): (Expression | string)[] {
       : typeof e.value === 'number' ? numberLiteral(numberBits(e.value))
       : typeof e.value === 'string' ? stringLiteral(e.value) : String(e.value)];
     case 'unary':
-    case 'length': return [e.operand];
+    case 'length':
+    case 'array-length': return [e.operand];
     case 'binary': return [e.left, e.right];
     case 'conditional': return [e.condition, e.whenTrue, e.whenFalse];
     case 'field': return [{ kind: 'variable', type: 'record', variable: e.object, span: e.span }, field];
@@ -210,6 +216,7 @@ function withArguments(e: Expression, args: Expression[]): Expression {
     case 'unary':
     case 'wrap':
     case 'length':
+    case 'array-length':
     case 'narrow': return { ...e, operand: put(e.operand) };
     case 'binary': return { ...e, left: put(e.left), right: put(e.right) };
     case 'conditional':
@@ -244,6 +251,7 @@ class Writer {
   usesString = false;
   usesLength = false;
   usesMath = false;
+  usesArrays = false;
   /** The function whose text is written: the target, or the callee whose header is written. */
   fn: FunctionIr;
   private readonly fields: string;
@@ -350,6 +358,7 @@ class Writer {
     const base = payload(type);
     this.usesNumber ||= base === 'number';
     this.usesString ||= base === 'string';
+    this.usesArrays ||= isArray(type);
     return TYPE_NAMES[base];
   }
 
@@ -417,8 +426,8 @@ class Writer {
     const start = this.text.length;
     for (const [i, side] of [left, right].entries()) {
       if (i === 1) this.write(` ${operator === '===' ? '==' : operator === '!==' ? '!=' : operator} `);
-      if (side.kind === 'length') {
-        this.write('js_str_len(');
+      if (isLength(side)) {
+        this.write(side.kind === 'length' ? 'js_str_len(' : 'js_length(');
         this.expression(side.operand, clauseId);
         this.write(')');
       } else {
@@ -510,6 +519,7 @@ class Writer {
     if (e.kind === 'narrow') return this.narrow(e, clauseId);
     if (comparesLengths(e)) return this.lengthComparison(e as Equality, clauseId);
     this.usesLength ||= e.kind === 'length';
+    this.usesArrays ||= e.kind === 'array-length';
     if (isTaggedEquality(e)) return this.equality(e as Equality, clauseId);
     if (e.kind === 'field') {
       // In the body a field is read only by its own assignment, behind its check.
@@ -871,11 +881,19 @@ class Writer {
 
   // The prelude, the helpers and the fields in front of the method, the helpers in the order of their file.
   program(method: string): Program & { offset: number } {
+    // The facts of semantics/index.vpr are about numbers, and speak of the length through js_num_u and of whole
+    // numbers through js_math_trunc.
+    if (this.usesArrays) this.helpers.add('js_math_trunc');
     const used = [...HELPERS].filter(([name]) => this.helpers.has(name));
     // The conversion takes a string's length as a number, so it needs both.
-    const prefix = (this.usesNumber || this.usesLength ? `${PRELUDE}\n` : '')
-      + (this.usesString || this.usesLength ? `${STRING_PRELUDE}\n` : '') + (this.usesLength ? `${LENGTH_PRELUDE}\n` : '')
-      + (this.usesMath ? `${MATH_PRELUDE}\n` : '') + used.map(([, text]) => `${text}\n`).join('') + this.fields;
+    // `.length` of a string takes a length as a number, so it needs both; an array needs that conversion too.
+    const number = this.usesNumber || this.usesLength || this.usesArrays;
+    const string = this.usesString || this.usesLength;
+    const unsigned = this.usesLength || this.usesArrays;
+    const math = this.usesMath || this.usesArrays;
+    const prefix = (number ? `${PRELUDE}\n` : '') + (string ? `${STRING_PRELUDE}\n` : '')
+      + (unsigned ? `${LENGTH_PRELUDE}\n` : '') + (math ? `${MATH_PRELUDE}\n` : '')
+      + (this.usesArrays ? `${ARRAY_PRELUDE}\n${INDEX_PRELUDE}\n` : '') + used.map(([, text]) => `${text}\n`).join('') + this.fields;
     const members = [...used.map(([name]) => name), method];
     if (prefix.length + this.text.length > this.limit) throw new ProgramLimitError(this.limit);
 
@@ -889,10 +907,14 @@ class Writer {
       lines.push({ span, origin: 'generated', reason: 'prelude' });
     };
     // The blocks in the order of the prefix.
-    if (this.usesNumber || this.usesLength) block(PRELUDE, 'semantics/number.vpr');
-    if (this.usesString || this.usesLength) block(STRING_PRELUDE, 'semantics/string.vpr');
-    if (this.usesLength) block(LENGTH_PRELUDE, 'semantics/length.vpr');
-    if (this.usesMath) block(MATH_PRELUDE, 'semantics/math.vpr');
+    if (number) block(PRELUDE, 'semantics/number.vpr');
+    if (string) block(STRING_PRELUDE, 'semantics/string.vpr');
+    if (unsigned) block(LENGTH_PRELUDE, 'semantics/length.vpr');
+    if (math) block(MATH_PRELUDE, 'semantics/math.vpr');
+    if (this.usesArrays) {
+      block(ARRAY_PRELUDE, 'semantics/array.vpr');
+      block(INDEX_PRELUDE, 'semantics/index.vpr');
+    }
     for (const [name, text] of used) {
       headers.push({ name, line: lines.length + 1 });
       block(text, NARROWING.includes(text) ? 'semantics/tagged.vpr' : MATH.includes(text) ? 'semantics/math.vpr' : 'semantics/bigint.vpr');
@@ -968,6 +990,16 @@ function requires(out: Writer, bounded: boolean): void {
   for (const { effect, text } of permissions(out)) {
     out.from(effect.span, 'permission', 'contract', effect.id);
     out.write(`\n  requires ${text}`);
+  }
+  for (const parameter of out.fn.parameters) {
+    if (!isArray(parameter.type)) continue;
+    const array = viperName(parameter);
+    const length = `js_length(${array})`;
+    out.from(out.fn.span, 'non-null');
+    out.write(`\n  requires ${array} != null`);
+    out.from(out.fn.span, 'requires');
+    out.write(`\n  requires js_ix_length(${length}) && 0 <= ${length} && ${length} <= ${MAX_ARRAY_LENGTH}`);
+    if (parameter.length !== undefined) out.write(`\n  requires ${length} == ${parameter.length}`);
   }
   for (const parameter of out.fn.parameters) {
     if (!parameter.literals && !parameter.nullable) continue;

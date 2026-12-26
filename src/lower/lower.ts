@@ -3,7 +3,7 @@
 // What it throws is a TypeError: analyze() passes that on as a fault of this program, while another
 // error would count as a failure of the compiler.
 import { isGlobalUndefined } from '../frontend/global-undefined.ts';
-import { baseOf, isTagged, type Nullable, type Nullish, type ScalarType } from '../values.ts';
+import { baseOf, isArray, isTagged, type Nullable, type Nullish, type ScalarType } from '../values.ts';
 import { readFileSync } from 'node:fs';
 import {
   NodeFlags, SyntaxKind, tokenToString, type BigIntLiteral, type BinaryExpression, type Block, type CallExpression,
@@ -81,7 +81,7 @@ export function ruleFor(
  * that selects it. The bare ID is that of bigint.
  */
 export const ruleOn = (base: string, type: Type): string =>
-  (type === 'bigint' ? base : `${base}-${isTagged(type) ? 'tagged' : type}`);
+  (type === 'bigint' ? base : `${base}-${isArray(type) ? 'array' : isTagged(type) ? 'tagged' : type}`);
 
 function typeOfRule(syntax: string | null, operands: Expression[]): Type {
   const types = operands.map((operand) => operand.type);
@@ -92,7 +92,7 @@ function typeOfRule(syntax: string | null, operands: Expression[]): Type {
 
 // `e` as a value of `to`: a base value is wrapped, and `null` and `undefined` take the type.
 function coerce(e: Expression, to: Type): Expression {
-  if (to === e.type || to === 'record' || e.type === 'record') return e;
+  if (to === e.type || to === 'record' || e.type === 'record' || isArray(to) || isArray(e.type)) return e;
   if (!isTagged(to)) return isTagged(e.type) ? { kind: 'narrow', type: to as ValueType, operand: e, span: e.span } : e;
   // A conditional of only `null` and `undefined` has the type at every depth.
   if (e.type === 'nullish') {
@@ -105,7 +105,7 @@ function coerce(e: Expression, to: Type): Expression {
 
 // `e` as a value of its base type, where an operator or a condition reads it.
 const based = (e: Expression): Expression =>
-  (e.type !== 'record' && e.type !== 'nullish' && isTagged(e.type) ? coerce(e, baseOf(e.type)) : e);
+  (e.type !== 'record' && e.type !== 'nullish' && !isArray(e.type) && isTagged(e.type) ? coerce(e, baseOf(e.type)) : e);
 
 // The one type of the two sides of `===`, `!==` or `? :` on tagged values, `null` or `undefined`.
 function joint(a: Expression, b: Expression): Type {
@@ -261,6 +261,7 @@ function expression(node: Node, names: Names): Expression {
           && !((value as Identifier).text === 'undefined' && !names.otherUndefined?.(value as Identifier))
           && !names.constant?.(value as Identifier)
           && names.variable(value as Identifier).type === 'record' ? undefined : operand(value);
+        if (found && isArray(found.type)) return { kind: 'array-length', type: 'number', operand: found, span };
         if (found) return { kind: 'length', type: 'number', operand: based(found), span };
       }
       const { object, field } = access(node as PropertyAccessExpression, names);
@@ -354,13 +355,15 @@ export async function lowerFunction(
 ): Promise<FunctionIr> {
   const { node: fn, checker, position } = target;
   const fields = signature.fields ?? [];
-  const parameters: Variable[] = signature.parameters.map((parameter, index) => ({
-    kind: 'parameter', index, name: parameter.name,
-    type: parameter.type === 'record' ? parameter.type : staticType(parameter.type, parameter.nullable),
-    ...(parameter.type !== 'record' && parameter.nullable && { nullable: parameter.nullable }),
-    ...(parameter.type === 'record' && { fields: parameter.fields.map(({ name }) => name) }),
-    ...(parameter.type !== 'record' && parameter.literals && { literals: parameter.literals }),
-  }));
+  const parameters: Variable[] = signature.parameters.map((parameter, index) => {
+    const variable = { kind: 'parameter' as const, index, name: parameter.name };
+    if (parameter.type === 'record') return { ...variable, type: parameter.type, fields: parameter.fields.map(({ name }) => name) };
+    if (parameter.type === 'array') {
+      return { ...variable, type: `${parameter.element}[]` as const, ...(parameter.length !== undefined && { length: parameter.length }) };
+    }
+    const { type, nullable, literals } = parameter;
+    return { ...variable, type: staticType(type, nullable), ...(nullable && { nullable }), ...(literals && { literals }) };
+  });
   const returnType = staticType(signature.returnType, signature.returnNullable);
   const effects = (contract.effects ?? []).map(({ root, field, mode }, n): Effect => {
     const parameter = parameters.findIndex(({ name }) => name === root);

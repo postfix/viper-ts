@@ -1,11 +1,12 @@
 // Reads Silicon's `variables` counterexample. It is only a suggestion: replay checks what it says.
 import { isDeepStrictEqual } from "node:util";
-import { baseOf, isTagged, type ScalarType, type Value, type ValueType } from "../values.ts";
+import { baseOf, isArray, isTagged, type ArrayKind, type ScalarType, type Value, type ValueType } from "../values.ts";
 import type { Input } from "./input.ts";
 
 // `name` is the Viper name of the parameter, such as v0_x. `entry` is null for a modeled field without an effect.
 export type ModelParameter =
-  | { name: string; type: ScalarType }
+  // An array is not read from a counterexample: the search gives such inputs.
+  | { name: string; type: ScalarType | ArrayKind }
   | { name: string; type: "record"; fields: { name: string; type: ScalarType; entry: string | null }[] };
 
 // Z3 writes a negative number as (- 5), and Silicon writes a stored literal as -5.
@@ -73,6 +74,7 @@ export function readCounterexample(model: Record<string, string> | undefined, pa
     const text = textOf(parameter.name);
     if (text === undefined) return null;
     if (parameter.type !== "record") {
+      if (isArray(parameter.type)) return null;
       // A tagged value is two variables of the program, which are not read: the search gives such inputs.
       if (isTagged(parameter.type)) return null;
       const value = read(text, parameter.type as ValueType);

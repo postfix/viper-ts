@@ -14,10 +14,13 @@ export function integralConstant(e: Expression): bigint | undefined {
   return found === undefined ? undefined : -found;
 }
 
+/** `.length` of a string or of an array. */
+export const isLength = (e: Expression): e is Extract<Expression, { kind: 'length' | 'array-length' }> =>
+  e.kind === 'length' || e.kind === 'array-length';
+
 /** Whether `e` compares a length with a length or with an integral constant. */
 export function comparesLengths(e: Expression): boolean {
   if (e.kind !== 'binary' || !COMPARISONS.has(e.operator)) return false;
   const sides = [e.left, e.right];
-  return sides.some((side) => side.kind === 'length')
-    && sides.every((side) => side.kind === 'length' || integralConstant(side) !== undefined);
+  return sides.some(isLength) && sides.every((side) => isLength(side) || integralConstant(side) !== undefined);
 }

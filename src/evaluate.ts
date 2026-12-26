@@ -182,6 +182,9 @@ export function evaluate(expression: Expression, environment: Environment, work:
       return sized(typeof expression.value === "bigint" ? bounded(expression.value) : expression.value);
     case "wrap":
       return value(expression.operand);
+    // No input holds an array yet, so no clause on one is evaluated.
+    case "array-length":
+      throw new TypeError("no input holds an array");
     case "length": {
       const found = value(expression.operand);
       return found === undefined ? undefined : (found as string).length;

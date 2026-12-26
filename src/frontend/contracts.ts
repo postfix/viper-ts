@@ -223,7 +223,8 @@ export function checkClauses(
   const places = new Map<string, SourcePosition>();
   // A record has the fields that its parameter lists; clauses compare records of any two types.
   const types = new Map(parameters.map((parameter): [string, ExpressionType] => [parameter.name,
-    parameter.type !== 'record' ? staticType(parameter.type, parameter.nullable) : recordOf(parameter.fields)]));
+    parameter.type === 'record' ? recordOf(parameter.fields)
+      : parameter.type === 'array' ? `${parameter.element}[]` : staticType(parameter.type, parameter.nullable)]));
   // With such a parameter the two words are ambiguous, so no clause is read.
   const reserved = ['result', 'old'].find((name) => types.has(name));
   if (reserved) return { rejections: [{ clause: null, message: `a parameter cannot be named ${reserved}` }], rules: [], places, constants: read };

@@ -7,7 +7,7 @@ import { after } from 'node:test';
 import { API } from 'typescript/async';
 import { SyntaxKind, type FunctionDeclaration } from 'typescript/ast';
 import { crashesCompiler } from '../../../src/frontend/precheck.ts';
-import { checkFunction, type FunctionCheck } from '../../../src/frontend/subset.ts';
+import { checkFunction, type Extensions, type FunctionCheck } from '../../../src/frontend/subset.ts';
 
 const api = new API({ cwd: tmpdir(), runExternalCode: false });
 after(() => api.close());
@@ -16,6 +16,7 @@ export async function checkSource(
   source: string,
   effects: { root: string; field: string }[] = [],
   files: Record<string, string> = {},
+  extensions: Extensions = {},
 ): Promise<FunctionCheck> {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'viper-ts-check-')));
   try {
@@ -28,7 +29,9 @@ export async function checkSource(
     const file = (await program.getSourceFile(join(dir, 'a.ts')))!;
     const fn = file.statements.find((s) => s.kind === SyntaxKind.FunctionDeclaration) as FunctionDeclaration;
     const readable = (path: string) => !crashesCompiler(readFileSync(path, 'utf8'));
-    return await checkFunction(file, fn, checker, { effects, invariants: [] }, { readable, printsSeparatedLiterals: false, runsAsScript: false, runsAsCommonJs: async () => false, packageOf: () => undefined });
+    return await checkFunction(file, fn, checker, { effects, invariants: [] }, { readable, printsSeparatedLiterals: false, runsAsScript: false, runsAsCommonJs: async () => false, packageOf: () => undefined,
+      // The library is what stands in the compiler's own folders.
+      isLibrary: async (path: string) => path.includes('/node_modules/') || path.startsWith('bundled:') }, new Map(), extensions);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

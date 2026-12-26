@@ -3,12 +3,12 @@
 // the state `entry`.
 import type { SourcePosition } from '../evidence/receipt.ts';
 import type { ValueType } from '../frontend/subset.ts';
-import type { Nullable, Nullish, ScalarType } from '../values.ts';
+import type { ArrayKind, Nullable, Nullish, ScalarType } from '../values.ts';
 import type { Callee } from './lower.ts';
 
 export type { ValueType };
-/** Of a variable or an expression. A record is a reference to an object. */
-export type Type = ScalarType | 'record';
+/** Of a variable or an expression. A record and an array are references to an object. */
+export type Type = ScalarType | 'record' | ArrayKind;
 
 export type UnaryOperator = '!' | '-' | 'Math.abs' | 'Math.sqrt' | 'Math.floor' | 'Math.ceil' | 'Math.trunc' | 'Math.round' | 'Math.sign';
 export type BinaryOperator = '+' | '-' | '*' | '/' | '%' | '<' | '<=' | '>' | '>=' | '===' | '!==' | '&&' | '||' | 'Math.max' | 'Math.min';
@@ -32,6 +32,8 @@ export interface Variable {
   fields?: string[];
   /** A parameter of a literal union: the only strings that it has at entry, sorted, in the form of a file. */
   literals?: readonly string[];
+  /** A parameter of a tuple type: its length. */
+  length?: number;
   /** Of a tagged type: what it can be beside its base type. */
   nullable?: readonly Nullish[];
 }
@@ -49,6 +51,8 @@ export type Expression = Node & { type: Type } & (
   | { kind: 'wrap'; type: Nullable; operand: Expression }
   /** `.length` of a string. */
   | { kind: 'length'; type: 'number'; operand: Expression }
+  /** `.length` of an array. */
+  | { kind: 'array-length'; type: 'number'; operand: Expression }
   /** A tagged value used as its base type: an obligation proves that it holds a value. */
   | { kind: 'narrow'; type: ValueType; operand: Expression }
   | { kind: 'variable'; variable: Variable }

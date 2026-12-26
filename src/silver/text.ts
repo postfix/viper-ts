@@ -3,10 +3,31 @@
 // out, not negated or in a branch, behind which everything would be proved, and an assignment that is left out.
 // It takes nothing from emit.ts but the names of the variables, and does not see a line at the wrong place or
 // with a wrong value.
+import { readFileSync } from 'node:fs';
 import type { FunctionIr, Statement } from '../lower/ir.ts';
 import { viperName } from './emit.ts';
 
+// The only functions without a body that a program holds are those of this text, unchanged.
+const INDEX_PRELUDE = readFileSync(new URL('../../semantics/index.vpr', import.meta.url), 'utf8');
+
+// Silicon takes the postcondition of a function or method without a body as given, and `assume` and `inhale`
+// state what nothing proves (M6 design "What the emitter may write"). A callee stands as a method without one.
+function assumedProblem(text: string, fn: FunctionIr): string | undefined {
+  const rest = text.replace(`${INDEX_PRELUDE}\n`, '\n');
+  if (/^\s*(assume|inhale)\b/m.test(rest)) return 'a statement that states what nothing proves';
+  // One part for each declaration at the top level.
+  for (const declaration of rest.split(/^(?=(?:function|method|domain|field|define|predicate) )/m)) {
+    const found = /^(function|method) (\w+)/.exec(declaration);
+    if (!found || /^\{/m.test(declaration)) continue;
+    const callee = found[1] === 'method' ? /^m(\d+)_/.exec(found[2]!) : null;
+    if (!callee || Number(callee[1]) >= fn.callees.length) return `${found[2]} has no body`;
+  }
+  return undefined;
+}
+
 export function textProblem(text: string, fn: FunctionIr): string | undefined {
+  const assumed = assumedProblem(text, fn);
+  if (assumed !== undefined) return assumed;
   // Of each loop, the text of a literal condition, or null for one that a temporary or a variable holds.
   const conditions = new Map<number, string | null>();
   // The assignments that each local and copy has, and the lines that the program has for them.

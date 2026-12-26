@@ -24,12 +24,12 @@ export function checkInput(input: Input, parameters: readonly Parameter[]): stri
   const { arguments: values, objects } = input;
   if (values.length !== parameters.length) return `needs ${parameters.length} values`;
   const wrong = parameters.find((parameter, i) => values[i]!.type !== parameter.type &&
-    !(parameter.type !== "record" && parameter.nullable?.includes(values[i]!.type as Nullish)));
+    !("nullable" in parameter && parameter.nullable?.includes(values[i]!.type as Nullish)));
   if (wrong) return `needs a ${wrong.type} for ${wrong.name}`;
   // A value outside a declared domain is no input of the target.
   const outside = (value: Value, literals?: readonly string[]) =>
     literals !== undefined && value.type === "string" && !literals.includes(value.value);
-  const stray = parameters.find((parameter, i) => parameter.type !== "record" && outside(values[i] as Value, parameter.literals));
+  const stray = parameters.find((parameter, i) => "literals" in parameter && outside(values[i] as Value, parameter.literals));
   if (stray) return `needs one of the strings of its type for ${stray.name}`;
   if (objects.some(({ id }, n) => id !== `o${n}`)) return "needs objects with the IDs o0, o1 and so on, in this order";
   const places = new Map(objects.map(({ id }, n) => [id, n]));

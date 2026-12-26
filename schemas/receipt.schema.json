@@ -227,12 +227,12 @@
       "required": ["kind", "profile", "features", "inputDomain", "assumptions", "conditionalOn", "preconditions", "postconditions", "effects"],
       "properties": {
         "kind": { "enum": ["functional", "safety-only"] },
-        "profile": { "enum": ["m1", "m2", "m3", "m4", "m5"] },
+        "profile": { "enum": ["m1", "m2", "m3", "m4", "m5", "m6"] },
         "features": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/text" } },
         "inputDomain": {
           "type": "array",
           "maxItems": 65536,
-          "items": { "anyOf": [{ "$ref": "#/definitions/field" }, { "$ref": "#/definitions/recordParameter" }] }
+          "items": { "anyOf": [{ "$ref": "#/definitions/field" }, { "$ref": "#/definitions/recordParameter" }, { "$ref": "#/definitions/arrayParameter" }] }
         },
         "assumptions": { "type": "array", "items": { "$ref": "#/definitions/assumption" } },
         "conditionalOn": { "const": "external-callers" },
@@ -359,6 +359,17 @@
       "additionalProperties": false,
       "required": ["name", "type"],
       "properties": { "name": { "$ref": "#/definitions/text" }, "type": { "enum": ["bigint", "boolean", "number", "string"] }, "literals": { "type": "array", "minItems": 1, "maxItems": 100, "items": { "type": "string", "pattern": "^([0-9a-f]{4})*$" } }, "nullable": { "type": "array", "minItems": 1, "maxItems": 2, "uniqueItems": true, "items": { "enum": ["null", "undefined"] } } }
+    },
+    "arrayParameter": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "type", "element"],
+      "properties": {
+        "name": { "$ref": "#/definitions/text" },
+        "type": { "const": "array" },
+        "element": { "enum": ["bigint", "boolean", "number", "string"] },
+        "length": { "type": "integer", "minimum": 1 }
+      }
     },
     "recordParameter": {
       "type": "object",

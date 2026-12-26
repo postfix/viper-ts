@@ -5,15 +5,16 @@ import { readFileSync } from 'node:fs';
 import { rules } from '../lower/lower.ts';
 import { loadSchema, parseJson } from '../json.ts';
 import type { Type } from '../lower/ir.ts';
-import { baseOf, isTagged } from '../values.ts';
+import { baseOf, elementOf, isArray, isTagged } from '../values.ts';
 
-export type CapabilityId = 'scalar.bool' | 'scalar.bigint' | 'scalar.number' | 'scalar.string' | 'scalar.tagged' | 'heap.record' | 'control.loop' | 'call.closed' | 'function.inferred-result' | 'scalar.math' | 'module.constant';
+export type CapabilityId = 'scalar.bool' | 'scalar.bigint' | 'scalar.number' | 'scalar.string' | 'scalar.tagged' | 'heap.record' | 'control.loop' | 'call.closed' | 'function.inferred-result' | 'scalar.math' | 'module.constant' | 'heap.array';
 
 const OF_TYPE: Record<Type, CapabilityId> = {
   boolean: 'scalar.bool', bigint: 'scalar.bigint', number: 'scalar.number', string: 'scalar.string',
   record: 'heap.record',
   nullish: 'scalar.tagged', 'bigint?': 'scalar.tagged', 'boolean?': 'scalar.tagged', 'number?': 'scalar.tagged',
   'string?': 'scalar.tagged',
+  'bigint[]': 'heap.array', 'boolean[]': 'heap.array', 'number[]': 'heap.array', 'string[]': 'heap.array',
 };
 
 /** The gates as the installed program states them. */
@@ -24,6 +25,9 @@ export function openCapabilities(): ReadonlySet<CapabilityId> {
   );
   return new Set(capabilities.filter(({ gate }) => gate === 'open').map(({ id }) => id));
 }
+
+export const closedMessage = (id: CapabilityId) =>
+  `the capability ${id} is closed: its rules are not qualified, see semantics/qualification.json`;
 
 export const isType = (of: string): of is Type => Object.hasOwn(OF_TYPE, of);
 
@@ -40,8 +44,9 @@ export interface Needs {
 
 export function capabilitiesOf(used: readonly string[], types: readonly Type[]): Needs {
   // A tagged type needs the capability of its base type too.
-  const byType = new Set(types.flatMap((type) => (type !== 'record' && type !== 'nullish' && isTagged(type)
-    ? [OF_TYPE[type], OF_TYPE[baseOf(type)]] : [OF_TYPE[type]])));
+  // An array needs that of its elements, and that of number, which its length and indexes are.
+  const byType = new Set(types.flatMap((type) => (isArray(type) ? [OF_TYPE[type], OF_TYPE[elementOf(type)], OF_TYPE.number]
+    : type !== 'record' && type !== 'nullish' && isTagged(type) ? [OF_TYPE[type], OF_TYPE[baseOf(type)]] : [OF_TYPE[type]])));
   const byRule = rules.filter((rule) => used.includes(rule.id)).map((rule) => rule.capability);
   return { capabilities: [...new Set([...byType, ...byRule])].sort(), byType };
 }

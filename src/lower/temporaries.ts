@@ -4,7 +4,7 @@
 // arguments come first, and what stands before it in the source is read before it (M4 design "Order of
 // evaluation"). The condition of a loop is computed by the statements in its `test`.
 import type { Expression, Statement, Type, Variable } from './ir.ts';
-import { comparesLengths } from './lengths.ts';
+import { comparesLengths, isLength } from './lengths.ts';
 
 /** Whether JavaScript can throw on this operation itself. Dividing numbers never does. */
 export const throws = (e: Expression) =>
@@ -20,6 +20,7 @@ function mustBeSkipped(e: Expression): boolean {
     case 'variable': return false;
     case 'unary':
     case 'length':
+    case 'array-length':
     case 'wrap': return mustBeSkipped(e.operand);
     case 'binary': return throws(e) || mustBeSkipped(e.left) || mustBeSkipped(e.right);
     case 'conditional': return mustBeSkipped(e.condition) || mustBeSkipped(e.whenTrue) || mustBeSkipped(e.whenFalse);
@@ -65,13 +66,14 @@ export function inTemporaries(body: Statement[]): { body: Statement[]; temporari
       case 'wrap': return { ...e, operand: value(e.operand, out) };
       case 'unary':
       case 'length':
+      case 'array-length':
       case 'narrow':
         operation = { ...e, operand: value(e.operand, out) };
         break;
       case 'binary': {
         // A length is not put into a temporary where it is compared as an integer.
         if (comparesLengths(e)) {
-          const side = (one: Expression) => (one.kind === 'length' ? { ...one, operand: value(one.operand, out) } : one);
+          const side = (one: Expression) => (isLength(one) ? { ...one, operand: value(one.operand, out) } : one);
           operation = { ...e, left: side(e.left), right: side(e.right) };
           break;
         }

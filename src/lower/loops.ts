@@ -56,6 +56,7 @@ function useOf(fn: FunctionIr, loop: Loop): Use {
       case 'unary':
       case 'wrap':
       case 'length':
+      case 'array-length':
       case 'narrow': return expression(e.operand);
       case 'binary': return [e.left, e.right].forEach(expression);
       case 'conditional': return [e.condition, e.whenTrue, e.whenFalse].forEach(expression);
@@ -263,6 +264,7 @@ function clauseReads(loop: Loop): Map<string, Set<Variable>> {
       case 'unary':
       case 'wrap':
       case 'length':
+      case 'array-length':
       case 'narrow': return expression(e.operand);
       case 'binary': return [e.left, e.right].forEach(expression);
       case 'conditional': return [e.condition, e.whenTrue, e.whenFalse].forEach(expression);

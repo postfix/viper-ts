@@ -1,0 +1,10 @@
+domain JSArray {
+  function js_slot(a: Ref, k: Int): Ref
+  function js_slot_a(r: Ref): Ref
+  function js_slot_k(r: Ref): Int
+  function js_length(a: Ref): Int
+  axiom js_slot_injective {
+    forall a: Ref, k: Int :: {js_slot(a, k)}
+      js_slot_a(js_slot(a, k)) == a && js_slot_k(js_slot(a, k)) == k
+  }
+}

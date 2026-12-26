@@ -57,7 +57,8 @@
               "call.closed",
               "function.inferred-result",
               "scalar.math",
-              "module.constant"
+              "module.constant",
+              "heap.array"
             ]
           },
           "representation": {
@@ -66,7 +67,8 @@
               "boolean",
               "number",
               "string",
-              "tagged"
+              "tagged",
+              "array"
             ]
           },
           "signatures": {
@@ -124,7 +126,11 @@
         "bigint?",
         "boolean?",
         "number?",
-        "string?"
+        "string?",
+        "bigint[]",
+        "boolean[]",
+        "number[]",
+        "string[]"
       ]
     }
   }
