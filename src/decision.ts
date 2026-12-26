@@ -408,7 +408,7 @@ export function decide(facts: Facts): Decision {
   const refused = obligations.filter(({ kind, state }) => state === "REJECTED" && kind !== "precondition_admission");
   if (refused.length > 0) {
     const ofClause = ({ kind, clauseId }: Obligation) =>
-      kind === "contract_division" || kind === "well_formed" || (kind === "narrowing" && clauseId !== undefined);
+      kind === "contract_division" || kind === "contract_index" || kind === "well_formed" || (kind === "narrowing" && clauseId !== undefined);
     if (refused.every(ofClause)) return end("CONTRACT_NOT_WELL_DEFINED");
     // An index that was not shown to be inside the array is a failure to admit the domain (M6 design).
     const outside = refused.filter(({ kind }) => kind === "index_bounds");
@@ -442,7 +442,7 @@ export function decide(facts: Facts): Decision {
   // The entries of the contract and the callees are all named, so this runs also for a target without either.
   const closure = closureProblem(facts, obligations);
   if (closure !== undefined) return disagree(closure);
-  const divided = obligations.filter(({ kind }) => kind === "source_division" || kind === "contract_division" || kind === "narrowing");
+  const divided = obligations.filter(({ kind }) => kind === "source_division" || kind === "contract_division" || kind === "contract_index" || kind === "narrowing");
   if (!isDeepStrictEqual(sorted(divided), sorted(facts.divisions))) {
     return disagree("The obligations are not one for each division and remainder of the body and the clauses");
   }

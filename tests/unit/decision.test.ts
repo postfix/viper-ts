@@ -881,3 +881,15 @@ test("a rejected index_bounds ends as INDEX_NOT_IN_BOUNDS, and each element read
   is(decide(facts({ ...all, needed: [] })), "TOOL_ERROR", "RESULT_INCONSISTENT");
   is(decide(facts({ obligations: [POST], needed: [needed(BOUNDS)], divisions: [] })), "TOOL_ERROR", "RESULT_INCONSISTENT");
 });
+
+// A clause that reads outside an array says nothing: it is the contract that is not well-defined (M6 design).
+test("a rejected contract_index ends as CONTRACT_NOT_WELL_DEFINED, and each element read of a clause needs one", () => {
+  const READ: UnjudgedObligation = {
+    id: "contract_index:0", kind: "contract_index", clauseId: "ensures[0]", sourceSpan: SPAN, silverSpan: silver(6), origin: "contract",
+    sourceSha256: "a".repeat(64),
+  };
+  const all = { obligations: [POST, READ], needed: [], divisions: [needed(READ)] };
+  const failed = main("verification_failure", [error("application.precondition", 6)]);
+  is(decide(facts({ ...all, main: failed })), "NOT_PROVED", "CONTRACT_NOT_WELL_DEFINED");
+  is(decide(facts({ ...all, divisions: [] })), "TOOL_ERROR", "RESULT_INCONSISTENT");
+});

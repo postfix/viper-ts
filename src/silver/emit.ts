@@ -59,7 +59,9 @@ const ARRAY_PRELUDE = readFileSync(new URL('../../semantics/array.vpr', import.m
 const INDEX_PRELUDE = readFileSync(new URL('../../semantics/index.vpr', import.meta.url), 'utf8');
 // ECMA-262, "Array instances": no length is greater.
 const MAX_ARRAY_LENGTH = 4294967295n;
-const HELPERS = new Map([...`${semantics}${NARROWING}${MATH}`.matchAll(/^function (\w+)\([^]*?^}\n/gm)].map((found) => [found[1]!, found[0]]));
+// The reads of an element in a clause, which need the index to be inside the array.
+const ELEMENT = readFileSync(new URL('../../semantics/element.vpr', import.meta.url), 'utf8');
+const HELPERS = new Map([...`${semantics}${NARROWING}${MATH}${ELEMENT}`.matchAll(/^function (\w+)\([^]*?^}\n/gm)].map((found) => [found[1]!, found[0]]));
 
 // The prefixes v, c, m_, r_ and l_ keep every name away from Viper's reserved words.
 const plain = (name: string) => name.replace(/[^A-Za-z0-9_]/gu, '_');
@@ -188,6 +190,31 @@ function unlessSame(fn: FunctionIr, effect: Effect, others: Effect[]): string {
 
 // The elements of all arrays of one type of value are in one field, and one set holds their locations (M6 design
 // "Permissions", D2).
+type Element = Extract<Expression, { kind: 'element' }>;
+
+// The index of an element as the source gives it: undefined for one that is not a constant, null for a constant
+// that is no index of an array.
+function constantIndex(index: Expression): bigint | null | undefined {
+  const found = index.type === 'number' ? integralConstant(index) : undefined;
+  if (found === undefined) return index.kind === 'literal' ? null : undefined;
+  return found >= 0n && found <= MAX_ARRAY_LENGTH ? found : null;
+}
+
+// The elements that an expression reads, those inside an index before those that hold them.
+function elementsOf(e: unknown): Element[] {
+  if (typeof e !== 'object' || e === null) return [];
+  const inner = Object.values(e).flatMap(elementsOf);
+  return (e as { kind?: unknown }).kind === 'element' ? [...inner, e as Element] : inner;
+}
+
+// Whether an expression has a value in every state.
+function total(e: unknown): boolean {
+  if (typeof e !== 'object' || e === null) return true;
+  const { kind } = e as { kind?: unknown };
+  if (kind === 'element' || kind === 'narrow' || (kind === 'binary' && throws(e as Expression))) return false;
+  return Object.values(e).every(total);
+}
+
 const elementField = (type: ValueType) => `js_el_${type}`;
 const locations = (type: ValueType) => `js_locs_${type}`;
 const typeOfElements = (array: Type) => elementOf(array as ArrayKind);
@@ -545,6 +572,7 @@ class Writer {
     if (e.kind === 'call') throw new TypeError('a call is not the whole value of a temporary');
     if (e.kind === 'wrap') throw new TypeError('a tagged value stands only in an equality or a statement');
     if (e.kind === 'narrow') return this.narrow(e, clauseId);
+    if (e.kind === 'element') return this.clauseElement(e, clauseId);
     if (comparesLengths(e)) return this.lengthComparison(e as Equality, clauseId);
     this.usesLength ||= e.kind === 'length';
     this.usesArrays ||= e.kind === 'array-length';
@@ -581,6 +609,36 @@ class Writer {
       this.mark({ kind, ...clause, sourceSpan: e.span }, leftmost, e);
     }
     return leftmost;
+  }
+
+  // `a[e]`, or `old(a[e])`, of a clause: a function that needs the index to be inside the array, so that the
+  // clause is well-defined only then. In the body an element is read by its own assignment, behind its check.
+  private clauseElement(e: Element, clauseId?: string): number {
+    if (clauseId === undefined) throw new TypeError('an element read without a check');
+    if (e.array.kind !== 'variable') throw new TypeError('an array is read through a variable');
+    const helper = `js_ix_get_${e.type}`;
+    this.helpers.add(helper);
+    this.usesArrays = true;
+    this.usesNumber ||= e.type === 'number';
+    this.usesString ||= e.type === 'string';
+    const start = this.text.length;
+    if (e.state === 'entry') this.write('old(');
+    const read = this.text.length;
+    this.write(`${helper}(${viperName(e.array.variable)}, `);
+    const constant = constantIndex(e.index);
+    if (constant === undefined) {
+      this.helpers.add('js_ix_key');
+      this.write('js_ix_key(');
+      this.expression(e.index, clauseId);
+      this.write(')');
+    } else {
+      // A constant says where the element is. -1 is in no array.
+      this.write(String(constant ?? -1));
+    }
+    this.write(')');
+    this.record({ kind: 'contract_index', clauseId, sourceSpan: e.span, start: read, end: this.text.length });
+    if (e.state === 'entry') this.write(')');
+    return start;
   }
 
   // `a.f`, or `old(a.f)` for the value at entry. Returns where it starts.
@@ -655,12 +713,11 @@ class Writer {
       this.write(`\n${indent}`);
     };
     let key: string;
-    const constant = index.type === 'number' ? integralConstant(index) : undefined;
-    if (index.kind === 'literal' || constant !== undefined) {
+    const constant = constantIndex(index);
+    if (constant !== undefined) {
       // A constant says where the element is. One that is no array index is in no array.
-      const inside = constant !== undefined && constant >= 0n && constant <= MAX_ARRAY_LENGTH;
-      key = inside ? String(constant) : '0';
-      bounds(inside ? `${key} < ${length}` : 'false');
+      key = String(constant ?? 0);
+      bounds(constant !== null ? `${key} < ${length}` : 'false');
     } else {
       if (index.kind !== 'variable') throw new TypeError('an index is a temporary, a variable or a constant');
       const at = viperName(index.variable);
@@ -797,7 +854,7 @@ class Writer {
       this.from(clause.span, 'invariant', 'contract', clause.id);
       this.write(`\n${inner}invariant `);
       const at = this.text.length;
-      this.lengthFacts(clause.expression);
+      this.clauseFacts(clause.expression, clause.id);
       const start = this.expression(clause.expression, clause.id);
       const found = { clauseId: clause.id, sourceSpan: clause.span };
       this.mark({ kind: 'invariant_entry', ...found }, start, clause.expression);
@@ -842,7 +899,7 @@ class Writer {
   // Marks from where Silicon says that `e` starts to the end of the text written last, without the
   // bracket of `e`'s form. The form tells whether there is one: reading the text back would copy it.
   mark(found: Omit<Site, 'silverSpan'>, start: number, e: Expression): void {
-    const form = e.kind === 'variable' || e.kind === 'allocate' || e.kind === 'call' || e.kind === 'wrap' || e.kind === 'narrow' ? ''
+    const form = e.kind === 'element' || e.kind === 'variable' || e.kind === 'allocate' || e.kind === 'call' || e.kind === 'wrap' || e.kind === 'narrow' ? ''
       : isTaggedEquality(e) || comparesLengths(e) ? '()' : ruleOf(e).viper!;
     const inner = form.startsWith('(') && form.endsWith(')') ? 1 : 0;
     this.record({ ...found, start, end: this.text.length - inner });
@@ -864,9 +921,22 @@ class Writer {
     this.part(e, false, type);
   }
 
-  // The key of each constant that `e` compares with the length of an array, to stand before `e` in its clause.
-  lengthFacts(e: Expression): void {
+  // What stands before `e` in its clause (M6 design "Clauses" and "Indexes"): the key of each constant that it
+  // compares with the length of an array, and the facts of each index of an element that it reads. An index that
+  // itself reads an element, or can fail, has none: the facts stand outside whatever guards it in the clause.
+  clauseFacts(e: Expression, clauseId: string): void {
     for (const n of lengthConstants(e)) this.write(`js_ix_literal(${n}) && `);
+    const written = new Set<string>();
+    for (const { array, index } of elementsOf(e)) {
+      if (array.kind !== 'variable' || constantIndex(index) !== undefined || !total(index)) continue;
+      const start = this.text.length;
+      this.quietly(() => this.expression(index, clauseId));
+      const at = this.text.slice(start);
+      this.text = this.text.slice(0, start);
+      const facts = `js_ix_whole(${at}) && js_ix_compare(${at}, js_length(${viperName(array.variable)})) && `;
+      if (!written.has(facts)) this.write(facts);
+      written.add(facts);
+    }
   }
 
   statements(list: Statement[], indent: string): void {
@@ -1003,7 +1073,8 @@ class Writer {
     }
     for (const [name, text] of used) {
       headers.push({ name, line: lines.length + 1 });
-      block(text, NARROWING.includes(text) ? 'semantics/tagged.vpr' : MATH.includes(text) ? 'semantics/math.vpr' : 'semantics/bigint.vpr');
+      block(text, NARROWING.includes(text) ? 'semantics/tagged.vpr' : MATH.includes(text) ? 'semantics/math.vpr'
+        : ELEMENT.includes(text) ? 'semantics/element.vpr' : 'semantics/bigint.vpr');
     }
     const declared = [...this.target.fields.flatMap(({ name }) => this.parts(name)), ...elementTypes(this.target)];
     for (const _ of declared) lines.push({ span: this.target.span, origin: 'generated', reason: 'field-declaration' });
@@ -1115,7 +1186,7 @@ function requires(out: Writer, bounded: boolean): void {
     out.from(clause.span, 'requires', 'contract', clause.id);
     out.write('\n  requires ');
     const at = out.text.length;
-    out.lengthFacts(clause.expression);
+    out.clauseFacts(clause.expression, clause.id);
     out.expression(clause.expression, clause.id);
     out.clause(clause, at);
   }
@@ -1230,7 +1301,7 @@ function signature(out: Writer, name: string, bounded = false): void {
     out.from(clause.span, 'ensures', 'contract', clause.id);
     out.write('\n  ensures ');
     const at = out.text.length;
-    out.lengthFacts(clause.expression);
+    out.clauseFacts(clause.expression, clause.id);
     const start = out.expression(clause.expression, clause.id);
     out.clause(clause, at);
     out.mark({ kind: 'postcondition', clauseId: clause.id, sourceSpan: clause.span }, start, clause.expression);

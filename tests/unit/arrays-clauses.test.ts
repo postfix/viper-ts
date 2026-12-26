@@ -1,0 +1,60 @@
+// Elements in clauses, `a[e]` and `old(a[e])`: what is accepted, what is written and what has to be shown
+// (M6 design "Clauses").
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { divisionsOf } from '../../src/analysis.ts';
+import { emitProgram } from '../../src/silver/emit.ts';
+import { textProblem } from '../../src/silver/text.ts';
+import { lower } from './fixtures/lowered.ts';
+
+const LIMIT = { timeout: 600_000 };
+
+test('a clause reads an element through a function that needs the index to be inside the array', LIMIT, async () => {
+  const [fn] = await lower('export function f(a: bigint[], i: number): bigint { return a[i]!; }', [{
+    symbol: 'f', effects: ['r a.[]'],
+    requires: ['i >= 0 && i < a.length && Math.trunc(i) === i', 'a[i] > 0n'],
+    ensures: ['result === old(a[i])'],
+  }]);
+  const { text, obligations } = emitProgram(fn!);
+  const read = 'js_ix_get_bigint(v0_a, js_ix_key(v1_i))';
+  const facts = 'js_ix_whole(v1_i) && js_ix_compare(v1_i, js_length(v0_a)) && ';
+  assert.ok(text.includes(`\n  requires ${facts}(${read} > 0)\n`), text);
+  assert.ok(text.includes(`\n  ensures ${facts}(r_result == old(${read}))\n`), text);
+  assert.match(text, /\nfunction js_ix_get_bigint\(a: Ref, k: Int\): Int\n {2}requires !\(0 > k \|\| k >= js_length\(a\)\)\n {2}requires acc\(js_slot\(a, k\)\.js_el_bigint, wildcard\)\n/);
+  assert.match(text, /\nfunction js_ix_key\(x: JSNumber\): Int\n/);
+  assert.equal(textProblem(text, fn!), undefined);
+  assert.deepEqual(obligations.filter(({ kind }) => kind === 'contract_index').map(({ clauseId }) => clauseId),
+    ['requires[1]', 'ensures[0]']);
+  assert.deepEqual(divisionsOf(fn!).map(({ kind, clauseId }) => `${kind} ${clauseId}`),
+    ['contract_index requires[1]', 'contract_index ensures[0]']);
+});
+
+test('a constant index is its own key, and one that is no index has the key -1', LIMIT, async () => {
+  const [fn] = await lower('export function f(a: boolean[]): boolean { return true; }', [{
+    symbol: 'f', effects: ['r a.[]'], requires: ['a.length > 0'], ensures: ['a[0]', 'a[-0]', 'a[1.5] || a[-1]'],
+  }]);
+  const { text, obligations } = emitProgram(fn!);
+  assert.ok(text.includes('\n  ensures js_ix_get_boolean(v0_a, 0)\n  ensures js_ix_get_boolean(v0_a, 0)\n'), text);
+  assert.ok(text.includes('(js_ix_get_boolean(v0_a, -1) || js_ix_get_boolean(v0_a, -1))'), text);
+  assert.equal(obligations.filter(({ kind }) => kind === 'contract_index').length, 4);
+  assert.equal(textProblem(text, fn!), undefined);
+});
+
+test('an index that itself reads an element has no facts, so that nothing is read outside its clause', LIMIT, async () => {
+  const [fn] = await lower('export function f(a: number[], b: number[]): boolean { return true; }', [{
+    symbol: 'f', effects: ['r a.[]', 'r b.[]'], requires: ['b.length > 0', 'a[b[0]!]! > 0'],
+  }]);
+  const { text, obligations } = emitProgram(fn!);
+  assert.ok(text.includes('\n  requires js_num_lt(js_num(js_bits64(0)), js_ix_get_number(v0_a, js_ix_key(js_ix_get_number(v1_b, 0))))\n')
+    || text.includes('js_ix_get_number(v0_a, js_ix_key(js_ix_get_number(v1_b, 0)))'), text);
+  assert.ok(!text.includes('js_ix_whole(js_ix_get_number'), text);
+  assert.equal(obligations.filter(({ kind }) => kind === 'contract_index').length, 2);
+});
+
+test('a clause needs the effect on the elements that it reads, and reads them from a name', LIMIT, async () => {
+  const source = 'export function f(a: bigint[]): bigint { return 0n; }';
+  await assert.rejects(lower(source, [{ symbol: 'f', requires: ['a[0] > 0n'] }]),
+    /a\[\.\.\.\] needs \{ \\?"root\\?": \\?"a\\?", \\?"elements\\?": true/);
+  await assert.rejects(lower(source, [{ symbol: 'f', effects: ['r a.[]'], ensures: ['old(a)[0] > 0n'] }]),
+    /read from a name/);
+});

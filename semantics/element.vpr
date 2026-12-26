@@ -1,0 +1,32 @@
+function js_ix_key(x: JSNumber): Int
+{
+  js_num_eq(x, js_of_index(js_to_index(x))) && 0 <= js_to_index(x) ? js_to_index(x) : -1
+}
+
+function js_ix_get_bigint(a: Ref, k: Int): Int
+  requires !(0 > k || k >= js_length(a))
+  requires acc(js_slot(a, k).js_el_bigint, wildcard)
+{
+  js_slot(a, k).js_el_bigint
+}
+
+function js_ix_get_boolean(a: Ref, k: Int): Bool
+  requires !(0 > k || k >= js_length(a))
+  requires acc(js_slot(a, k).js_el_boolean, wildcard)
+{
+  js_slot(a, k).js_el_boolean
+}
+
+function js_ix_get_number(a: Ref, k: Int): JSNumber
+  requires !(0 > k || k >= js_length(a))
+  requires acc(js_slot(a, k).js_el_number, wildcard)
+{
+  js_slot(a, k).js_el_number
+}
+
+function js_ix_get_string(a: Ref, k: Int): JSString
+  requires !(0 > k || k >= js_length(a))
+  requires acc(js_slot(a, k).js_el_string, wildcard)
+{
+  js_slot(a, k).js_el_string
+}

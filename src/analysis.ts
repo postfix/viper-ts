@@ -629,7 +629,9 @@ function dividing(e: Expression, clauseId?: string): Division[] {
     case "wrap":
     case "array-length":
     case "length": return all(e.operand);
-    case "element": return all(e.array, e.index);
+    // In the body the bound of an access is needed by the statement, see neededByExpression.
+    case "element": return [...all(e.array, e.index),
+      ...(clauseId === undefined ? [] : [{ kind: "contract_index" as const, clauseId, sourceSpan: e.span }])];
     case "narrow": {
       const found = { kind: "narrowing" as const, ...(clauseId !== undefined && { clauseId }), sourceSpan: e.span };
       return [...all(e.operand), found];

@@ -161,8 +161,8 @@ export interface ExpressionContext {
   /** Gets the ID of each rule used, with the node that uses it. A set of the IDs is enough for that. */
   used: { add(rule: string, node: Node): unknown };
   identifier(node: Identifier): ExpressionType | undefined;
-  /** `a[e]` of an element of the type. Not in a clause yet. */
-  element?(type: ValueType, node: Node): void;
+  /** `a[e]` of an element of the type. */
+  element?(type: ValueType, node: ElementAccessExpression): void;
   /** `a.f`, after the check of its form. */
   property(node: PropertyAccessExpression): ExpressionType | undefined;
   /** Both sides of `? :` need one record type: in a function body, not in a clause. */
@@ -345,7 +345,7 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
       return undefined;
     }
     const type = elementOf(array);
-    context.element(type, node);
+    context.element(type, node as ElementAccessExpression);
     return type;
   };
 
@@ -640,7 +640,7 @@ function typeOf(walk: Walk, node: Node, scope: Scope, depth: number): Expression
     return type;
   };
   const call = (node: CallExpression, depth: number) => checkCall(walk, node, scope, depth);
-  const element = (type: ValueType, at: Node) => useOn(walk, 'read-element', type, at);
+  const element = (type: ValueType, at: ElementAccessExpression) => useOn(walk, 'read-element', type, at);
   const { reject, rejectType, used, printsSeparatedLiterals } = walk;
   const checks = { count: 0 };
   const globalUndefined = (node: Identifier) => !walk.otherUndefineds.has(node.pos);

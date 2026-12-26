@@ -261,7 +261,7 @@ function expression(node: Node, names: Names): Expression {
           && !((value as Identifier).text === 'undefined' && !names.otherUndefined?.(value as Identifier))
           && !names.constant?.(value as Identifier)
           && names.variable(value as Identifier).type === 'record' ? undefined : operand(value);
-        if (found && isArray(found.type)) return { kind: 'array-length', type: 'number', operand: found, span };
+        if (found && isArray(found.type)) return { kind: 'array-length', type: 'number', operand: found, state: names.state, span };
         if (found) return { kind: 'length', type: 'number', operand: based(found), span };
       }
       const { object, field } = access(node as PropertyAccessExpression, names);
@@ -271,7 +271,7 @@ function expression(node: Node, names: Names): Expression {
       const element = node as ElementAccessExpression;
       const array = operand(element.expression);
       if (!isArray(array.type)) break;
-      return { kind: 'element', type: elementOf(array.type), array, index: based(operand(element.argumentExpression)), span };
+      return { kind: 'element', type: elementOf(array.type), array, index: based(operand(element.argumentExpression)), state: names.state, span };
     }
     // Only on an element, which the frontend checks: it changes nothing that is stored.
     case SyntaxKind.NonNullExpression: return operand((node as NonNullExpression).expression);

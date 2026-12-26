@@ -42,7 +42,7 @@ const checkRedacted = loadSchema("redacted-report");
 
 // How the stand-in ends the proofs of a member: "gave_up" is a failed proof on which Z3 gave up, "stray" an
 // error that belongs to no obligation.
-type Answer = Outcome | "gave_up" | "stray" | "outside";
+type Answer = Outcome | "gave_up" | "stray" | "outside" | "unread";
 interface Answers { main?: (member: string) => Answer | undefined; precondition?: Outcome }
 
 // A runner that answers as Silicon would. A failed proof has an error at each `ensures` of the checked method.
@@ -51,7 +51,7 @@ function standIn({ main = () => undefined, precondition }: Answers) {
     const program = stripNodes(readFileSync(input.programPath, "utf8"));
     const members = [...program.matchAll(/^(?:method|function) (\w+)/gm)].map((found) => found[1]!)
       // Silicon lists the members with a body; the fact functions of semantics/index.vpr have none.
-      .filter((name) => !/^m\d/.test(name) && !name.startsWith("js_ix_"));
+      .filter((name) => !/^m\d/.test(name) && !/^js_ix_(literal|length|whole|compare|add|sub)$/.test(name));
     const member = members.at(-1)!;
     const probe = program.includes("assert false");
     const answer = probe ? precondition : members.map(main).find((one) => one !== undefined);
@@ -66,13 +66,20 @@ function standIn({ main = () => undefined, precondition }: Answers) {
       kind: "assert.failed", reason: "assertion.false", member, message: "",
       start: { line: n + 1, column: line.indexOf("assert ") + 8 }, end: { line: n + 1, column: line.length + 1 },
     }] : []));
+    // "unread": each element read of a clause is outside the array.
+    const unread: RunnerError[] = lines.flatMap((line, n) => [...line.matchAll(/js_ix_get_\w+\(\w+, \d+\)/g)]
+      .filter(() => n > header).map((found) => ({
+        kind: "application.precondition", reason: "assertion.false", member, message: "",
+        start: { line: n + 1, column: found.index + 1 }, end: { line: n + 1, column: found.index + found[0].length + 1 },
+      })));
     const errors: RunnerError[] = probe && answer === undefined
       ? [{ kind: "assert.failed", reason: "assertion.false", member, start: null, end: null, message: "" }]
       : answer === "stray" ? [{ kind: "assert.failed", reason: "assertion.false", member, start: null, end: null, message: "" }]
       : answer === "outside" ? bounds
+      : answer === "unread" ? unread
       : !probe && (answer === "gave_up" || answer === "verification_failure")
         ? refused.map((error) => (answer === "gave_up" ? { ...error, reasonUnknown: "(incomplete (theory arithmetic))" } : error)) : [];
-    const outcome: Outcome = answer === "gave_up" || answer === "stray" || answer === "outside" ? "verification_failure"
+    const outcome: Outcome = answer === "gave_up" || answer === "stray" || answer === "outside" || answer === "unread" ? "verification_failure"
       : answer ?? (errors.length > 0 ? "verification_failure" : "success");
     const budget = Math.ceil(input.timeoutMs / 1000);
     const options = ["--exhaleMode=1"];
@@ -159,12 +166,16 @@ const CASES: Record<string, Case> = {
     contracts: { f: { ensures: ["result === x"], effects: [{ root: "a", elements: true, mode: "read" }] } },
     answers: all("outside"), expected: ["INDEX_NOT_IN_BOUNDS"],
   },
+  unreadClause: {
+    source: "export function f(a: bigint[], x: bigint): bigint {\n  return x;\n}\n",
+    contracts: { f: { ensures: ["a[0] > 0n || result === x"], effects: [{ root: "a", elements: true, mode: "read" }] } },
+    answers: all("unread"), expected: ["CONTRACT_NOT_WELL_DEFINED"],
+  },
   noTarget: { bodies: { f: "return x;" }, contracts: { f: { symbol: "gone" } }, expected: ["TARGET_NOT_FOUND"] },
 };
 
 // The reasons of the receipt's schema that no case here ends with, and why.
 const ELSEWHERE: Record<string, string> = {
-  CONTRACT_NOT_WELL_DEFINED: "needs the error of a division in a clause",
   UNSUPPORTED_PLATFORM: "another computer", UNSUPPORTED_COMPILER_VERSION: "another TypeScript",
   UNSUPPORTED_COMPILER_OPTIONS: "a run of verify.test.ts", INVALID_ARGUMENTS: "the command line", INVALID_PROJECT: "the project's configuration",
   INVALID_WITNESS_FILE: "verify.test.ts", PATH_NOT_ALLOWED: "verify.test.ts", SOURCE_CHANGED: "a change during the run",

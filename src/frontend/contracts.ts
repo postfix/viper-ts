@@ -2,7 +2,7 @@
 import { API } from 'typescript/async';
 import {
   SyntaxKind, type CallExpression, type Expression, type ExpressionStatement, type Identifier, type Node,
-  type PropertyAccessExpression, type SourceFile,
+  type ParenthesizedExpression, type PropertyAccessExpression, type SourceFile,
 } from 'typescript/ast';
 import { serverFS, type FileSystemCallbacks } from 'typescript/fs';
 import { ruleOn } from '../lower/lower.ts';
@@ -197,6 +197,8 @@ interface Names {
   old: boolean;
   /** Why `root.field` is refused, or nothing. */
   field(root: string, field: string, insideOld: boolean): string | undefined;
+  /** Why an element of the array `root` is refused, or nothing. */
+  element(root: string, insideOld: boolean): string | undefined;
   /** What a name that `type` does not have means, when it is a variable of a module. */
   constant(name: string): ConstantUse | undefined;
 }
@@ -246,9 +248,11 @@ export function checkClauses(
   };
   const needsEffect = (root: string, field: string) => (covers(contract.effects, root, field) ? undefined
     : `${root}.${field} needs { "root": "${root}", "field": "${field}", "mode": "read" } in effects`);
+  const needsElements = (root: string) => (contract.effects.some((effect) => effect.elements && effect.root === root) ? undefined
+    : `${root}[...] needs { "root": "${root}", "elements": true, "mode": "read" } in effects`);
   for (const list of ['requires', 'ensures'] as const) {
     const ensures = list === 'ensures';
-    const names = { type: (name: string) => types.get(name), result: ensures, old: ensures, field: needsEffect };
+    const names = { type: (name: string) => types.get(name), result: ensures, old: ensures, field: needsEffect, element: needsElements };
     for (const clause of contract[list]) check(clause, names);
   }
   // The same key as in checkFunction, which has matched every entry with a loop.
@@ -275,6 +279,10 @@ export function checkClauses(
         const { parameter, assigned } = scope.get(root)!;
         return insideOld || (parameter && !assigned) ? needsEffect(root, field) : undefined;
       },
+      element: (root, insideOld) => {
+        const { parameter, assigned } = scope.get(root)!;
+        return insideOld || (parameter && !assigned) ? needsElements(root) : undefined;
+      },
     };
     for (const clause of clauses) check(clause, names);
   }
@@ -293,6 +301,15 @@ export function checkClauses(
       printsSeparatedLiterals: false,
       sameRecords: false,
       differs: () => {},
+      element(type, node) {
+        let array: Expression = node.expression;
+        while (array.kind === SyntaxKind.ParenthesizedExpression) array = (array as ParenthesizedExpression).expression;
+        // `old(a)[0]` would read an element of the present array: the state is that of the element.
+        if (array.kind !== SyntaxKind.Identifier) return reject('an element in a clause is read from a name');
+        const problem = names.element((array as Identifier).text, insideOld);
+        if (problem) reject(problem);
+        used.add(ruleOn('read-element', type));
+      },
       reject: (_, message) => reject(message),
       rejectType: (_, message) => reject(message),
       identifier(node: Identifier) {

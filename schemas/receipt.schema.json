@@ -442,7 +442,7 @@
       "required": ["id", "kind", "sourceSpan", "silverSpan", "state", "origin", "sourceSha256"],
       "properties": {
         "id": { "type": "string" },
-        "kind": { "enum": ["postcondition", "frame", "permission_return", "read_effect", "write_effect", "source_division", "contract_division", "narrowing", "index_bounds", "invariant_entry", "invariant_kept", "loop_permission_entry", "loop_permission_kept", "loop_frame_entry", "loop_frame_kept", "call_effect", "call_requires", "call_transfer", "declared_type", "declared_type_entry", "declared_type_kept", "well_formed", "precondition_admission", "closure_member", "closure_callee"] },
+        "kind": { "enum": ["postcondition", "frame", "permission_return", "read_effect", "write_effect", "source_division", "contract_division", "narrowing", "index_bounds", "contract_index", "invariant_entry", "invariant_kept", "loop_permission_entry", "loop_permission_kept", "loop_frame_entry", "loop_frame_kept", "call_effect", "call_requires", "call_transfer", "declared_type", "declared_type_entry", "declared_type_kept", "well_formed", "precondition_admission", "closure_member", "closure_callee"] },
         "clauseId": { "type": "string" },
         "callee": {
           "type": "object",
@@ -710,7 +710,7 @@
       "required": ["kind", "state"],
       "properties": { "state": { "const": "REJECTED" } },
       "anyOf": [
-        { "type": "object", "properties": { "kind": { "enum": ["contract_division", "well_formed"] } } },
+        { "type": "object", "properties": { "kind": { "enum": ["contract_division", "contract_index", "well_formed"] } } },
         { "type": "object", "required": ["clauseId"], "properties": { "kind": { "const": "narrowing" } } }
       ]
     },
