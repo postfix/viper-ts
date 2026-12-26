@@ -221,6 +221,20 @@ test('the names of a bound name are not looked up, and `forall` and `exists` onl
   }, { requires: [clause], ensures: [], invariants: [] }, parsed, []);
   assert.deepEqual(asked, [['N', 'a', 'exists', 'i', 'length']]);
   assert.deepEqual([...found.get(clause)!.keys()], ['forall()']);
+
+  const nested: Clause = {
+    id: 'requires[0]',
+    text: 'forall(i, 0, a.length, forall(i, i + 1, a.length, a[i] > N) && forall(j, 0, a.length, a[j] > M))',
+    span,
+  };
+  const nestedParsed = await parseClauses([nested], DIRECT);
+  const nestedAsked: string[][] = [];
+  await namedConstants({
+    node: {} as never,
+    constantsNamed: async (names) => { nestedAsked.push([...names].sort()); return new Map(); },
+    valuesNamed: async (names) => [...names],
+  }, { requires: [nested], ensures: [], invariants: [] }, nestedParsed, []);
+  assert.deepEqual(nestedAsked, [['M', 'N', 'a', 'i', 'j', 'length']]);
 });
 
 /** The rejections of each clause as a `requires` of `f` of this file, with the names of the file looked up. */

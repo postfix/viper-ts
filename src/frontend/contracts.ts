@@ -399,10 +399,18 @@ export function checkClauses(
 function namesOf(expression: Expression): { names: Set<string>; forms: Set<string> } {
   const names = new Set<string>();
   const forms = new Set<string>();
-  // Without recursion, as expressions nest freely.
-  const todo: [Node, ReadonlySet<string>][] = [[expression, new Set()]];
+  type Binder = { name: string; wasBound: boolean };
+  type ScopeChange = { scope: 'enter' | 'leave'; binder: Binder };
+  // Without recursion or copying each outer binder into every nested scope.
+  const bound = new Set<string>();
+  const todo: (Node | ScopeChange)[] = [expression];
   for (let next = todo.pop(); next; next = todo.pop()) {
-    const [node, bound] = next;
+    if ('scope' in next) {
+      if (next.scope === 'enter') bound.add(next.binder.name);
+      else if (!next.binder.wasBound) bound.delete(next.binder.name);
+      continue;
+    }
+    const node = next;
     if (node.kind === SyntaxKind.Identifier) {
       const { text } = node as Identifier;
       if (!bound.has(text)) names.add(text);
@@ -415,12 +423,13 @@ function namesOf(expression: Expression): { names: Set<string>; forms: Set<strin
       if (form) {
         forms.add(form);
         if (args.length === 4 && first!.kind === SyntaxKind.Identifier) {
-          todo.push([first!, bound], [start!, bound], [end!, bound], [condition!, new Set([...bound, (first as Identifier).text])]);
-        } else for (const argument of args) todo.push([argument, bound]);
+          const binder = { name: (first as Identifier).text, wasBound: bound.has((first as Identifier).text) };
+          todo.push(first!, start!, end!, { scope: 'leave', binder }, condition!, { scope: 'enter', binder });
+        } else for (const argument of args) todo.push(argument);
         continue;
       }
     }
-    node.forEachChild((child) => { todo.push([child, bound]); });
+    node.forEachChild((child) => { todo.push(child); });
   }
   names.delete('result');
   names.delete('old');
