@@ -1503,8 +1503,11 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
       // Where it takes nothing, as before a build, the ending says what the name stands for, without query and
       // fragment. Not for a name of `imports`, which begins with #, or of the project's own package: such a name
       // can be mapped to JavaScript whatever its ending is.
-      const script = resolved !== undefined && /\.[cm]?[jt]sx?$/.test(resolved);
-      if (!script && !text.startsWith("#") && !ownName && ASSET.test(text.replace(/(?<=.)[?#].*$/s, ""))) return true;
+      const named = text.replace(/(?<=.)[?#].*$/s, "");
+      // Except `x.d.css.ts` for a relative `./x.css`: the compiler takes that form only as the types of x.css.
+      const sidecar = /^\.\.?\//.test(text) && resolved?.endsWith(`.d${named.slice(named.lastIndexOf("."))}.ts`) === true;
+      const script = resolved !== undefined && !sidecar && /\.[cm]?[jt]sx?$/.test(resolved);
+      if (!script && !text.startsWith("#") && !ownName && ASSET.test(named)) return true;
       if (text.startsWith("node:") || (resolved !== undefined && installed(resolved))) return true;
       // A file of the project folder that is no source, such as the types of a linked package of a workspace.
       if (!bare || ownName || (resolved !== undefined && !outside(snapshot.root, resolved))) return false;

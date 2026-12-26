@@ -2396,6 +2396,10 @@ const CYCLES: Record<string, [files: Record<string, string>, refusedFor: string 
   "such a name of the own package": [{ "tsconfig.json": options({}), "package.json": '{"name":"me","type":"module","exports":{"./e.css":"./out/e.js"}}',
     "src/a.ts": `import 'me/e.css';\n${READER}`, "src/amb.d.ts": "declare module '*.css';\n" }, "src/a.ts"],
   // What loads no code of the project.
+  // `x.d.css.ts` is the types of the file x.css and of nothing else; `x.css.d.ts` can be those of x.css.js.
+  "a style sheet with its types in x.d.css.ts": [{ "tsconfig.json": options({ allowArbitraryExtensions: true }),
+    "src/a.ts": `import './x.css';\n${READER}`, "src/x.css": "", "src/x.d.css.ts": "export {};\n" }, null],
+  "a style sheet with its types in x.css.d.ts": [{ "src/a.ts": `import './x.css';\n${READER}`, "src/x.css": "", "src/x.css.d.ts": "export {};\n" }, "src/a.ts"],
   "a script file that paths leads to": [{ "tsconfig.json": options({ paths: { "@/*": ["./src/*"] } }), "src/a.ts": `import '@/x.js';\n${READER}`,
     "src/x.ts": "(globalThis as { ready?: boolean }).ready = true;\n" }, null],
   "an asset with a fragment": [{ "src/a.ts": `import './l.css#top';\n${READER}`, "src/amb.d.ts": "declare module '*.css#top';\n" }, null],
