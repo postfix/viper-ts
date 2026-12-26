@@ -157,7 +157,8 @@ export function references(rule: Rule) {
   const at = (file: string, test: string): Reference => ({ file: `tests/${file}`, test });
   const neighbor = [at("unit/subset.test.ts", `${rule.id}-neighbor`)];
   const math = MATH_FAULTS[rule.id];
-  if (math !== undefined) return { differential: [at(...MATH_VALUES)], adversarial: [at("backend/math.test.ts", `Silicon rejects ${math}`)], unsupportedNeighbor: neighbor };
+  if (math !== undefined) return { differential: [at(...MATH_VALUES)], // The test is named after the fault: `Silicon rejects <fault>`.
+    adversarial: [at("backend/math.test.ts", math)], unsupportedNeighbor: neighbor };
   if (rule.id.startsWith("inferred-result-")) return { differential: [at(...INFERRED_VALUES)], adversarial: [at(...INFERRED_FAULTS)], unsupportedNeighbor: neighbor };
   const values = VALUES_OF_NEW_TYPES[rule.id];
   if (values !== undefined) return { differential: [at(...values)], adversarial: [at(...FAULTS_OF_NEW_TYPES)], unsupportedNeighbor: neighbor };
