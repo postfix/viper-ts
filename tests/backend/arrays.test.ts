@@ -205,12 +205,11 @@ test('what a clause reads is the element that the body reads', LIMIT, async () =
   assert.deepEqual(await rejected('clause-values', programs, 'kind'), ['m_otherValue postcondition']);
 });
 
-// The wrong translation: a plain read of the location is readable also for 1.5, as js_to_index gives some key.
+// The wrong translation: a constant that is no index gets the key 0, as in a body, and the clause reads the
+// location without the function. The clause is then proved, where Node reads `undefined`.
 test('a clause that read the location itself would accept the index 1.5', LIMIT, async () => {
-  const [fn] = await lower(booleans(['direct']), [{ symbol: 'direct', requires: ['a.length === 2', 'i === 1.5'], ensures: [read], effects: ['r a.[]'] }]);
-  const { text } = together([fn!], (method) =>
-    method.replaceAll('js_ix_get_boolean(v0_a, js_ix_key(v1_i))', 'js_slot(v0_a, js_to_index(v1_i)).js_el_boolean')
-      .replace('js_slot(v0_a, js_to_index(v1_i)).js_el_boolean', 'js_slot(v0_a, 0).js_el_boolean'));
+  const [fn] = await lower(booleans(['direct']), [{ symbol: 'direct', requires: ['a.length === 2'], ensures: ['a[1.5] === a[1.5]'], effects: ['r a.[]'] }]);
+  const { text } = together([fn!], (method) => method.replaceAll('js_ix_get_boolean(v0_a, -1)', 'js_slot(v0_a, 0).js_el_boolean'));
   assert.ok(!text.includes('js_ix_get_boolean(v0_a'), text);
   const got = await run(folder, 'direct-read', text);
   assert.equal(got.outcome, 'success', got.log.toString());
