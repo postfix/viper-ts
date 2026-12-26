@@ -11,7 +11,7 @@ import {
   candidates as inputsOf, checkWitnesses as checkInputs, findInput as search, readWitnesses as readInputs, WitnessError,
 } from "../../src/evidence/witness.ts";
 import { loadSchema } from "../../src/json.ts";
-import { CLAUSE_WORK } from "../../src/evaluate.ts";
+import { CLAUSE_WORK, WORK_BUDGET } from "../../src/evaluate.ts";
 import type { ProgramRun } from "../../src/decision.ts";
 import type { Parameter } from "../../src/frontend/subset.ts";
 import { createHash } from "node:crypto";
@@ -686,4 +686,20 @@ test("only a target with Math also tries the ties of Math.round and the number b
   const values = (math: boolean) => all({ ...func(["number"]), returnType: "number", ...(math && { math: true }) }).map(([value]) => value);
   const added = values(true).filter((value) => !values(false).includes(value));
   assert.deepEqual(added, [1.5, -1.5, 2.5, -2.5, 0.49999999999999994].map(numberText));
+});
+
+// Judging the values is work before the candidates: a signal must get its turn during it (code-review-28). The
+// literal of the precondition is read once for each value judged, so the reads of one turn tell it without a clock.
+test("the search judges the values in several turns of the event loop", async () => {
+  let turn = 0, running = true;
+  const reads: number[] = [];
+  const tick = () => { turn++; if (running) setImmediate(tick); };
+  const counted: Expression = { kind: "literal", type: "bigint", span, get value() { reads[turn] = (reads[turn] ?? 0) + 1; return -1n; } };
+  const body = Array.from({ length: 500 }, (_, i): Statement => ({ kind: "return", value: lit(BigInt(10 * i + 5)), span }));
+  setImmediate(tick);
+  const got = await searched(func(["bigint"], { requires: [bin(">", bin("*", X, X), counted)], body }), [], noProgram, WORK_BUDGET);
+  running = false;
+  const most = Math.max(...reads.filter((n) => n !== undefined));
+  assert.equal(got.nonVacuity.status, "witness_found");
+  assert.ok(most < 500, `${most} reads in one turn`);
 });
