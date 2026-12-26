@@ -2425,7 +2425,7 @@ const options = (more: object) => JSON.stringify({ compilerOptions: { strict: tr
   rootDir: "src", outDir: "out", types: [], ...more }, include: ["src"] });
 // The same where the compiler resolves as a bundler does: a .ts file without import is then no module, and its
 // `declare module` declares one.
-const bundled = (imports: string) => ({ "out/e.js": "", "package.json": `{"type":"module","imports":{${imports}}}`,
+const bundled = (imports: string, built: Record<string, string> = { "out/e.js": "" }) => ({ ...built, "package.json": `{"type":"module","imports":{${imports}}}`,
   "src/a.ts": `import '#e';\n${READER}` });
 // The reader imports "#e", which package.json maps to JavaScript without types.
 const aliased = (imports: string) => ({ "out/e.js": "", "tsconfig.json": options({ module: "nodenext", moduleResolution: "nodenext" }),
@@ -2488,6 +2488,16 @@ const CYCLES: Record<string, [files: Record<string, string>, refusedFor: string 
   "the own name of the package with a name that ends like an asset": [{ "tsconfig.json": options({ module: "nodenext", moduleResolution: "nodenext" }),
     "package.json": '{"name":"me","type":"module","exports":{"./e.css":"./out/e.js"}}', "out/e.js": "",
     "src/a.ts": `import 'me/e.css';\n${READER}`, "src/amb.d.ts": "declare module '*.css';\n" }, "src/a.ts"],
+  // What the compiler resolves to a script or a declaration file is judged by that file, whatever its name ends in.
+  "a linked package of the workspace under a name that ends like an asset": [{ "src/a.ts": `import 'w/e.css';\n${READER}`,
+    "src/amb.d.ts": "declare module '*.css';\n",
+    "packages/w/package.json": '{"name":"w","type":"module","exports":{"./e.css":{"types":"./i.d.ts","default":"./i.js"}}}',
+    "packages/w/i.d.ts": "export {};\n", "packages/w/i.js": "" }, "src/a.ts"],
+  // And what it resolves to nothing, as before the build, is no asset for these names.
+  "a name of imports that ends like an asset and leads to a file that is not built": [{ ...bundled('"#e.css":"./out/e.js"', {}),
+    "src/a.ts": `import '#e.css';\n${READER}`, "src/amb.d.ts": "declare module '*.css';\n" }, "src/a.ts"],
+  "such a name of the own package": [{ "tsconfig.json": options({}), "package.json": '{"name":"me","type":"module","exports":{"./e.css":"./out/e.js"}}',
+    "src/a.ts": `import 'me/e.css';\n${READER}`, "src/amb.d.ts": "declare module '*.css';\n" }, "src/a.ts"],
   // What loads no code of the project.
   "a script file that paths leads to": [{ "tsconfig.json": options({ paths: { "@/*": ["./src/*"] } }), "src/a.ts": `import '@/x.js';\n${READER}`,
     "src/x.ts": "(globalThis as { ready?: boolean }).ready = true;\n" }, null],
@@ -2512,6 +2522,13 @@ for (const [name, [files, refused]] of Object.entries(CYCLES)) {
   test(`a constant and an import cycle: ${name}`, LIMIT, async (t) => {
     const callee = "src/g.ts" in files ? [{ file: "src/g.ts", symbol: "g", ensures: [] }] : [];
     const s = setup(t, { files: { "src/k.ts": K, ...files }, targets: [{ file: "src/a.ts", symbol: "f", ensures: [] }, ...callee] });
+    // Where a name leads nowhere the compiler looks above the project folder, and a link there leads out.
+    if (name.includes("not built") || name === "such a name of the own package") {
+      const above = join(dirname(s.options.projectFile), "../node_modules");
+      rmSync(above);
+      mkdirSync(above);
+      symlinkSync(join(REPOSITORY, "node_modules/typescript"), join(above, "typescript"));
+    }
     if ("packages/w/i.js" in files) {
       const modules = join(dirname(s.options.projectFile), "node_modules");
       mkdirSync(modules, { recursive: true });
