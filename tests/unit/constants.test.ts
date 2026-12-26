@@ -121,7 +121,7 @@ const RUNS: Record<string, string> = {
   'a call': 'export function g(): void {}\ng();',
   'an early call of the reader': 'export const early = f();',
   'a computed constant': 'const M = 1n + 1n;',
-  'a function held by a constant': 'const g = () => 1n;',
+  'an async function held by a constant': 'const g = async () => 1n;',
   'a let': 'let m = 1n;',
   'a class': 'class C {}',
   'an enum': 'enum E { a }',

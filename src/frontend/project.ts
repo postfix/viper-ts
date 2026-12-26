@@ -1982,6 +1982,8 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
       if (found?.kind !== SyntaxKind.FunctionDeclaration && !value) return say("it is not a function declaration");
       const declaration = value ?? found as FunctionDeclaration;
       if (!declaration.body) return say("it is declared without a body");
+      // Every check of a callee needs its name, and contracts.json lists a target by it.
+      if (!value && !(declaration as FunctionDeclaration).name) return say("it is a default export without a name");
       const bound = value ? declaratorOf(value) : found!;
       // Rules 4 and 5, by Viper-TS.
       const caller = (await own.program.getSourceFile(name))!;

@@ -31,7 +31,7 @@ Everything else about the function is judged as for a declaration: parameters, r
 
 A target is `file` and `symbol` as now. `symbol` is the name of the constant, or of the default-exported declaration, never `default`, and never the own name of a function expression. The file has exactly one top-level declaration of that name that is a function declaration or a function value, and no class or namespace of that name; otherwise `TARGET_NOT_FOUND`. The span of a function value in the receipt and in messages is the declarator, from the name to the end of the initializer. Invariants name loops by their bytes, as now.
 
-Each check of a function value uses the name of the constant and, for its `export`, the statement: the replacement check ([M4 design](viper-ts-m4-design.md) rule 6), the callee rules and the receipt. The check of the body skips findings inside the function itself. A clause cannot use the own name of a function expression: it is no parameter, constant or function of the file, also when one of these has the same name.
+Each check of a function value uses the name of the constant and, for its `export`, the statement: the replacement check ([M4 design](viper-ts-m4-design.md) rule 6), the callee rules and the receipt. The check of the body skips findings inside the function itself. A clause cannot use the own name of a function expression: a parameter of the same name wins, as in JavaScript; a constant or a function of the file with that name does not.
 
 A default export is exported as `default` and as nothing else, so another export under the function's own name is seen by the replacement check in either order.
 

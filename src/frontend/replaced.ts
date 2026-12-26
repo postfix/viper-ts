@@ -403,8 +403,8 @@ export async function replacements(
   // every symbol there that is not the function counts.
   for (const exported of new Set([name, 'then', 'module.exports'])) {
     const node = facts.exported.get(exported) ?? facts.star;
-    // The function's own `export` is the function.
-    if (!node || node.pos === own_.pos) continue;
+    // The function's own `export` is the function under its own name only: one statement can export other names.
+    if (!node || (exported === name && node.pos === own_.pos)) continue;
     if (!facts.star && node.kind === SyntaxKind.ExportSpecifier && (node as ExportSpecifier).isTypeOnly) continue;
     let symbol = (await exportsOf(file, checker)).get(exported);
     if (!symbol) continue;

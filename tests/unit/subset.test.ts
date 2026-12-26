@@ -475,7 +475,6 @@ test('gives the rules that the function uses, sorted, and its signature', LIMIT,
 
 // Each one is UNSUPPORTED_SYNTAX.
 const SYNTAX: Record<string, string> = {
-  'export default': 'export default function f(x: bigint): bigint { return x; }',
   declare: 'declare function f(x: bigint): bigint;',
   async: 'async function f(x: bigint): bigint { return x; }',
   generator: 'function* f(x: bigint): bigint { return x; }',

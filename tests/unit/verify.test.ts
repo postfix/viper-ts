@@ -2511,6 +2511,22 @@ test("a clause cannot use the own name of a function expression, also when a con
   const [first] = (await run(s.options)).receipt!.targets;
   assert.deepEqual([first!.reasonCode, first!.diagnostics[0]!.message], ["INVALID_CONTRACT", "ensures[0]: K is not allowed here"]);
 });
+// Design "Gate and rules": while the gate is closed each of these is refused with its message.
+test("with the gate of function values closed, what needs one of their rules is refused", LIMIT, async (t) => {
+  const openCapabilities = new Set([...ALL_CAPABILITIES].filter((id) => id !== "function.value"));
+  const gate = "the capability function.value is closed: its rules are not qualified, see semantics/qualification.json";
+  for (const [files, more] of [
+    [{ "src/a.ts": "export const f = (): bigint => 5n;\n" }, []],
+    [{ "src/a.ts": "export default function f(): bigint { return 5n; }\n" }, []],
+    [{ "src/a.ts": CALLS_HELD, "src/g.ts": HELD }, [["src/g.ts", "g"]]],
+    [{ "src/a.ts": "import n from './g.js';\nexport function f(): bigint { return n(); }\n",
+      "src/g.ts": "export default function g(): bigint { return 5n; }\n" }, [["src/g.ts", "g"]]],
+  ] as [Record<string, string>, [string, string][]][]) {
+    const s = setup(t, { files, targets: [["src/a.ts", "f"] as const, ...more].map(([file, symbol]) => ({ file, symbol, ensures: [] })) });
+    const [first] = (await run({ ...s.options, openCapabilities })).receipt!.targets;
+    assert.deepEqual([first!.status, first!.diagnostics[0]!.message], ["UNSUPPORTED", gate], files["src/a.ts"]);
+  }
+});
 
 }); // describe("verify")
 

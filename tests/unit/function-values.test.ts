@@ -4,9 +4,11 @@ import { test } from 'node:test';
 import { ProjectError } from '../../src/frontend/project.ts';
 import { lower } from './fixtures/lowered.ts';
 import { checked, project } from './helpers/loops.ts';
-import { NONE } from './helpers/project.ts';
+import { check as checkedOf0, NONE } from './helpers/project.ts';
 
 const LIMIT = { timeout: 600_000 };
+const checkedOf = (opened: Parameters<typeof checkedOf0>[0], symbol: string) =>
+  checkedOf0(opened, {}, symbol, 'src/main.ts', new Set(), OPEN);
 const OPEN = { constants: true };
 const found = async (t: Parameters<typeof checked>[0], source: string, contracts: string[] = [], files: Record<string, string> = {}) => {
   const { rejections, rules } = await checked(t, source, Object.fromEntries(['f', ...contracts].map((name) => [name, NONE])), files, OPEN);
@@ -178,18 +180,43 @@ for (const [name, [main, files]] of Object.entries(BY_DEFAULT)) {
   });
 }
 
-const NOT_BY_DEFAULT: Record<string, [main: string, files: Record<string, string>]> = {
-  'export default of a name': [call("import n from './g.js';"), { 'src/g.ts': 'function g(x: bigint): bigint { return x; }\nexport default g;' }],
-  'a default export of an arrow': [call("import n from './g.js';"), { 'src/g.ts': 'export default (x: bigint): bigint => x;' }],
-  'a type import': [call("import type n from './g.js';"), { 'src/g.ts': DEFAULT }],
-  'a reassigned default': [call("import n from './g.js';"), { 'src/g.ts': `${DEFAULT}(g as any) = 1n;` }],
+const ANONYMOUS = 'export default function (x: bigint): bigint { return 2n; }';
+const NOT_BY_DEFAULT: Record<string, [main: string, files: Record<string, string>, message: RegExp]> = {
+  'export default of a name': [call("import n from './g.js';"), { 'src/g.ts': 'function g(x: bigint): bigint { return x; }\nexport default g;' },
+    /it is a default export of an expression/],
+  'a default export of an arrow': [call("import n from './g.js';"), { 'src/g.ts': 'export default (x: bigint): bigint => x;' },
+    /it is not a function declaration/],
+  'a default export without a name': [call("import n from './g.js';"), { 'src/g.ts': ANONYMOUS }, /it is a default export without a name/],
+  'it, as the name default': [call("import { default as n } from './g.js';"), { 'src/g.ts': ANONYMOUS }, /it is a default export without a name/],
+  'it, through a re-export': [call("import n from './b.js';"), { 'src/g.ts': ANONYMOUS, 'src/b.ts': "export { default } from './g.js';" },
+    /it is a default export without a name/],
+  'an async one': [call("import n from './g.js';"), { 'src/g.ts': 'export default async function (x: bigint): Promise<bigint> { return x; }' },
+    /it is a default export without a name|TS2322/],
+  'a type import': [call("import type n from './g.js';"), { 'src/g.ts': DEFAULT }, /TS1361/],
+  'a reassigned default': [call("import n from './g.js';"), { 'src/g.ts': `${DEFAULT}(g as any) = 1n;` }, /g is assigned at line/],
   'a reassigned default behind a list': [call("import n from './g.js';"),
-    { 'src/g.ts': 'function g(x: bigint): bigint { return x; }\nexport { g as default };\n(g as any) = 1n;' }],
+    { 'src/g.ts': 'function g(x: bigint): bigint { return x; }\nexport { g as default };\n(g as any) = 1n;' }, /g is assigned at line/],
 };
-for (const [name, [main, files]] of Object.entries(NOT_BY_DEFAULT)) {
+for (const [name, [main, files, message]] of Object.entries(NOT_BY_DEFAULT)) {
   test(`a callee through a default import is refused: ${name}`, LIMIT, async (t) => {
     const got = await checked(t, main, { g: NONE, f: NONE }, files, OPEN).then(
       (check) => [check.reasonCode, ...check.rejections.map((one) => one.message)], (error: Error) => [error.message]);
-    assert.ok(got.some((one) => one !== null), JSON.stringify(got));
+    assert.ok(got.some((one) => message.test(one ?? '')), JSON.stringify(got));
   });
 }
+
+// One statement can export several names: each is judged but the function's own.
+const F = 'f = (x: bigint): bigint => x';
+const THEN = 'then = (r: (v: unknown) => void): void => { r({}); }';
+for (const [name, list] of [['after the target', `${F}, ${THEN}`], ['before the target', `${THEN}, ${F}`]] as const) {
+  test(`then in the statement of a function value is refused: ${name}`, LIMIT, async (t) => {
+    const got = await found(t, `export const ${list};`);
+    assert.ok(got.rejections.some(([, text]) => /^the file exports then, at line 1/.test(text!)), JSON.stringify(got.rejections));
+  });
+}
+
+test('a function value that is itself named then is accepted', LIMIT, async (t) => {
+  const opened = await project(t, 'export const then = (x: bigint): bigint => x;');
+  const check = await checkedOf(opened, 'then');
+  assert.deepEqual(check.rejections, []);
+});
