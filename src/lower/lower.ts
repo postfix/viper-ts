@@ -345,6 +345,8 @@ export async function lowerFunction(
   signature: {
     parameters: Parameter[]; returnType: ValueType; fields?: Field[]; returnLiterals?: readonly string[];
     returnNullable?: readonly Nullish[]; localDomains?: ReadonlyMap<number, Declared>; constants?: ReadonlyMap<number, Constant>;
+    /** By clause, the constants that it names. */
+    clauseConstants?: ReadonlyMap<ContractClause, ReadonlyMap<string, Constant>>;
   },
   parsed: Map<ContractClause, ParsedClause>,
   loops: readonly LoopCheck[] = [],
@@ -414,6 +416,11 @@ export async function lowerFunction(
   const constantAt = (name: Identifier): Expression | undefined => {
     const found = signature.constants?.get(name.pos);
     return found && constantValue(found, position(name));
+  };
+
+  const namedIn = (clause: ContractClause, name: string): Expression | undefined => {
+    const found = signature.clauseConstants?.get(clause)?.get(name);
+    return found && constantValue(found, clause.span);
   };
 
   const meant = (symbol: ReturnType<typeof symbolOf>, name: string) => {
@@ -623,6 +630,7 @@ export async function lowerFunction(
     return entry.clauses.map((clause) => {
       const current: Names = {
         span: () => clause.span,
+        constant: ({ text }) => (inScope.has(text) ? undefined : namedIn(clause, text)),
         state: 'current',
         fields,
         otherUndefined: () => inScope.has('undefined'),
@@ -743,6 +751,8 @@ export async function lowerFunction(
   const clauses = (list: ContractClause[], ensures: boolean): Clause[] => list.map((clause) => {
     const inClause = (allowResult: boolean): Names => ({
       span: () => clause.span,
+      // `result` and `old` never name a constant, and a parameter wins.
+      constant: ({ text }) => (parameters.some((p) => p.name === text) ? undefined : namedIn(clause, text)),
       state: 'current',
       fields,
       otherUndefined: () => parameters.some((parameter) => parameter.name === 'undefined'),

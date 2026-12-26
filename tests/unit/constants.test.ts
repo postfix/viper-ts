@@ -1,9 +1,13 @@
 // Module constants of the own file (doc/viper-ts-m5-rest-design.md, "Module constants").
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
-import type { Extensions } from '../../src/frontend/subset.ts';
+import { test, type TestContext } from 'node:test';
+import { DIRECT } from '../../src/confine.ts';
+import { checkClauses, namedConstants, parseClauses, type TargetContract } from '../../src/frontend/contracts.ts';
+import { checkFunction, type Extensions } from '../../src/frontend/subset.ts';
+import { lowerFunction } from '../../src/lower/lower.ts';
+import { assertRules } from './helpers/ir-rules.ts';
 import { lower } from './fixtures/lowered.ts';
-import { checked } from './helpers/loops.ts';
+import { at, checked, clause, project } from './helpers/loops.ts';
 
 const LIMIT = { timeout: 600_000 };
 const OPEN: Extensions = { constants: true };
@@ -227,4 +231,139 @@ test('a constant named undefined has the value of its literal, not that of the g
   const [written] = await lower('export function f(x: bigint | null | undefined): boolean { return x === null; }', [{ symbol: 'f' }]);
   assert.deepEqual(plain(named!.body), plain(written!.body));
   assert.deepEqual(plain(other!.body), plain(written!.body));
+});
+
+// ---- Imported constants ----
+
+const READS = "import { N } from './k.js';\nexport function f(): bigint { return N; }";
+const K = 'export const N = 5n;';
+
+const IMPORTED: Record<string, [string, Record<string, string>]> = {
+  'from its file': [READS, { 'src/k.ts': K }],
+  'under another name': ["import { N as M } from './k.js';\nexport function f(): bigint { return M; }", { 'src/k.ts': K }],
+  'through re-exports and an export list': [READS,
+    { 'src/k.ts': "export { A as N } from './r.js';", 'src/r.ts': 'const B = 5n;\nexport { B as A };' }],
+  'in a cycle of closed files': [READS, { 'src/k.ts': "import './main.js';\nimport './g.js';\n" + K, 'src/g.ts': "import './k.js';\nexport {};" }],
+  'by a reader that is not closed itself': ["import { N } from './k.js';\nlet calls = 0;\nexport function f(): bigint { return N; }", { 'src/k.ts': K }],
+};
+
+for (const [name, [source, files]] of Object.entries(IMPORTED)) {
+  test(`an imported constant is accepted ${name}`, LIMIT, async (t) => {
+    const got = await found(t, source, files);
+    assert.deepEqual(got.rejections, []);
+    assert.ok(got.rules.includes('constant-bigint'), got.rules.join());
+  });
+}
+
+const runs = (file: string) => `N comes through ${file}, which runs other code`;
+const NOT_IMPORTED: Record<string, [string, Record<string, string>, string | RegExp]> = {
+  'from a file that calls': [READS, { 'src/k.ts': K + '\nexport function g(): void {}\ng();' }, runs('src/k.ts')],
+  'through a file that calls': [READS, { 'src/k.ts': "export { N } from './r.js';\nconsole.log(1);", 'src/r.ts': K }, runs('src/k.ts')],
+  'from a file that loads one that calls': [READS, { 'src/k.ts': "import './g.js';\n" + K, 'src/g.ts': 'export let x = 1;' }, runs('src/g.ts')],
+  'in a cycle with a reader that calls early': ["import { N } from './k.js';\nexport function f(): bigint { return N; }\nexport const early = f();",
+    { 'src/k.ts': "import './main.js';\n" + K }, runs('src/main.ts')],
+  'that is a let': [READS, { 'src/k.ts': 'export let N = 5n;' }, 'N is not a constant'],
+  'that is computed': [READS, { 'src/k.ts': 'export const N = 1n + 4n;' }, 'N is not initialized with a literal'],
+  'that a declaration file states, beside JavaScript with another value': [READS,
+    { 'src/k.d.ts': 'export const N = 5n;', 'src/k.js': 'export const N = 6n;' }, /^N is not a qualified constant: /],
+  'whose file has other JavaScript beside it': [READS, { 'src/k.ts': K, 'src/k.js': 'export const N = 6n;' },
+    /^N is not a qualified constant: src\/k\.js is beside src\/k\.ts /],
+  'from a file that hides errors': [READS, { 'src/k.ts': '// @ts-ignore\n' + K }, 'N is not a qualified constant: src/k.ts hides type errors with @ts-ignore'],
+  'that a module augmentation adds to': [READS, { 'src/k.ts': K, 'src/a.ts': "declare module './k.js' { interface N { a: bigint } }\nexport {};" },
+    'N has several declarations'],
+};
+
+for (const [name, [source, files, message]] of Object.entries(NOT_IMPORTED)) {
+  test(`an imported constant is refused ${name}`, LIMIT, async (t) => {
+    const got = await found(t, source, files);
+    const said = got.rejections.map(([, m]) => m!);
+    assert.ok(said.some((one) => (typeof message === 'string' ? one === message : message.test(one))), JSON.stringify(said));
+    assert.ok(!got.rules.some((rule) => rule.startsWith('constant-')), got.rules.join());
+  });
+}
+
+test('the other forms of import keep the message of an unknown name', LIMIT, async (t) => {
+  const forms: [string, Record<string, string>, string][] = [
+    ["import N from './k.js';", { 'src/k.ts': 'const N = 5n;\nexport default N;' }, 'N'],
+    ["import { N } from './k.js';", { 'src/k.ts': "export * from './r.js';", 'src/r.ts': K }, 'N'],
+    ["import * as ns from './k.js';", { 'src/k.ts': K }, 'ns.N'],
+    ["import { N } from './k.js';", { 'src/k.ts': 'export declare const N: bigint;' }, 'N'],
+    ["import { N } from './k.js';", { 'src/k.ts': 'export enum N { a }' }, 'N.a'],
+  ];
+  for (const [statement, files, value] of forms) {
+    const got = await checked(t, `${statement}\nexport function f(): bigint { return ${value}; }`, {}, files, OPEN).catch(() => undefined);
+    if (!got) continue;
+    const said = got.rejections.map((one) => one.message);
+    assert.ok(said.some((m) => m === `${value.split('.')[0]} is not a parameter or local variable`), `${statement} ${JSON.stringify(said)}`);
+    assert.ok(!got.rules.some((rule) => rule.startsWith('constant-')), statement);
+  }
+});
+
+// ---- Clauses and invariants ----
+
+/** The check of `f`, of its clauses and, when both accept, the typed form, as a run makes them. */
+async function judged(
+  t: TestContext, source: string, { requires = [], ensures = [], invariant }: { requires?: string[]; ensures?: string[]; invariant?: [string, string] },
+  files: Record<string, string> = {}, open = true,
+) {
+  const opened = await project(t, source, files);
+  const target = await opened.target('src/main.ts', 'f');
+  const list = (name: string, texts: string[]) => texts.map((text, i) => clause(text, `${name}[${i}]`));
+  const contract = { file: 'src/main.ts', symbol: 'f', effects: [], effectSpans: [], requires: list('requires', requires),
+    ensures: list('ensures', ensures), invariants: invariant ? [at(source, invariant[0], [invariant[1]])] : [] } as unknown as TargetContract;
+  const parsed = await parseClauses([...contract.requires, ...contract.ensures, ...contract.invariants.flatMap((one) => one.clauses)], DIRECT);
+  return opened.analyze(async () => {
+    const check = await checkFunction(target.node.getSourceFile(), target.node, target.checker, contract, target, new Map(), { constants: open });
+    assert.deepEqual(check.rejections, []);
+    const constants = open ? await namedConstants(target, contract, parsed, check.loops) : undefined;
+    const signature = { parameters: check.parameters, returnType: check.returnType!,
+      ...(check.undefinedHidden && { undefinedHidden: true as const }), ...(constants && { moduleNames: constants }) };
+    const clauses = checkClauses(contract, signature, parsed, check.loops);
+    if (clauses.rejections.length > 0) return { said: clauses.rejections.map((one) => one.message) };
+    const fn = await lowerFunction(target, contract, { ...signature, fields: check.fields,
+      ...(check.constants && { constants: check.constants }), clauseConstants: clauses.constants }, parsed, check.loops);
+    assertRules(fn, [...check.rules, ...clauses.rules]);
+    return { said: [] as string[], fn, rules: clauses.rules };
+  });
+}
+
+const LOOP = 'for (let i = 0n; i < x; i++) { s += 1n; }';
+const LOOPING = `export function f(x: bigint): bigint { let s = 0n; ${LOOP} return s; }`;
+const ONE = 'export function f(x: bigint): bigint { return x; }';
+
+test('a clause and an invariant name constants, of the file and imported ones', LIMIT, async (t) => {
+  const source = `import { N } from './k.js';\nconst M = -2n;\n${LOOPING}`;
+  const got = await judged(t, source, { requires: ['x < N'], ensures: ['result + M < old(N)'], invariant: [LOOP, 's <= N'] }, { 'src/k.ts': K });
+  assert.deepEqual(got.said, []);
+  assert.deepEqual(got.rules!.filter((rule) => rule.startsWith('constant-')), ['constant-bigint']);
+  const written = await judged(t, LOOPING, { requires: ['x < 5n'], ensures: ['result + -2n < old(5n)'], invariant: [LOOP, 's <= 5n'] });
+  for (const part of ['requires', 'ensures', 'body'] as const) assert.deepEqual(plain(got.fn![part]), plain(written.fn![part]), part);
+});
+
+test('a parameter wins over a constant, and result and old never name one', LIMIT, async (t) => {
+  const source = `const x = 5n, result = 7n, old = 1n;\n${ONE}`;
+  const got = await judged(t, source, { requires: ['x > 0n'], ensures: ['result === old(x)'] });
+  assert.deepEqual(got.said, []);
+  assert.deepEqual(got.rules!.filter((rule) => rule.startsWith('constant-')), []);
+});
+
+const CLAUSES: Record<string, [string, string, Record<string, string>, string]> = {
+  'a let': [`let N = 5n;\n${ONE}`, 'result < N', {}, 'ensures[0]: N is not a constant'],
+  'an object': [`const N = { a: 1n };\n${ONE}`, 'result < N.a', {}, 'ensures[0]: N holds an object, whose fields can change'],
+  'a constant of a file that runs': [`const N = 5n;\nlet m = 1;\n${ONE}`, 'result < N', {}, 'ensures[0]: N comes through src/main.ts, which runs other code'],
+  'a local of the body': [`export function f(x: bigint): bigint { const N = x; return N; }`, 'result < N', {}, 'ensures[0]: N is not allowed here'],
+  'an unknown name': [ONE, 'result < N', {}, 'ensures[0]: N is not allowed here'],
+  'a global': [ONE, 'result < NaN', {}, 'ensures[0]: NaN is not allowed here'],
+};
+
+for (const [name, [source, ensures, files, message]] of Object.entries(CLAUSES)) {
+  test(`a clause is refused for ${name}`, LIMIT, async (t) => {
+    const got = await judged(t, source, { ensures: [ensures] }, files);
+    assert.ok(got.said.includes(message), JSON.stringify(got.said));
+  });
+}
+
+test('while the gate is closed a clause knows no constant', LIMIT, async (t) => {
+  const got = await judged(t, `const N = 5n;\n${ONE}`, { ensures: ['result < N'] }, {}, false);
+  assert.deepEqual(got.said, ['ensures[0]: N is not allowed here']);
 });

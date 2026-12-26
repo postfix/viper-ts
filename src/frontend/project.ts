@@ -92,6 +92,9 @@ export interface ProjectTarget {
   // By the position of its name, each identifier of the function that names a variable of the own file: the
   // constant, or why it is none. Inside analyze().
   constants(): Promise<ReadonlyMap<number, ConstantUse>>;
+  // What each of the names means for a clause at `at`, a node of the function's file, when it is a variable of a
+  // module: the constant, or why it is none. Inside analyze().
+  constantsNamed(names: readonly string[], at: Node): Promise<ReadonlyMap<string, ConstantUse>>;
   // The compile target is missing or below ES2021: see numberLiteralProblem.
   printsSeparatedLiterals: boolean;
 }
@@ -313,7 +316,7 @@ interface Hop {
   typeOnly: boolean;
 }
 // What stands behind a name in one file.
-type Behind = { declaration: FunctionDeclaration } | { hop: Hop } | { problem: string };
+type Behind = { declaration: FunctionDeclaration | VariableDeclaration } | { hop: Hop } | { problem: string };
 
 // The entry of a map that holds lists, made on first use.
 function listed<T>(map: Map<string, T[]>, key: string): T[] {
@@ -325,6 +328,7 @@ function listed<T>(map: Map<string, T[]>, key: string): T[] {
 // What a file binds and exports, by name. Read once for each file: a run asks for many names of one file.
 interface Index {
   functions: Map<string, FunctionDeclaration[]>;
+  variables: Map<string, VariableDeclaration[]>;
   // The named imports that bring a name in.
   imports: Map<string, Hop[]>;
   defaults: Set<string>;
@@ -337,7 +341,7 @@ const indexes = new WeakMap<SourceFile, Index>();
 function indexOf(file: SourceFile): Index {
   let index = indexes.get(file);
   if (index) return index;
-  const found: Index = { functions: new Map(), imports: new Map(), defaults: new Set(), exports: new Map(), star: false };
+  const found: Index = { functions: new Map(), variables: new Map(), imports: new Map(), defaults: new Set(), exports: new Map(), star: false };
   for (const node of file.statements) {
     if (node.kind === SyntaxKind.ImportDeclaration) {
       const statement = node as ImportDeclaration;
@@ -375,6 +379,11 @@ function indexOf(file: SourceFile): Index {
     if (node.kind === SyntaxKind.FunctionDeclaration && name?.text !== undefined) {
       listed(found.functions, name.text).push(node as FunctionDeclaration);
     }
+    if (node.kind === SyntaxKind.VariableStatement) {
+      for (const one of (node as VariableStatement).declarationList.declarations) {
+        if (one.name.kind === SyntaxKind.Identifier) listed(found.variables, (one.name as Identifier).text).push(one);
+      }
+    }
     const flags = (node as FunctionDeclaration).modifiers?.map((modifier) => modifier.kind) ?? [];
     if (!flags.includes(SyntaxKind.ExportKeyword) || flags.includes(SyntaxKind.DefaultKeyword)) continue;
     // A type and a value can have one name.
@@ -385,7 +394,8 @@ function indexOf(file: SourceFile): Index {
     for (const one of new Set(declared)) {
       if (one === undefined) continue;
       listed(found.exports, one).push(() => node.kind === SyntaxKind.FunctionDeclaration
-        ? { declaration: node as FunctionDeclaration } : { problem: "it is not a function declaration" });
+        ? { declaration: node as FunctionDeclaration }
+        : node.kind === SyntaxKind.VariableStatement ? boundIn(file, one) : { problem: "it is not a function declaration" });
     }
   }
   indexes.set(file, index = found);
@@ -395,13 +405,13 @@ function indexOf(file: SourceFile): Index {
 // The name as the file itself binds it: one function declaration or one named import.
 function boundIn(file: SourceFile, name: string): Behind {
   const index = indexOf(file);
-  const functions = index.functions.get(name) ?? [];
+  const declared = [...index.functions.get(name) ?? [], ...index.variables.get(name) ?? []];
   const imports = index.imports.get(name) ?? [];
-  if (functions.length + imports.length !== 1) {
-    return { problem: functions.length > 1 ? "it has several declarations"
+  if (declared.length + imports.length !== 1) {
+    return { problem: declared.length > 1 ? "it has several declarations"
       : index.defaults.has(name) ? "it comes through a default import" : "it is not one function declaration or one named import" };
   }
-  return functions.length === 1 ? { declaration: functions[0]! } : { hop: imports[0]! };
+  return declared.length === 1 ? { declaration: declared[0]! } : { hop: imports[0]! };
 }
 
 // The one export of `name` in the file of a re-export or of the function.
@@ -1305,22 +1315,23 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
       runsAsCommonJs: (used) => runsAsCommonJs(own.program, used),
       isLibrary: (path) => isLibrary(own, path),
       mathChange: () => (mathSearch ??= searchMath()),
-      constants: () => constantsOf(own, source, node, printsSeparatedLiterals),
+      ...constantsFor(own, source, node, printsSeparatedLiterals),
       ...(javascript === undefined ? {} : { javascript }),
     };
     origins.set(opened, { own, name });
     return opened;
   }
 
-  // Design "Module constants": the statements of every file that the file of a constant loads, itself included, run
-  // nothing. Says why not, or nothing.
-  async function closedProblem(own: Project, root: SourceFile, name: string): Promise<string | undefined> {
-    const written = (file: SourceFile) => relative(snapshot.root, file.fileName).split(sep).join("/");
-    const runs = (file: SourceFile) => `${name} comes through ${written(file)}, which runs other code`;
-    const not = (why: string) => `${name} is not a qualified constant: ${why}`;
-    const seen = new Set([root.fileName]);
+  // Design "Module constants": the statements of every file that a file of a constant, or a file between it and its
+  // reader, loads, and of those files themselves, run nothing. `reader` is the file of the function, which the
+  // checks of the target have read.
+  async function closedProblem(
+    own: Project, reader: SourceFile, roots: readonly SourceFile[],
+  ): Promise<{ runs: string } | { why: string } | undefined> {
+    const runs = (file: SourceFile) => ({ runs: relative(snapshot.root, file.fileName).split(sep).join("/") });
+    const seen = new Set(roots.map(({ fileName }) => fileName));
     // A list that grows while it is read is read to its end. A cycle ends at a file that was seen.
-    const todo: SourceFile[] = [root];
+    const todo = [...roots];
     for (const file of todo) {
       const loading: (ImportDeclaration | ExportDeclaration)[] = [];
       for (const statement of file.statements) {
@@ -1336,10 +1347,10 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
       for (const statement of loading) {
         if (!/^\.\.?\//.test(specifierOf(statement))) return runs(file);
         const next = await fileBehind(own, file, statement);
-        if ("problem" in next) return not(next.problem);
+        if ("problem" in next) return { why: next.problem };
         // The same file under another path has to pass the rules of that path too.
-        const problem = next.file === root ? undefined : await fileProblem(own, next, false);
-        if (problem) return not(problem);
+        const problem = next.file === reader ? undefined : await fileProblem(own, next, false);
+        if (problem) return { why: problem };
         if (!seen.has(next.file.fileName)) {
           seen.add(next.file.fileName);
           todo.push(next.file);
@@ -1348,42 +1359,47 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     }
   }
 
-  async function constantsOf(
+  // What the names of one function, and of its clauses, mean when they are variables of modules.
+  function constantsFor(
     own: Project, source: SourceFile, fn: FunctionDeclaration, printsSeparatedLiterals: boolean,
-  ): Promise<ReadonlyMap<number, ConstantUse>> {
-    const names: Identifier[] = [];
-    // The symbol of the name in `{ N }` is the property; that of the value is asked for by itself.
-    const shorthands = new Map<Identifier, Node>();
-    some(fn, (node) => {
-      if (node.kind === SyntaxKind.Identifier) names.push(node as Identifier);
-      if (node.kind === SyntaxKind.ShorthandPropertyAssignment) {
-        shorthands.set((node as ShorthandPropertyAssignment).name as Identifier, node);
-      }
-      return false;
-    });
-    const symbols = await own.checker.getSymbolAtLocation(names);
-    for (const [i, id] of names.entries()) {
-      const member = shorthands.get(id);
-      if (member) symbols[i] = await own.checker.getShorthandAssignmentValueSymbol(member);
-    }
-    const found = new Map<number, ConstantUse>();
-    const judged = new Map<number, ConstantUse | undefined>();
-    let closed: Promise<string | undefined> | undefined;
+  ): Pick<ProjectTarget, "constants" | "constantsNamed"> {
+    const closed = new Map<string, ReturnType<typeof closedProblem>>();
+    const judged = new Map<string, Promise<ConstantUse | undefined>>();
 
-    async function judge(symbol: Symbol, name: string): Promise<ConstantUse | undefined> {
+    // Undefined for a name that keeps the message of an unknown name.
+    async function judge(found: Symbol, name: string): Promise<ConstantUse | undefined> {
+      const imported = (found.flags & SymbolFlags.Alias) !== 0;
+      const symbol = imported ? await own.checker.getAliasedSymbol(found) : found;
+      if (!(symbol.flags & SymbolFlags.Variable)) return;
       const declarations: VariableDeclaration[] = [];
       for (const handle of symbol.declarations) {
-        // A global of the library, such as NaN, keeps the message of an unknown name.
+        // A global of the library, such as NaN.
         if (await isLibrary(own, handle.path) || !snapshot.own(() => readable(handle.path))) return;
         const node = await handle.resolve();
         if (node?.kind === SyntaxKind.VariableDeclaration) declarations.push(node as VariableDeclaration);
       }
       const [declaration] = declarations;
       const statement = declaration?.parent.parent as VariableStatement | undefined;
-      // Only a variable at the top level of the own file, with JavaScript.
+      // Only a variable at the top level of a file, with JavaScript.
       if (!declaration || statement?.kind !== SyntaxKind.VariableStatement || statement.parent.kind !== SyntaxKind.SourceFile
-        || declaration.getSourceFile().fileName !== source.fileName
         || statement.modifiers?.some(({ kind }) => kind === SyntaxKind.DeclareKeyword)) return;
+      const file = declaration.getSourceFile();
+      const not = (why: string) => ({ problem: `${name} is not a qualified constant: ${why}` });
+      let roots = [source];
+      if (imported) {
+        const walked = await follow(own, source, name);
+        if ("problem" in walked) {
+          // The forms of import that are not accepted.
+          return /default import|export \*/.test(walked.problem) ? undefined : not(walked.problem);
+        }
+        if (walked.declaration.getSourceFile().fileName !== file.fileName || walked.declaration.pos !== declaration.pos) {
+          return not("the compiler and the imports of the files give two different declarations");
+        }
+        if (outside(snapshot.root, file.fileName)) return not("its file is outside the project folder");
+        const problem = await filesProblem(own, walked.way);
+        if (problem) return not(problem);
+        roots = walked.way.slice(1).map((passed) => passed.file);
+      } else if (file.fileName !== source.fileName) return;
       if (symbol.declarations.length > 1) return { problem: `${name} has several declarations` };
       if ((declaration.parent.flags & NodeFlags.BlockScoped) !== NodeFlags.Const) return { problem: `${name} is not a constant` };
       const { initializer } = declaration;
@@ -1391,19 +1407,65 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
       const literal = initializer && await literalOf(initializer, own.checker, printsSeparatedLiterals);
       if (!literal) return { problem: `${name} is not initialized with a literal` };
       if ("problem" in literal) return { problem: `${name}: ${literal.problem}` };
-      const why = await (closed ??= closedProblem(own, source, name));
-      // The first name that asked stands in the reason; each name gets its own.
-      return why === undefined ? { name, ...literal } : { problem: why.replace(/^\S+/, () => name) };
+      const key = JSON.stringify(roots.map(({ fileName }) => fileName));
+      let found_ = closed.get(key);
+      if (!found_) closed.set(key, found_ = closedProblem(own, source, roots));
+      const open = await found_;
+      if (open) return "why" in open ? not(open.why) : { problem: `${name} comes through ${open.runs}, which runs other code` };
+      return {
+        name,
+        declaration: {
+          name: (declaration.name as Identifier).text,
+          file: relative(snapshot.root, file.fileName).split(sep).join("/"),
+          span: snapshot.position(file.fileName, declaration.getStart(file), declaration.end),
+        },
+        ...literal,
+      };
     }
 
-    for (const [i, id] of names.entries()) {
-      const symbol = symbols[i];
-      if (!symbol || !(symbol.flags & SymbolFlags.Variable)) continue;
-      if (!judged.has(symbol.id)) judged.set(symbol.id, await judge(symbol, id.text));
-      const use = judged.get(symbol.id);
-      if (use) found.set(id.pos, use);
-    }
-    return found;
+    // One verdict for each symbol, under each name that means it.
+    const use = (symbol: Symbol, name: string) => {
+      const key = `${symbol.id}:${name}`;
+      let found = judged.get(key);
+      if (!found) judged.set(key, found = judge(symbol, name));
+      return found;
+    };
+
+    return {
+      async constants() {
+        const names: Identifier[] = [];
+        // The symbol of the name in `{ N }` is the property; that of the value is asked for by itself.
+        const shorthands = new Map<Identifier, Node>();
+        some(fn, (node) => {
+          if (node.kind === SyntaxKind.Identifier) names.push(node as Identifier);
+          if (node.kind === SyntaxKind.ShorthandPropertyAssignment) {
+            shorthands.set((node as ShorthandPropertyAssignment).name as Identifier, node);
+          }
+          return false;
+        });
+        const symbols = await own.checker.getSymbolAtLocation(names);
+        for (const [i, id] of names.entries()) {
+          const member = shorthands.get(id);
+          if (member) symbols[i] = await own.checker.getShorthandAssignmentValueSymbol(member);
+        }
+        const found = new Map<number, ConstantUse>();
+        for (const [i, id] of names.entries()) {
+          const symbol = symbols[i];
+          const one = symbol && symbol.flags & (SymbolFlags.Variable | SymbolFlags.Alias) ? await use(symbol, id.text) : undefined;
+          if (one) found.set(id.pos, one);
+        }
+        return found;
+      },
+      async constantsNamed(names, at) {
+        const found = new Map<string, ConstantUse>();
+        for (const name of names) {
+          const symbol = await own.checker.resolveName(name, SymbolFlags.Value | SymbolFlags.Alias, at);
+          const one = symbol && symbol.flags & (SymbolFlags.Variable | SymbolFlags.Alias) ? await use(symbol, name) : undefined;
+          if (one) found.set(name, one);
+        }
+        return found;
+      },
+    };
   }
 
   // Where each target that was given out was found.
@@ -1446,7 +1508,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
   // Rule 4: follows a name along the imports and re-exports, as Node binds them.
   async function follow(
     own: Project, caller: SourceFile, name: string,
-  ): Promise<{ declaration: FunctionDeclaration; way: Passed[] } | { problem: string }> {
+  ): Promise<{ declaration: FunctionDeclaration | VariableDeclaration; way: Passed[] } | { problem: string }> {
     const way: Passed[] = [{ file: caller, plain: undefined }];
     let behind = boundIn(caller, name);
     for (let steps = 1; "hop" in behind; steps++) {
@@ -1503,9 +1565,9 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     }
   }
 
-  // Rules 6 and 7: nothing replaces the function, and Node reads every file on the way as the compiler does.
-  async function wayProblem(own: Project, declaration: FunctionDeclaration, way: Passed[]): Promise<string | undefined> {
-    // A function of the caller's own file is bound without any file on the way.
+  // Rule 7 for every file on the way, and that each is a module.
+  async function filesProblem(own: Project, way: Passed[]): Promise<string | undefined> {
+    // A declaration of the caller's own file is bound without any file on the way.
     if (way.length > 1) {
       for (const [i, passed] of way.entries()) {
         const problem = await fileProblem(own, passed, i === 0);
@@ -1515,6 +1577,12 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     for (const { file } of way) {
       if (!isModule(file)) return `${relative(snapshot.root, file.fileName)} has no import and no export`;
     }
+  }
+
+  // Rules 6 and 7: nothing replaces the function, and Node reads every file on the way as the compiler does.
+  async function wayProblem(own: Project, declaration: FunctionDeclaration, way: Passed[]): Promise<string | undefined> {
+    const problem = await filesProblem(own, way);
+    if (problem) return problem;
     const file = declaration.getSourceFile();
     const written = relative(snapshot.root, file.fileName);
     const { runsAsScript } = await emitted(own.program, file.fileName, file);
@@ -1553,7 +1621,8 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
       if (walked.declaration.getSourceFile().fileName !== file || walked.declaration.pos !== declaration.pos) {
         return say("the compiler and the imports of the files give two different functions");
       }
-      const problem = await wayProblem(own, walked.declaration, walked.way);
+      if (walked.declaration.kind !== SyntaxKind.FunctionDeclaration) return say("it is not a function declaration");
+      const problem = await wayProblem(own, walked.declaration as FunctionDeclaration, walked.way);
       if (problem) return say(problem);
       // No entry of contracts.json has "..".
       if (outside(snapshot.root, file)) return say("its file is outside the project folder, and contracts.json cannot name it");

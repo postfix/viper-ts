@@ -1,5 +1,6 @@
 // The part of `verify` that reads the input files and the project, and judges each target. It loads the
 // `typescript` package, so verify.ts loads it only after the tools have passed their check.
+import type { Constant } from "./frontend/constants.ts";
 import type { Invocations } from "./evidence/invocations.ts";
 import { mkdir, writeFile } from "node:fs/promises";
 import { basename, join, relative, resolve } from "node:path";
@@ -25,7 +26,7 @@ import { checkWitnesses, findInput, readWitnesses, satisfiesInTurns } from "./ev
 import { OutOfWork } from "./evaluate.ts";
 import { callsOf, runOrder, type CalleeName } from "./frontend/calls.ts";
 import { capabilitiesOf, capabilityOf, isType, openCapabilities, type CapabilityId } from "./frontend/capabilities.ts";
-import { checkClauses, parseClauses, readContracts, type ParsedClause, type TargetContract, type Clause } from "./frontend/contracts.ts";
+import { checkClauses, namedConstants, parseClauses, readContracts, type ParsedClause, type TargetContract, type Clause } from "./frontend/contracts.ts";
 import { openProject, ProjectError, type OpenProject, type ProjectTarget } from "./frontend/project.ts";
 import { readChecked } from "./frontend/snapshot.ts";
 import { checkEffects } from "./frontend/effects.ts";
@@ -668,6 +669,8 @@ interface Checked {
   // The rules that the body and the clauses use, and their capabilities.
   used: string[];
   needs: ReturnType<typeof capabilitiesOf>;
+  // By clause, the constants that it names.
+  constants: ReadonlyMap<Clause, ReadonlyMap<string, Constant>>;
 }
 
 // A step of verifyTarget goes on with what it found, or has ended the target.
@@ -721,7 +724,9 @@ async function checkTargetSource(run: TargetRun): Promise<Ended | Checked> {
     return { ended: rejected(target, "INVALID_CONTRACT", effects.map(({ span, message }) => ({ message, span }))) };
   }
   const parsed = await parse();
-  const clauseCheck = checkClauses(contract, { parameters: check.parameters, returnType: check.returnType!,
+  const named = open.has("module.constant")
+    ? await project.analyze(() => namedConstants(found, contract, parsed, check.loops)) : undefined;
+  const clauseCheck = checkClauses(contract, { ...(named && { moduleNames: named }), parameters: check.parameters, returnType: check.returnType!,
     ...(check.returnNullable && { returnNullable: check.returnNullable }), ...(check.undefinedHidden && { undefinedHidden: true }), ...(check.math && { math: true }) }, parsed, check.loops);
   if (clauseCheck.rejections.length > 0) {
     return { ended: rejected(target, "INVALID_CONTRACT", clauseCheck.rejections.map(({ clause, message }) =>
@@ -753,7 +758,7 @@ async function checkTargetSource(run: TargetRun): Promise<Ended | Checked> {
   }
   const problem = checkWitnesses(userInputs, check.parameters);
   if (problem !== null) return { ended: rejected(target, "INVALID_WITNESS_FILE", [{ message: problem, span: null }]) };
-  return { found, target, check, parsed, used, needs };
+  return { found, target, check, parsed, used, needs, constants: clauseCheck.constants };
 }
 
 // What the proofs of a target work on.
@@ -769,7 +774,7 @@ interface Lowered {
 }
 
 // The typed form, the two programs and the claim of a checked target, if the limits of the run have room for it.
-async function lowerTarget(run: TargetRun, { found, target, check, parsed, used, needs }: Checked): Promise<Ended | Lowered> {
+async function lowerTarget(run: TargetRun, { found, target, check, parsed, used, needs, constants }: Checked): Promise<Ended | Lowered> {
   const { options, project, contract, contractDigest, held, later, contracts, judged, calls, index, lines, targets } = run;
   const { file, symbol } = contract;
   const signature = {
@@ -778,6 +783,7 @@ async function lowerTarget(run: TargetRun, { found, target, check, parsed, used,
       ...(check.returnLiterals && { returnLiterals: check.returnLiterals }),
       ...(check.localDomains && { localDomains: check.localDomains }),
       ...(check.constants && { constants: check.constants }),
+      clauseConstants: constants,
     };
   // The very typed form that each callee's own program is written from.
   const callees = new Map(calls.map(({ node, index }): [CallExpression, Callee] =>

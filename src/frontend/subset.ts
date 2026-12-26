@@ -14,7 +14,7 @@ import {
 import type { SourcePosition } from '../evidence/receipt.ts';
 import { ruleFor, ruleOn, rules, updateOf, type Update } from '../lower/lower.ts';
 import { MAX_RECORD_FIELDS, MAX_RECORD_PARAMETERS, type ValueType, baseOf, isTagged, type Nullish, type ScalarType } from '../values.ts';
-import { MAX_BIGINT_LITERAL, type Constant, type ConstantUse } from './constants.ts';
+import { constantRules, MAX_BIGINT_LITERAL, type Constant, type ConstantUse } from './constants.ts';
 import { numberLiteralProblem } from './number-literal.ts';
 import { stringLiteralProblem } from './string-literal.ts';
 import type { ProjectTarget } from './project.ts';
@@ -560,15 +560,9 @@ function useOn(walk: Walk, base: string, type: ExpressionType | undefined, at: N
   walk.used.add(ruleOn(base, type ? kindOf(type) : 'bigint'), at);
 }
 
-// A use of a qualified constant: its own rule, and those of its literal, which the program writes.
-function useConstant(walk: Walk, node: Identifier, { type, negated }: Constant): ExpressionType {
-  walk.used.add(`constant-${type}`, node);
-  if (type === 'null' || type === 'undefined') {
-    walk.used.add(`literal-${type}`, node);
-    return 'nullish';
-  }
-  walk.used.add(ruleFor(null, [], type)!.rule.id, node);
-  if (negated) walk.used.add(ruleFor('-', [type])!.rule.id, node);
+function useConstant(walk: Walk, node: Identifier, constant: Constant): ExpressionType {
+  const { type, rules } = constantRules(constant);
+  for (const rule of rules) walk.used.add(rule, node);
   return type;
 }
 

@@ -6,6 +6,8 @@ import {
   type TypeReferenceNode, type VariableStatement,
 } from 'typescript/ast';
 import type { Checker } from 'typescript/async';
+import type { SourcePosition } from '../evidence/receipt.ts';
+import { ruleFor } from '../lower/lower.ts';
 import { isGlobalUndefined } from './global-undefined.ts';
 import { numberLiteralProblem, numberLiteralValue } from './number-literal.ts';
 import { MAX_STRING_LITERAL, stringLiteralProblem, stringLiteralValue } from './string-literal.ts';
@@ -14,7 +16,10 @@ export type ConstantType = 'bigint' | 'boolean' | 'number' | 'string' | 'null' |
 
 /** A qualified constant: the literal of its declaration, which stands under a `-` when `negated`. */
 export interface Constant {
+  /** As the function or clause writes it. */
   name: string;
+  /** As the declaration does, with its file from the project and its place. */
+  declaration: { name: string; file: string; span: SourcePosition };
   type: ConstantType;
   value: bigint | boolean | number | string | null | undefined;
   negated: boolean;
@@ -23,6 +28,14 @@ export interface Constant {
 export type ConstantUse = Constant | { problem: string };
 
 type Literal = Pick<Constant, 'type' | 'value' | 'negated'>;
+
+/** The rules that a use of the constant takes: its own, and those of its literal, which the program writes. */
+export function constantRules({ type, negated }: Constant): { type: 'bigint' | 'boolean' | 'number' | 'string' | 'nullish'; rules: string[] } {
+  if (type === 'null' || type === 'undefined') return { type: 'nullish', rules: [`constant-${type}`, `literal-${type}`] };
+  const rules = [`constant-${type}`, ruleFor(null, [], type)!.rule.id];
+  if (negated) rules.push(ruleFor('-', [type])!.rule.id);
+  return { type, rules };
+}
 
 /** The limit of a bigint literal, as in a body. */
 export const MAX_BIGINT_LITERAL = 10_000;
