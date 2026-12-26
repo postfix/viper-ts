@@ -120,10 +120,11 @@ function judge(ran: RunResult, file: ResultFile): Pick<RunnerRun, "outcome" | "r
     return unusable("internal_error", `The runner ended with ${how}${why ? `: ${why}` : ""}`);
   }
   if (file.result !== null) return { outcome: file.result.outcome, result: file.result, failure: null };
-  // A thread that was refused also ends Java as a full heap does.
+  // Exit code 3 without a result file is Java's full heap, also where the output names a refusal that Java
+  // survived: an uncaught one ends it with exit code 1.
+  if (ran.exitCode === 3 && file.bytes === null) return unusable("out_of_memory", file.problem!);
   const why = refused();
-  if (why) return unusable("internal_error", `The runner ended with ${how}: ${why}`);
-  return unusable(ran.exitCode === 3 && file.bytes === null ? "out_of_memory" : "internal_error", file.problem!);
+  return unusable("internal_error", why ? `The runner ended with ${how}: ${why}` : file.problem!);
 }
 
 export async function runRunner(input: RunnerInput): Promise<RunnerRun> {

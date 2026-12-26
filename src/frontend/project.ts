@@ -862,8 +862,9 @@ function watch(
       // A fault of Viper-TS.
       if (isFault(error) && !ended()) throw error;
       // A start that the system refused is said without the compiler's text, which names the program.
-      const refused = refusal(error);
-      throw fail(ended() ? "the compiler process ended" : refused ? `the compiler process was not started: ${refused}`
+      // Asked before ended(): Node gives a child that EAGAIN refused a negative exit code.
+      const refused = client.process?.pid === undefined ? refusal(error) : undefined;
+      throw fail(refused ? `the compiler process was not started: ${refused}` : ended() ? "the compiler process ended"
         : quoted ? (error as Error).message : "a request failed");
     } finally {
       clearTimeout(timer);

@@ -106,11 +106,13 @@ test("a run says that the system refused a thread to the runner, and nothing tha
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const javaPath = join(dir, "java");
   const run = () => runRunner({ javaPath, runnerJarPath: join(dir, "runner.jar"), z3Path: javaPath, workDir: dir, programPath: join(dir, "program.vpr"), timeoutMs: HANG_MS });
-  // The full heap of Java also ends with exit code 3. A refused thread is not that.
   for (const java of [...REFUSALS, "echo 'java.lang.OutOfMemoryError: unable to create native thread' >&2\nexit 3"]) {
     writeFileSync(javaPath, `#!/bin/sh\n${java}\n`, { mode: 0o755 });
     const { outcome, failure } = await run();
-    assert.deepEqual([outcome, failure], ["internal_error", `The runner ended with exit code ${/exit (\d+)$/.exec(java)![1]}: ${REFUSED}`], java);
+    const how = /exit (\d+)$/.exec(java)![1];
+    // Exit code 3 without a result file is Java's full heap, whatever the output says.
+    if (how === "3") assert.equal(outcome, "out_of_memory", java);
+    else assert.deepEqual([outcome, failure], ["internal_error", `The runner ended with exit code ${how}: ${REFUSED}`], java);
   }
   // The system can also refuse to start Java itself.
   writeFileSync(javaPath, "#!/bin/sh\n", { mode: 0o755 });
