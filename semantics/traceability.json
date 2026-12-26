@@ -1174,7 +1174,7 @@
         "reject-call-package",
         "reject-call-declare",
         "reject-call-overload",
-        "reject-call-default-import",
+        "reject-call-default-expression",
         "reject-call-export-star",
         "reject-call-paths",
         "reject-call-root-dirs",

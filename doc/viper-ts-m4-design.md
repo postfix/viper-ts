@@ -40,7 +40,7 @@ A user can prove contracts of functions that loop and that call other functions 
 | Recursion, direct or through other functions | `UNSUPPORTED_CALL` |
 | A callee that is not a target, is in a package or in a file outside the project folder, is declared with `declare`, or has several declarations | `UNSUPPORTED_CALL` |
 | A constant of the module that holds a function: `const k = g;`, then `k(n)` | `UNSUPPORTED_CALL` |
-| A callee that comes through a default import, `export *`, an import of a package, a path that names a folder (`./`, `./d/`), or a path that only `paths` or `rootDirs` resolves | `UNSUPPORTED_CALL` |
+| A callee that comes through `export default` of an expression, a default export without a name, `export *`, an import of a package, a path that names a folder (`./`, `./d/`), or a path that only `paths` or `rootDirs` resolves | `UNSUPPORTED_CALL` |
 | `a.m()`, also `m.f()` after `import * as m`, `(p ? f : g)()`, `f?.()`, `new F()`, a function in a local variable or a parameter, or passed as an argument, a tagged template | `UNSUPPORTED_SYNTAX` |
 | An object literal or a conditional expression with records as an argument. Give it a name first. | `UNSUPPORTED_SYNTAX` |
 | A call in a contract clause, except `old` | `INVALID_CONTRACT` |
@@ -1067,7 +1067,7 @@ In a `false` case of the category `call`, the last target has the false claim, a
 | `reject-call-package` | `import { p } from "pkg";`, with `declare module "pkg"` in `types.d.ts` | `UNSUPPORTED_CALL` |
 | `reject-call-declare` | `declare function p(x: bigint): bigint;`. `p` is a target too, behind `f`: `UNSUPPORTED_SYNTAX` | `UNSUPPORTED_CALL` |
 | `reject-call-overload` | A function with two signatures before its body. It cannot be a target | `UNSUPPORTED_CALL` |
-| `reject-call-default-import`, `reject-call-export-star` | `import g from "./g.js";`; `import { g } from "./all.js";` where `all.ts` has `export * from "./g.js";` | `UNSUPPORTED_CALL` |
+| `reject-call-default-expression`, `reject-call-export-star` | `import g from "./g.js";` where `g.ts` has `export default g;`; `import { g } from "./all.js";` where `all.ts` has `export * from "./g.js";` | `UNSUPPORTED_CALL` |
 | `reject-call-paths`, `reject-call-root-dirs` | An import that only `paths` or `rootDirs` of `tsconfig.json` resolves | `UNSUPPORTED_CALL` |
 | `reject-call-replaced` | `(g as any) = evil;` in the file of `g`, which `f` imports. `g`: `UNSUPPORTED_SYNTAX`, "g is assigned at ..." | `UNSUPPORTED_CALL` |
 | `reject-call-commonjs-barrel` | `module` `nodenext`; `f` imports `count` from `./sub/barrel.js`; `sub/package.json` has `"type": "commonjs"`, and `sub/barrel.ts` has `export { count } from "../count.js";` and `module.exports = { count: ... }`. The project of the review, `cjs/`. | `UNSUPPORTED_CALL` |

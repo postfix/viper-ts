@@ -291,6 +291,7 @@ for (const [name, [source, files, message]] of Object.entries(NOT_IMPORTED)) {
 test('the other forms of import keep the message of an unknown name', LIMIT, async (t) => {
   const forms: [string, Record<string, string>, string][] = [
     ["import N from './k.js';", { 'src/k.ts': 'const N = 5n;\nexport default N;' }, 'N'],
+    ["import N from './k.js';", { 'src/k.ts': 'const N = 5n;\nexport { N as default };' }, 'N'],
     ["import { N } from './k.js';", { 'src/k.ts': "export * from './r.js';", 'src/r.ts': K }, 'N'],
     ["import * as ns from './k.js';", { 'src/k.ts': K }, 'ns.N'],
     ["import { N } from './k.js';", { 'src/k.ts': 'export declare const N: bigint;' }, 'N'],
