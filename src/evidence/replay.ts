@@ -23,7 +23,7 @@ import type { Effects, Outcome, ReplayModules, ReplayRequest, ReplayResult } fro
 import { traceFunction } from "./trace.ts";
 import { readCounterexample, type ModelParameter } from "./model.ts";
 import type { Access, Replay, Value } from "./receipt.ts";
-import { candidates, satisfiesInTurns } from "./witness.ts";
+import { candidates, prepareCandidates, satisfiesInTurns } from "./witness.ts";
 import { constantStatement } from "../frontend/constants.ts";
 
 // `addedExport` is the name of a line `export { name };` that the module gets behind the compiled JavaScript.
@@ -307,6 +307,7 @@ async function inputsOf(
   let room = MAX_INPUT_TEXT;
   const notes = new Set<string>();
   const done = () => ({ inputs, notes: [...notes], unchecked: notes.has(UNCHECKED) });
+  await prepareCandidates(fn);
   for (const list of [recorded ? [recorded] : [], suggested, witness ? [witness] : [], userInputs, candidates(fn)]) {
     const work = new Work(workBudget);
     try {

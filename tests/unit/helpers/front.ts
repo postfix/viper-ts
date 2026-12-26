@@ -40,7 +40,7 @@ async function standIn(input: RunnerInput): Promise<RunnerRun> {
 }
 
 // Stand-ins for the tools, with a lock file that pins them and a host configuration.
-function standInTools(dir: string) {
+export function standInTools(dir: string) {
   const write = (path: string, content: string) => {
     const at = join(dir, path);
     mkdirSync(join(at, ".."), { recursive: true });
@@ -72,7 +72,7 @@ export function frontTests(slice: number, slices: number): void {
   }
 }
 
-async function differences(c: CorpusCase, workspace: ReturnType<typeof createWorkspace>, tools: ReturnType<typeof standInTools>) {
+export async function differences(c: CorpusCase, workspace: ReturnType<typeof createWorkspace>, tools: ReturnType<typeof standInTools>) {
   const project = mkdtempSync(join(parentFolder(c, workspace), `${c.id}-`));
   const out = join(mkdtempSync(join(workspace.dir, "out-")), "bundle");
   try {
@@ -86,6 +86,15 @@ async function differences(c: CorpusCase, workspace: ReturnType<typeof createWor
     });
     const targets = output.receipt === null ? undefined : (await readBundle(out)).receipt.targets;
     const found: string[] = [];
+    const listed = (all: { file?: string; symbol: string }[]) => all.map(({ file, symbol }) => `${file ?? "src.ts"}:${symbol}`).join();
+    if (listed(output.targets) !== listed(c.expected.targets)) {
+      found.push(`targets: recorded ${listed(c.expected.targets)}, the front end has ${listed(output.targets)}`);
+    }
+    // The result of the run, where it is one that the front end alone gives. A run without targets has only this.
+    const { status, reasonCode } = c.expected;
+    if (REFUSED.has(status) && !OF_THE_PROVER.has(reasonCode!) && (output.status !== status || output.reasonCode !== reasonCode)) {
+      found.push(`the run: recorded ${status} ${reasonCode}, the front end gives ${output.status} ${output.reasonCode}`);
+    }
     const features: string[][] = [];
     for (const [i, want] of c.expected.targets.entries()) {
       const got = output.targets[i];
@@ -99,9 +108,8 @@ async function differences(c: CorpusCase, workspace: ReturnType<typeof createWor
       // Behind a callee that the prover refutes, a caller has no claim in a real run.
       if (claimed && want.reasonCode !== "CALLEE_NOT_PROVED") features.push(claimed);
     }
-    // The rules of a case are those of all its targets, so they are compared only where every target that has a
-    // claim in a real run has one here.
-    if (c.rules.length > 0 && features.length === c.expected.targets.filter((one) => one.reasonCode !== "CALLEE_NOT_PROVED").length) {
+    // The rules of a case are those of all its targets that have a claim, as in the run with the prover.
+    if (c.rules.length > 0) {
       const used = [...new Set(features.flat())].filter((one) => !/^(scalar|heap|control|call|function|module)\./.test(one)).sort();
       if (JSON.stringify(used) !== JSON.stringify(c.rules)) found.push(`rules: recorded ${c.rules.join()}, the front end uses ${used.join()}`);
     }

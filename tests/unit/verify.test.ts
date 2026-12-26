@@ -213,7 +213,7 @@ test("a true contract is PROVED, and the bundle holds what was run", LIMIT, asyn
   assert.deepEqual(receipt!.inputs.externalRoots, []);
   assert.equal(receipt!.schemaVersion, 3);
   assert.deepEqual(Object.keys(receipt!.toolchain).sort(), [
-    "compiler", "frontend", "jvm", "node", "parser", "replayImage", "runner", "semanticsDigest", "silicon", "silver", "z3",
+    "codeDigest", "compiler", "frontend", "jvm", "node", "parser", "replayImage", "runner", "semanticsDigest", "silicon", "silver", "z3",
   ]);
   assert.deepEqual(JSON.parse(bundle!.files.get("toolchain.json")!.toString()), { schemaVersion: 2, ...receipt!.toolchain });
   const [target] = receipt!.targets;
@@ -405,7 +405,7 @@ test("a broken lock file or host configuration still gives a receipt", LIMIT, as
   const s = setup(t);
   writeFileSync(s.options.lockPath, "{}");
   const lock = ended(await run(s.options), "TOOL_ERROR", "INVALID_LOCK_FILE", 1);
-  assert.deepEqual(Object.keys(lock.toolchain).sort(), ["frontend", "semanticsDigest"]);
+  assert.deepEqual(Object.keys(lock.toolchain).sort(), ["codeDigest", "frontend", "semanticsDigest"]);
   const other = setup(t, { config: { extra: 1 } });
   ended(await run(other.options), "TOOL_ERROR", "INVALID_HOST_CONFIG", 1);
 });
@@ -2450,6 +2450,13 @@ const CYCLES: Record<string, [files: Record<string, string>, refusedFor: string 
   "such a name of the own package": [{ "tsconfig.json": options({}), "package.json": '{"name":"me","type":"module","exports":{"./e.css":"./out/e.js"}}',
     "src/a.ts": `import 'me/e.css';\n${READER}`, "src/amb.d.ts": "declare module '*.css';\n" }, "src/a.ts"],
   // What loads no code of the project.
+  // `x.d.css.ts` is the types of the file x.css and of nothing else; `x.css.d.ts` can be those of x.css.js.
+  "a style sheet with its types in x.d.css.ts": [{ "tsconfig.json": options({ allowArbitraryExtensions: true }),
+    "src/a.ts": `import './x.css';\n${READER}`, "src/x.css": "", "src/x.d.css.ts": "export {};\n" }, null],
+  "a style sheet with its types in x.css.d.ts": [{ "src/a.ts": `import './x.css';\n${READER}`, "src/x.css": "", "src/x.css.d.ts": "export {};\n" }, "src/a.ts"],
+  // The compiler adds .ts to the whole of `./x.d.css`, so this file can be the types of the script x.d.css.js.
+  "an import of x.d.css with types in x.d.css.ts": [{ "src/a.ts": `import './x.d.css';\n${READER}`, "src/x.d.css.ts": "export {};\n",
+    "src/x.d.css.js": "globalThis.ready = true;\n" }, "src/a.ts"],
   "a script file that paths leads to": [{ "tsconfig.json": options({ paths: { "@/*": ["./src/*"] } }), "src/a.ts": `import '@/x.js';\n${READER}`,
     "src/x.ts": "(globalThis as { ready?: boolean }).ready = true;\n" }, null],
   "an asset with a fragment": [{ "src/a.ts": `import './l.css#top';\n${READER}`, "src/amb.d.ts": "declare module '*.css#top';\n" }, null],

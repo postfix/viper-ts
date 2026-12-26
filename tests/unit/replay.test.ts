@@ -1318,3 +1318,21 @@ test("a target that is exported keeps its way when a file imports another name",
   });
   assert.deepEqual(await eligibility(found[0]!, { start: DIRECT, modules }), { exportName: "k" });
 });
+
+// As "the search judges the values in several turns of the event loop" in witness.test.ts (code-review-28).
+test("replay judges the values in several turns of the event loop", LIMIT, async () => {
+  let turn = 0, running = true;
+  const reads: number[] = [];
+  const tick = () => { turn++; if (running) setImmediate(tick); };
+  const counted: Expression = { kind: "literal", type: "bigint", span, get value() { reads[turn] = (reads[turn] ?? 0) + 1; return -1n; } };
+  const square: Expression = { kind: "binary", operator: "*", left: X, right: X, type: "bigint", span };
+  const heavy: FunctionIr = {
+    ...fn, body: Array.from({ length: 500 }, (_, i) => ({ kind: "return" as const, value: lit(BigInt(10 * i + 5)), span })),
+    requires: [{ id: "requires[0]", expression: bin(">", square, counted), span }],
+  };
+  setImmediate(tick);
+  await replay({ run: container().run, fn: heavy });
+  running = false;
+  const most = Math.max(...reads.filter((n) => n !== undefined));
+  assert.ok(most > 0 && most < 500, `${most} reads in one turn`);
+});

@@ -26,6 +26,7 @@ function toolchain(of: Receipt["toolchain"]) {
     runner: tool(of.runner), z3: tool(of.z3), silicon: of.silicon, silver: of.silver, replayImage: of.replayImage,
     containerEngine: engine && { name: engine.name, ...(VERSION.test(engine.version) && { version: engine.version }) },
     semanticsDigest: of.semanticsDigest,
+    codeDigest: of.codeDigest,
   };
 }
 

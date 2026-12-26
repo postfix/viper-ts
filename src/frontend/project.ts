@@ -1556,8 +1556,13 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
       // fragment. require() takes those as a part of the file's name, and runs every file that is no JSON as
       // JavaScript. Not for a name of `imports`, which begins with #, or of the project's own package: such a name
       // can be mapped to JavaScript whatever its ending is.
-      const script = resolved !== undefined && /\.[cm]?[jt]sx?$/.test(resolved);
-      if (!script && !text.startsWith("#") && !ownName && ASSET.test(text.replace(/(?<=.)[?#].*$/s, "")) &&
+      const named = text.replace(/(?<=.)[?#].*$/s, "");
+      // Except `x.d.css.ts` for a relative `./x.css`: the compiler takes that form only as the types of x.css.
+      // The whole name is compared: for `./x.d.css` the compiler takes `x.d.css.ts` too, which can be the types of x.d.css.js.
+      const sidecar = /^\.\.?\//.test(text) && resolved !== undefined &&
+        basename(resolved) === basename(named).replace(/\.[^.]*$/, ".d$&.ts");
+      const script = resolved !== undefined && !sidecar && /\.[cm]?[jt]sx?$/.test(resolved);
+      if (!script && !text.startsWith("#") && !ownName && ASSET.test(named) &&
         (text.endsWith(".json") || !await required())) return true;
       if (text.startsWith("node:") || (resolved !== undefined && installed(resolved))) return true;
       // A file of the project folder that is no source, such as the types of a linked package of a workspace.
