@@ -561,11 +561,11 @@ function checkVersion({ claim, obligations, reasonCode }: TargetResult, { schema
   if (schemaVersion === 2 && reasonCode === "SOLVER_UNKNOWN") return "version 2 has no SOLVER_UNKNOWN";
   if (schemaVersion === 2 && obligations.some(({ gaveUp }) => gaveUp)) return "an obligation of version 2 has no gaveUp";
   if (claim !== undefined && (claim.permissionPolicy !== undefined) !== (schemaVersion !== 2)) {
-    return "claim.permissionPolicy is there exactly in version 3";
+    return "claim.permissionPolicy is there exactly in versions 3 and 4";
   }
   if (claim !== undefined && (claim.result !== undefined) !== (schemaVersion === 4)) return "claim.result is there exactly in version 4";
   return obligations.every((obligation) => (obligation.nodeId !== undefined) === (schemaVersion !== 2)) ? null
-    : "an obligation has a nodeId exactly in version 3";
+    : "an obligation has a nodeId exactly in versions 3 and 4";
 }
 
 // checkVersion looks at the fields of each target that only version 3 has. These are the rest. A version 2 bundle
@@ -1035,7 +1035,9 @@ function featuresProblem({ features, inputDomain, result, callees }: Claim, targ
   const used = features.filter((feature) => !CAPABILITY_IDS.has(feature));
   const unknown = used.find((feature) => !RULE_IDS.has(feature));
   if (unknown !== undefined) return `the feature ${unknown} is no rule and no capability`;
-  if (result && used.some((rule) => /^return(-|$)/.test(rule) && rule !== returnRule(result))) {
+  const resultRule = result && returnRule(result);
+  if (resultRule && (used.some((rule) => /^return(-|$)/.test(rule) && rule !== resultRule) ||
+    (version === RECEIPT_VERSION && !used.includes(resultRule)))) {
     return "the rules of return in features are not that of claim.result";
   }
   const results = [result, ...(callees ?? []).map(({ target }) => targets[target]?.claim?.result)].filter((one) => one !== undefined);

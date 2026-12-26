@@ -886,7 +886,7 @@ function update(): TargetResult {
   return {
     ...base,
     claim: {
-      ...base.claim!, profile: "m3", features: ["heap.record", "read-field", "scalar.bigint", "write-field"], inputDomain: domain,
+      ...base.claim!, profile: "m3", features: ["heap.record", "read-field", "return", "scalar.bigint", "write-field"], inputDomain: domain,
       assumptions: assumptionsOf("src/abs.ts", domain, [], EFFECTS), effects: structuredClone(EFFECTS),
     },
     obligations: [
@@ -934,7 +934,7 @@ test("PROVED is refused without one permission_return for each effect and one fr
 
 test("a receipt has a write_effect exactly with the feature write-field, and a read_effect only with read-field", () => {
   const without = (kind: ObligationKind) => (t: any) => (t.obligations = t.obligations.filter((o: Obligation) => o.kind !== kind));
-  const features = (...list: string[]) => (t: any) => (t.claim.features = [...list, "scalar.bigint"].sort());
+  const features = (...list: string[]) => (t: any) => (t.claim.features = [...list, "return", "scalar.bigint"].sort());
   refused(updated(without("write_effect")), "a write without its obligation", /write-field/);
   refused(updated(features("heap.record", "read-field")), "a write_effect without a write", /write-field/);
   refused(updated(features("heap.record", "write-field")), "a read_effect without a read", /read-field/);
@@ -944,7 +944,7 @@ test("a receipt has a write_effect exactly with the feature write-field, and a r
 });
 
 test("the rules for a field of a boolean or a number are those of a write and of a read too", () => {
-  const features = (...list: string[]) => (t: any) => (t.claim.features = [...list, "scalar.bigint"].sort());
+  const features = (...list: string[]) => (t: any) => (t.claim.features = [...list, "return", "scalar.bigint"].sort());
   for (const [type, of] of [["boolean", "scalar.bool"], ["number", "scalar.number"]] as const) {
     accepted(updated(features("heap.record", of, `read-field-${type}`, `write-field-${type}`)));
     refused(updated(features("heap.record", of, `read-field-${type}`)), "a write_effect without a write", /write-field/);
@@ -1896,13 +1896,13 @@ test("a receipt of version 2 has none of the files and fields of version 3", () 
   }
   const later = proved() as any;
   refused(older((r) => ((r.confinement = later.confinement), delete r.absent.confinement)), "confinement", /version 2 has no/);
-  refused(older((r) => (r.targets[0].claim.permissionPolicy = later.targets[0].claim.permissionPolicy)), "policy", /permissionPolicy is there exactly in version 3/);
+  refused(older((r) => (r.targets[0].claim.permissionPolicy = later.targets[0].claim.permissionPolicy)), "policy", /permissionPolicy is there exactly in versions 3 and 4/);
   refused(older((r) => {
     const [first] = r.targets[0].obligations;
     first.nodeId = later.targets[0].obligations[0].nodeId;
     delete first.absent.nodeId;
     r.artifacts.find((of: any) => of.relativePath === "targets/0/obligations.json").sha256 = sha(obligationsFile(r.targets[0].obligations, 2));
-  }), "nodeId", /nodeId exactly in version 3/);
+  }), "nodeId", /nodeId exactly in versions 3 and 4/);
 });
 
 // The features of a claim are those of its rules, of the types of its inputs and of the rules that its callees
