@@ -873,7 +873,14 @@ async function lowerTarget(run: TargetRun, { found, target, check, parsed, used,
     kind: contract.ensures.length > 0 ? "functional" : "safety-only",
     // A target without a loop or a call keeps the profile of M3, and so its receipt is that of M3. One with a
     // string has m5 (doc/viper-ts-strings-design.md, "Values in files").
-    profile: needs.capabilities.includes("heap.array") ? "m6" : needs.capabilities.some((id) => id === "scalar.string" || id === "scalar.tagged" || id === "function.inferred-result" || id === "scalar.math" || id === "module.constant") ? "m5" : check.loops.length > 0 || ir.callees.length > 0 ? "m4" : "m3",
+    profile: needs.capabilities.includes("heap.array") ? "m6"
+      : needs.capabilities.some((id) =>
+        id === "scalar.string" ||
+        id === "scalar.tagged" ||
+        id === "function.inferred-result" ||
+        id === "scalar.math" ||
+        id === "module.constant") ? "m5"
+      : check.loops.length > 0 || ir.callees.length > 0 ? "m4" : "m3",
     // The rules and their capabilities.
     features,
     inputDomain: check.parameters,

@@ -392,8 +392,11 @@ export function assumptionsOf(
   const written = new Set(effects.flatMap(({ root, field, elements, mode }) =>
     (mode === "write" ? [key(root, elements ? ELEMENTS : field!)] : [])));
   // A program with an array has the domain of semantics/math.vpr for its index facts.
-  const trusted = [...(strings ? [TRUSTED_STRINGS] : []), ...(closure.math || arrays ? [TRUSTED_MATH] : []),
-    ...(arrays ? [TRUSTED_ARRAYS] : [])];
+  const trusted = [
+    ...(strings ? [TRUSTED_STRINGS] : []),
+    ...(closure.math || arrays ? [TRUSTED_MATH] : []),
+    ...(arrays ? [TRUSTED_ARRAYS] : []),
+  ];
   // What no other code may change, beside the records.
   const interference = arrays
     ? { ...NO_INTERFERENCE, text: `no other code changes the ${records ? "records or arrays" : "arrays"}, their property descriptors or their prototypes during the call` }

@@ -62,7 +62,13 @@ const INDEX_PRELUDE = readFileSync(new URL('../../semantics/index.vpr', import.m
 const MAX_ARRAY_LENGTH = 4294967295n;
 // The reads of an element in a clause, which need the index to be inside the array.
 const ELEMENT = readFileSync(new URL('../../semantics/element.vpr', import.meta.url), 'utf8');
-const HELPERS = new Map([...`${semantics}${NARROWING}${MATH}${ELEMENT}`.matchAll(/^function (\w+)\([^]*?^}\n/gm)].map((found) => [found[1]!, found[0]]));
+const HELPER_TEXTS = [
+  semantics,
+  NARROWING,
+  MATH,
+  ELEMENT,
+];
+const HELPERS = new Map([...HELPER_TEXTS.join('').matchAll(/^function (\w+)\([^]*?^}\n/gm)].map((found) => [found[1]!, found[0]]));
 
 // The prefixes v, c, m_, r_ and l_ keep every name away from Viper's reserved words.
 const plain = (name: string) => name.replace(/[^A-Za-z0-9_]/gu, '_');
@@ -1252,9 +1258,12 @@ class Writer {
     const string = this.usesString || this.usesLength;
     const unsigned = this.usesLength || this.usesArrays;
     const math = this.usesMath || this.usesArrays;
-    const prefix = (number ? `${PRELUDE}\n` : '') + (string ? `${STRING_PRELUDE}\n` : '')
-      + (unsigned ? `${LENGTH_PRELUDE}\n` : '') + (math ? `${MATH_PRELUDE}\n` : '')
-      + (this.usesArrays ? `${ARRAY_PRELUDE}\n${INDEX_PRELUDE}\n` : '') + used.map(([, text]) => `${text}\n`).join('') + this.fields
+    const prefix = (number ? `${PRELUDE}\n` : '')
+      + (string ? `${STRING_PRELUDE}\n` : '')
+      + (unsigned ? `${LENGTH_PRELUDE}\n` : '')
+      + (math ? `${MATH_PRELUDE}\n` : '')
+      + (this.usesArrays ? `${ARRAY_PRELUDE}\n${INDEX_PRELUDE}\n` : '')
+      + used.map(([, text]) => `${text}\n`).join('') + this.fields
       + [...this.initialisers].sort().join('');
     const members = [...used.map(([name]) => name), method];
     if (prefix.length + this.text.length > this.limit) throw new ProgramLimitError(this.limit);
