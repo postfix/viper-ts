@@ -1579,6 +1579,11 @@
    "id": "true-search",
    "sha256": "a5e330e7486ae6bb30d438a064e083be49f2c946e42a8d7fc440c74c49114895",
    "reason": "Add probed true-search case with index-integrality lemma"
+  },
+  {
+   "id": "manifest",
+   "sha256": "48417a844df3497584dc518b7979128f1bcbf37cb0557cc11d4f12588d9af650",
+   "reason": "Record independent reviews of six scalar loop quantifier cases"
   }
  ]
 }
