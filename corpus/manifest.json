@@ -25244,6 +25244,80 @@
     "witness": "The four zero-argument targets throw RangeError for 1n ** -1n, 0n ** -1n, (-1n) ** -1n, and 1n ** -100000000000000000n.",
     "sha256": "390f81923dfdb5e077543dd66ee1ac9bb3534ba73a302dd3352c51557b1060b3"
    }
+  },
+  {
+   "id": "t262-true-array-empty-literal",
+   "origin": "test262 3bdf15a6e251: test/language/expressions/array/S11.1.4_A1.1.js",
+   "mark": "prove",
+   "group": "true",
+   "categories": [
+    "heap"
+   ],
+   "rules": [
+    "allocate-array",
+    "array-length",
+    "declare-array",
+    "equal-boolean",
+    "equal-number",
+    "literal-boolean",
+    "literal-number",
+    "return-boolean"
+   ],
+   "expected": {
+    "status": "PROVED",
+    "reasonCode": null,
+    "targets": [
+     {
+      "symbol": "f",
+      "status": "PROVED",
+      "reasonCode": null
+     }
+    ]
+   },
+   "review": {
+    "role": "independent reviewer",
+    "claim": "Retains the pinned assertion that an empty array literal has length zero.",
+    "witness": "-",
+    "sha256": "42b55aa4828fc2a9a9163b60ec6ecdd085f11086cce499d7ac6dd9cf58ba313b"
+   }
+  },
+  {
+   "id": "t262-true-array-dense-initial-elements",
+   "origin": "test262 3bdf15a6e251: test/language/expressions/array/S11.1.4_A1.3.js",
+   "mark": "prove",
+   "group": "true",
+   "categories": [
+    "heap"
+   ],
+   "rules": [
+    "allocate-array",
+    "and",
+    "declare-array",
+    "equal-boolean",
+    "equal-number",
+    "initial-element-number",
+    "literal-boolean",
+    "literal-number",
+    "read-element-number",
+    "return-boolean"
+   ],
+   "expected": {
+    "status": "PROVED",
+    "reasonCode": null,
+    "targets": [
+     {
+      "symbol": "f",
+      "status": "PROVED",
+      "reasonCode": null
+     }
+    ]
+   },
+   "review": {
+    "role": "independent reviewer",
+    "claim": "Retains the four pinned assertions that the dense literal [1, 2, 3, 4, 5] holds 1, 2, 3, and 4 at indices 0 through 3, respectively.",
+    "witness": "-",
+    "sha256": "aaed586a8c4be5ba6a2a64b2de47a5e5a7fdfa497b461787c11e38ac2bc01eac"
+   }
   }
  ]
 }

@@ -6031,7 +6031,7 @@
     {"file": "test/built-ins/Number/isSafeInteger/nan.js", "cases": ["t262-true-number-is-safe-integer"], "used": "Number.isSafeInteger(NaN) is false"},
     {"file": "test/built-ins/Object/is/not-same-value-x-y-number.js", "cases": ["t262-true-object-is-number"], "used": "Opposite signed zeros and opposite infinities compare false; omitted the one-argument Object.is(0) assertion"},
     {"file": "test/built-ins/Object/is/same-value-x-y-number.js", "cases": ["t262-true-object-is-number"], "used": "NaN compares true with NaN, and each sign of zero compares true with itself; 0 and +0 are the same value"},
-    {"file": "test/language/expressions/array/S11.1.4_A1.3.js", "cases": ["t262-true-array-dense-literal"], "used": "dense literal length is five; array[4] is five; omitted typeof array, instanceof Array, array.toString identity, indices zero through three"},
+    {"file": "test/language/expressions/array/S11.1.4_A1.3.js", "cases": ["t262-true-array-dense-literal", "t262-true-array-dense-initial-elements"], "used": "Dense literal length is five and its five indexed elements are 1, 2, 3, 4, and 5. Excludes typeof, instanceof, and prototype method lookup."},
     {"file": "test/language/expressions/arrow-function/expression-body-implicit-return.js", "cases": ["t262-true-arrow-implicit-return"], "used": "arrow expression body returns 2 for input 1"},
     {"file": "test/language/expressions/exponentiation/bigint-zero-base-zero-exponent.js", "cases": ["t262-true-bigint-power-zero"], "used": "0n ** 0n is 1n"},
     {"file": "test/built-ins/Infinity/15.1.1.2-0.js", "reason": "requires global property descriptor inspection"},
@@ -6060,6 +6060,7 @@
     {"file": "test/language/expressions/exponentiation/bigint-arithmetic.js", "cases": ["t262-true-bigint-power-small"], "used": "Selected assertions: 0x123n ** 0x3n === 0x178027Bn, 0x123n ** 0x2n === 0x14AC9n, 0x123n ** 0x1n === 0x123n"},
     {"file": "test/language/expressions/arrow-function/statement-body-requires-braces-must-return-explicitly.js", "cases": ["t262-true-arrow-block-return"], "used": "The braced arrow returns 2 for input 1."},
     {"file": "test/language/expressions/arrow-function/low-precedence-expression-body-no-parens.js", "cases": ["t262-true-arrow-lower-precedence"], "used": "The arrow with an unparenthesized multiplication body returns 9 for input 3."},
-    {"file": "test/language/expressions/exponentiation/bigint-negative-exponent-throws.js", "cases": ["t262-false-bigint-power-negative"], "used": "All four negative-exponent expressions throw RangeError."}
+    {"file": "test/language/expressions/exponentiation/bigint-negative-exponent-throws.js", "cases": ["t262-false-bigint-power-negative"], "used": "All four negative-exponent expressions throw RangeError."},
+    {"file": "test/language/expressions/array/S11.1.4_A1.1.js", "cases": ["t262-true-array-empty-literal"], "used": "Empty array literal length is zero."}
   ]
 }

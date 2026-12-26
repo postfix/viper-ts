@@ -2569,6 +2569,21 @@
    "id": "t262-false-bigint-power-negative",
    "sha256": "4253131719a92e343ecd51d5beab9e737fb79b40c17b3d1910c5b8d2fd413afe",
    "reason": "Add independently reviewed Test262 arrow returns and negative BigInt exponentiation"
+  },
+  {
+   "id": "manifest",
+   "sha256": "934b4e322b33f8384910fb6f5fab5bd5e0a858fed3a9e1533acad5275f36862f",
+   "reason": "Add independently reviewed Test262 observations of empty and dense array literals"
+  },
+  {
+   "id": "t262-true-array-empty-literal",
+   "sha256": "60ce7f75cc7cfabc446dd2ba885dbd2f5d9c06c5d61473390467a5a565ea216a",
+   "reason": "Add independently reviewed Test262 observations of empty and dense array literals"
+  },
+  {
+   "id": "t262-true-array-dense-initial-elements",
+   "sha256": "8d0e84474d50fdd95c6fa250036e02095fba150a8ee547fe1c0949887993f45d",
+   "reason": "Add independently reviewed Test262 observations of empty and dense array literals"
   }
  ]
 }
