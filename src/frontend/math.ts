@@ -176,16 +176,21 @@ function writesNothing(node: Node): boolean {
 
 /** The names of `Math` and of the global object that `file` declares without JavaScript, as identifiers. */
 export async function declaredNames(file: SourceFile): Promise<Identifier[]> {
-  // None of these stands inside another: TS1038 refuses `declare` there.
   const names: Identifier[] = [];
-  for (const statement of await nodesOf(file, (node) => writesNothing(node) && declaredOnly(node))) {
-    await walk(statement, (node) => {
-      const { name } = node as unknown as { name?: Identifier };
-      if (name?.kind === SyntaxKind.Identifier && WATCHED.has(name.text) && (node.kind === SyntaxKind.VariableDeclaration
-        || node.kind === SyntaxKind.FunctionDeclaration || node.kind === SyntaxKind.ClassDeclaration
-        || node.kind === SyntaxKind.ModuleDeclaration || node.kind === SyntaxKind.EnumDeclaration)) names.push(name);
-      return true;
-    });
+  // One walk: `@ts-ignore` lets `declare` stand inside `declare`, which TS1038 refuses otherwise.
+  const todo: { node: Node; declared: boolean }[] = [{ node: file, declared: false }];
+  for (let next = todo.pop(); next; next = todo.pop()) {
+    if (due()) await turn();
+    count();
+    const { node } = next;
+    const declared = next.declared || writesNothing(node) && declaredOnly(node);
+    const { name } = node as unknown as { name?: Identifier };
+    if (declared && name?.kind === SyntaxKind.Identifier && WATCHED.has(name.text) && (node.kind === SyntaxKind.VariableDeclaration
+      || node.kind === SyntaxKind.FunctionDeclaration || node.kind === SyntaxKind.ClassDeclaration
+      || node.kind === SyntaxKind.ModuleDeclaration || node.kind === SyntaxKind.EnumDeclaration)) names.push(name);
+    const children: Node[] = [];
+    node.forEachChild((child) => { children.push(child); });
+    for (let i = children.length - 1; i >= 0; i--) todo.push({ node: children[i]!, declared });
   }
   return names;
 }
@@ -327,7 +332,9 @@ export function globalTypes(checker: Checker, isLibrary: IsLibrary, name = 'Wind
   async function look(type: Type, seen: Set<number>): Promise<boolean> {
     if (due()) await turn();
     count();
-    if (seen.has(type.id) || known.get(type.id) === false) return false;
+    const kept = known.get(type.id);
+    if (kept !== undefined) return kept;
+    if (seen.has(type.id)) return false;
     seen.add(type.id);
     const symbol = await type.getSymbol();
     if (symbol?.name === 'globalThis' && symbol.declarations.length === 0) return true;
