@@ -63,6 +63,8 @@ export interface Claim {
   postconditions: Clause[];
   // Empty for m1 and m2.
   effects: { id: string; root: string; field: string; mode: "read" | "write" }[];
+  // Only for a target that uses a module constant, in its body or a clause: by file and place.
+  constants?: ClaimConstant[];
   // Only for a target with a loop.
   invariants?: ClaimInvariant[];
   // Only for a target with a call, in the order of the first call.
@@ -70,6 +72,9 @@ export interface Claim {
   // In every claim of version 3.
   permissionPolicy?: typeof PERMISSION_POLICY;
 }
+
+// A module constant of the claim: its name and place in the declaration, and its value in the form of a file.
+export interface ClaimConstant { name: string; file: string; value: Value; span: SourcePosition }
 
 export interface ClaimInvariant {
   id: string;
@@ -303,10 +308,10 @@ const INTRINSIC_MATH = "`Math` and the functions that the target takes from it a
 // Added to trusted-tools for such a target.
 const TRUSTED_MATH = "The same holds for the meaning of semantics/math.vpr";
 
-export interface Closure { loops: readonly string[]; more?: number; imports: boolean; math?: boolean }
+export interface Closure { loops: readonly string[]; more?: number; imports: boolean; constants?: boolean; math?: boolean }
 const MAX_LOOPS_NAMED = 100;
 
-export interface ClosureMember { file: string; symbol: string; claim?: Pick<Claim, "invariants" | "callees"> & { features?: readonly string[] } | undefined }
+export interface ClosureMember { file: string; symbol: string; claim?: Pick<Claim, "constants" | "invariants" | "callees"> & { features?: readonly string[] } | undefined }
 
 // The closure of target `index`, the target first and then its callees in the order of their first call, each
 // once. A receipt that has not passed its checks can name anything, and a cycle.
@@ -315,6 +320,7 @@ export function closureOf(index: number, member: (index: number) => ClosureMembe
   let more = 0;
   let imports = false;
   let math: boolean = false;
+  let constants: boolean = false;
   const seen = new Set<number>();
   const own = member(index)?.file;
   const walk = (at: number) => {
@@ -322,7 +328,10 @@ export function closureOf(index: number, member: (index: number) => ClosureMembe
     seen.add(at);
     const found = member(at);
     if (!found) return;
-    imports ||= found.file !== own;
+    // A constant has its value once its file has run, also a file of the target: a replaced file or a loader
+    // could call the function before that.
+    constants ||= found.claim?.constants !== undefined;
+    imports ||= found.file !== own || constants;
     math ||= found.claim?.features?.includes("scalar.math") === true;
     const invariants = found.claim?.invariants ?? [];
     const named = invariants.slice(0, MAX_LOOPS_NAMED - loops.length);
@@ -331,14 +340,14 @@ export function closureOf(index: number, member: (index: number) => ClosureMembe
     for (const { target } of found.claim?.callees ?? []) walk(target);
   };
   walk(index);
-  return { loops, more, imports, ...(math ? { math } : {}) };
+  return { loops, more, imports, ...(constants ? { constants } : {}), ...(math ? { math } : {}) };
 }
 
 // The contract of a function, as the claim of a caller links it.
-export const contractDigestOf = ({ inputDomain, preconditions, postconditions, effects }: Claim) =>
-  sha256(Buffer.from(stableStringify({ inputDomain, preconditions, postconditions, effects })));
+export const contractDigestOf = ({ inputDomain, preconditions, postconditions, effects, constants }: Claim) =>
+  sha256(Buffer.from(stableStringify({ inputDomain, preconditions, postconditions, effects, ...(constants && { constants }) })));
 
-function closureAssumptions({ loops, more = 0, imports, math }: Closure): Assumption[] {
+function closureAssumptions({ loops, more = 0, imports, constants, math }: Closure): Assumption[] {
   const found: Assumption[] = [];
   const own = (id: string, text: string) => found.push({ id, text, source: "viper-ts", origin: "verifier" });
   if (loops.length > 0) {
@@ -347,7 +356,11 @@ function closureAssumptions({ loops, more = 0, imports, math }: Closure): Assump
       loops.slice(0, MAX_LOOPS_NAMED).join(", ")}${others > 0 ? ` and ${others} more` : ""}`);
   }
   if (imports) {
-    own("module-resolution", "at run time each import leads to the JavaScript that the compiler writes for the file that it found, and nothing changes how modules are loaded");
+    // What the search for an early call leaves out (frontend/project.ts).
+    const early = ". Packages and files outside the project are not searched for a call of the function: one of them could " +
+      "call it before the constant's file has run";
+    own("module-resolution", "at run time each import leads to the JavaScript that the compiler writes for the file that it found, " +
+      `and nothing changes how modules are loaded${constants ? early : ""}`);
   }
   if (math) own("intrinsic.math", INTRINSIC_MATH);
   return found;
@@ -465,7 +478,7 @@ const hasStrings = (claim: Claim) => claim.features.includes("scalar.string");
 // Strings, tagged values and the forms of M5, which the profile m5 brings.
 const isM5 = (claim: Claim) =>
   hasStrings(claim) || claim.features.includes("scalar.tagged") || claim.features.includes("function.inferred-result") ||
-  claim.features.includes("scalar.math");
+  claim.features.includes("scalar.math") || claim.features.includes("module.constant");
 const hasLoopOrCall = (claim: Claim) => hasLoop(claim) || hasCall(claim) || claim.invariants !== undefined || claim.callees !== undefined;
 
 export function explainTarget({ absent: _, ...given }: TargetResult, scope: Receipt["scope"] = "targets"): TargetResult {
@@ -990,6 +1003,21 @@ function traceProblem(result: TargetResult, targets: TargetResult[], scope: Rece
 
 export const MAX_TRACE_STATE = 128 * 1024;
 
+// The constants of a claim stand with their rules, each once, in the order of their files and places.
+function constantsProblem({ constants, features }: Claim): string | null {
+  if (features.some((feature) => feature.startsWith("constant-")) !== (constants !== undefined)) {
+    return "claim.constants is there exactly with a feature constant-";
+  }
+  for (const [i, { file, span }] of (constants ?? []).entries()) {
+    if (span.endByte < span.startByte || span.endUtf16 < span.startUtf16) return "a span ends before it starts";
+    const last = constants![i - 1];
+    if (last && (last.file > file || (last.file === file && last.span.startByte >= span.startByte))) {
+      return "claim.constants are not in order, or one is listed twice";
+    }
+  }
+  return null;
+}
+
 // The identity of profile m4 names every file that the container got. A target of profile m3, without a loop
 // and a call, names them when it imports files: an imported module has the path of its source.
 function filesProblem(files: WorkFile[] | undefined, claim: Claim): string | null {
@@ -1036,6 +1064,8 @@ function checkTarget(result: TargetResult, index: number, receipt: Receipt, dige
   if (wrongDomain !== null) return wrongDomain;
   const wrongEffects = effectsProblem(claim);
   if (wrongEffects !== null) return wrongEffects;
+  const wrongConstants = constantsProblem(claim);
+  if (wrongConstants !== null) return wrongConstants;
 
   const count = KINDS.map(() => 0);
   let last = 0;

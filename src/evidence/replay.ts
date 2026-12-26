@@ -23,6 +23,7 @@ import type { Effects, Outcome, ReplayModules, ReplayRequest, ReplayResult } fro
 import { readCounterexample, type ModelParameter } from "./model.ts";
 import type { Access, Replay, Value } from "./receipt.ts";
 import { candidates, satisfiesInTurns } from "./witness.ts";
+import { constantStatement } from "../frontend/constants.ts";
 
 // `addedExport` is the name of a line `export { name };` that the module gets behind the compiled JavaScript.
 // `always` says why also for a target without a loop and a call, whose files are otherwise judged without a word.
@@ -35,6 +36,8 @@ function loadsNothing(statement: Node): boolean {
     case SyntaxKind.TypeAliasDeclaration:
     case SyntaxKind.InterfaceDeclaration:
       return true;
+    case SyntaxKind.VariableStatement:
+      return constantStatement(statement);
     case SyntaxKind.ImportDeclaration:
       return (statement as ImportDeclaration).importClause?.phaseModifier === SyntaxKind.TypeKeyword;
     case SyntaxKind.ExportDeclaration:
@@ -158,7 +161,7 @@ async function addedByCompiler(
       const rest = file.statements.filter((statement) => !linked(statement));
       if (rest.some(imports)) return { reason: "the compiled JavaScript contains an import" };
       const other = rest.some((statement) => statement.kind !== SyntaxKind.FunctionDeclaration &&
-        !(statement.kind === SyntaxKind.ExportDeclaration && loadsNothing(statement)));
+        !(statement.kind === SyntaxKind.ExportDeclaration && loadsNothing(statement)) && !constantStatement(statement));
       if (other) return { reason: "the compiled JavaScript runs code when it is loaded" };
     }
     return undefined;

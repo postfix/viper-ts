@@ -15,7 +15,7 @@ import { MAX_RECEIPT_MARKS, readBundle, type Bundle } from "../../src/evidence/b
 import { NOT_RUN } from "../../src/evidence/invocations.ts";
 import type { TargetResult } from "../../src/evidence/receipt.ts";
 import { openProject } from "../../src/frontend/project.ts";
-import { explained, leftOutNote, witnessDigest } from "../../src/evidence/receipt.ts";
+import { contractDigestOf, explained, leftOutNote, witnessDigest } from "../../src/evidence/receipt.ts";
 import { loadSchema, structureOf } from "../../src/json.ts";
 import { ALL_CAPABILITIES } from "./helpers/gates.ts";
 import type { ReplayRequest, ReplayResult } from "../../src/evidence/container.ts";
@@ -2398,4 +2398,99 @@ test("an untouched violation repeats, and an invented or edited start does not p
   writeFileSync(at("bare.json"), JSON.stringify(bare));
   const without = (await reproduce({ bundle: out, lockPath, host, workDir, configPath: at("bare.json"), openCapabilities: ALL_CAPABILITIES, runner })).output;
   assert.equal((without as { message?: string }).message, "Not compared: the container starts, as this repeat has no container engine");
+});
+
+test("a bundle with constants repeats from its saved source, and a changed constant is a difference", { timeout: 600_000 }, async () => {
+  const project = (value: string) => proved({ "src/k.ts": `export const K = ${value};\n`,
+    "src/abs.ts": 'import { K } from "./k.js";\nexport function abs(x: bigint): bigint {\n  return x + K - K;\n}\n' });
+  const { out, repeat } = await project("5n");
+  const repeated = async () => (await reproduce(repeat)).output as { reasonCode?: string; differences?: Difference[] };
+  // Without the project: the constants are read again from the saved source.
+  assert.deepEqual((await repeated()).differences, []);
+  const [five, six] = [await readBundle(out), await readBundle((await project("6n")).out)];
+  assert.notDeepEqual(target(five).claim!.constants, target(six).claim!.constants);
+  const found = await differences(five, six);
+  assert.ok(found.some(({ target: of, item: name }) => of === 0 && name === "receipt"), JSON.stringify(found));
+  // A constant that the receipt states otherwise does not fit the files of the bundle.
+  rewrite(out, (receipt) => { receipt.targets[0].claim.constants[0].value.value = "6"; });
+  // The digest of the contract has the value.
+  await assert.rejects(readBundle(out), /contractSha256 are not those of the claim/);
+  assert.equal((await repeated()).reasonCode, "CORRUPT_EVIDENCE");
+});
+
+// The reader of a bundle holds the name of a constant to the saved source; its value only `reproduce` checks, which
+// reads the source with the compiler again.
+test("a receipt whose constant is not at its place in the saved source is corrupt, also with its digest", { timeout: 600_000 }, async () => {
+  const { out } = await proved({ "src/k.ts": "export const M = 6n;\nexport const N = 5n;\n",
+    "src/abs.ts": 'import { N } from "./k.js";\nexport function abs(x: bigint): bigint {\n  return x + N - N;\n}\n' });
+  await readBundle(out);
+  // With the digest of the contract made to fit, as one who writes the bundle can.
+  const forge = async (change: (constant: any) => void) => {
+    const copy = `${out}-${forged++}`;
+    cpSync(out, copy, { recursive: true });
+    rewrite(copy, (receipt) => {
+      const { claim } = receipt.targets[0];
+      const old = contractDigestOf(claim);
+      change(claim.constants[0]);
+      const path = "targets/0/resolved-contract.json";
+      const text = readFileSync(join(copy, path), "utf8").replace(old, contractDigestOf(claim));
+      writeFileSync(join(copy, path), text);
+      Object.assign(receipt.artifacts.find((of: any) => of.relativePath === path), { sha256: h(text), sizeBytes: Buffer.byteLength(text) });
+    });
+    return readBundle(copy);
+  };
+  let forged = 0;
+  await forge(() => {});
+  for (const change of [
+    (constant: any) => (constant.name = "M"), (constant: any) => (constant.file = "src/abs.ts"),
+    (constant: any) => (constant.span.startByte -= 1), (constant: any) => (constant.span.startByte += 1),
+    // The declaration of another constant.
+    (constant: any) => Object.assign(constant.span, { startByte: 13, endByte: 19 }),
+    // A name that only begins like the one at the place.
+    (constant: any) => (constant.name = "N = 5"),
+  ]) {
+    await assert.rejects(forge(change), /the constants of targets\/0 are not those of the saved source/, String(change));
+  }
+});
+
+// The bundle chooses the spans, so the reader reads of each one only what its name can need, and the cost does not
+// grow with the number of constants times the size of the file.
+test("the reader of a bundle decodes of a constant's span only the bytes that its name can need", { timeout: 600_000 }, async (t) => {
+  // Each letter of the names is written with its longest escape, so a name needs every byte of them. The second
+  // name is the first one with one more such letter behind it.
+  const name = "\\u{00004E}\\u{00004F}";
+  const k = `export const ${name} = 5n;\nexport const ${name}\\u{000061} = 5n;\n// ${"x".repeat(10_000)}\n`;
+  const { out } = await proved({ "src/k.ts": k,
+    "src/abs.ts": 'import { NO } from "./k.js";\nexport function abs(x: bigint): bigint {\n  return x + NO - NO;\n}\n' });
+  const size = Buffer.byteLength(k);
+  let copies = 0;
+  // A copy whose constant has another span, with the digest of the contract made to fit.
+  const spanned = (change: (span: { startByte: number; endByte: number }) => void) => {
+    const copy = `${out}-span-${copies++}`;
+    cpSync(out, copy, { recursive: true });
+    rewrite(copy, (receipt) => {
+      const { claim } = receipt.targets[0];
+      const old = contractDigestOf(claim);
+      change(claim.constants[0].span);
+      const path = "targets/0/resolved-contract.json";
+      const text = readFileSync(join(copy, path), "utf8").replace(old, contractDigestOf(claim));
+      writeFileSync(join(copy, path), text);
+      Object.assign(receipt.artifacts.find((of: any) => of.relativePath === path), { sha256: h(text), sizeBytes: Buffer.byteLength(text) });
+    });
+    return copy;
+  };
+  const long = spanned((span) => (span.endByte = size));
+  const decoded: number[] = [];
+  const original = Buffer.prototype.toString;
+  t.mock.method(Buffer.prototype, "toString", function (this: Buffer, ...args: [BufferEncoding?, number?, number?]) {
+    if (this.length === size && args.length === 3) decoded.push(args[2]! - args[1]!);
+    return original.apply(this, args);
+  });
+  await readBundle(long);
+  // Ten bytes for each of the two letters and for what follows them, and four before the declaration.
+  assert.ok(decoded.length > 0 && Math.max(...decoded) <= 30, JSON.stringify(decoded));
+  // What follows the name is still read when both are written with the longest escapes.
+  const longer = k.indexOf(name, k.indexOf(name) + 1);
+  await assert.rejects(readBundle(spanned((span) => Object.assign(span, { startByte: longer, endByte: size }))),
+    /the constants of targets\/0 are not those of the saved source/);
 });

@@ -14,6 +14,7 @@ import {
 import type { SourcePosition } from '../evidence/receipt.ts';
 import { ruleFor, ruleOn, rules, updateOf, type Update } from '../lower/lower.ts';
 import { MAX_RECORD_FIELDS, MAX_RECORD_PARAMETERS, type ValueType, baseOf, isTagged, type Nullish, type ScalarType } from '../values.ts';
+import { constantRules, MAX_BIGINT_LITERAL, type Constant, type ConstantUse } from './constants.ts';
 import { numberLiteralProblem } from './number-literal.ts';
 import { stringLiteralProblem } from './string-literal.ts';
 import type { ProjectTarget } from './project.ts';
@@ -67,6 +68,8 @@ export interface FunctionCheck {
   undefinedHidden?: true;
   /** Set when a clause can use `Math`: it is read, and the name means that of the library at the function. */
   math?: true;
+  /** By the position of its name, each use of a qualified constant. */
+  constants?: ReadonlyMap<number, Constant>;
   /** By the position of its name, each local that is declared with a type that limits or widens its values. */
   localDomains?: ReadonlyMap<number, Declared>;
   /** The modeled fields of the target, in their order. */
@@ -118,7 +121,6 @@ export function listed<T>(all: T[], last: (more: number) => T): T[] {
   return all.length > MAX_REJECTIONS ? [...all.slice(0, MAX_REJECTIONS), last(all.length - MAX_REJECTIONS)] : all;
 }
 // Design limit "Length of a bigint literal", in UTF-16 units of the source text.
-const MAX_LITERAL_LENGTH = 10_000;
 // Design "Record types": the schemas of a receipt and of an input hold no longer name of a field.
 const MAX_FIELD_NAME = 1000;
 // Design "Limits of one target". Parameters, fields, effects and accesses multiply each other in the checks,
@@ -192,6 +194,8 @@ interface Walk extends Pick<ExpressionContext, 'reject' | 'rejectType' | 'used' 
   otherUndefineds: ReadonlySet<number>;
   /** The positions of the identifiers `Math` of the target that mean that of the library. */
   maths: ReadonlySet<number>;
+  /** By the position of its name, each identifier of the target that names a variable of a module. */
+  constants: ReadonlyMap<number, ConstantUse>;
   rejectName: Reject;
   /** The written type, or undefined after rejecting it. */
   typeOf: (node: TypeNode) => Promise<ExpressionType | undefined>;
@@ -238,7 +242,9 @@ function lookup(scope: Scope | undefined, name: string): Variable | undefined {
 // The variable that an identifier means at this point of the text.
 function resolve(walk: Walk, node: Identifier, scope: Scope): Variable | undefined {
   const variable = lookup(scope, node.text);
-  if (!variable) walk.rejectName(node, `${node.text} is not a parameter or local variable`);
+  const constant = walk.constants.get(node.pos);
+  if (!variable && constant && 'problem' in constant) walk.rejectName(node, constant.problem);
+  else if (!variable) walk.rejectName(node, `${node.text} is not a parameter or local variable`);
   else if (!variable.declared) walk.rejectName(node, `${node.text} is used before its declaration`);
   else return variable;
   return undefined;
@@ -448,8 +454,8 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
   switch (node.kind) {
     case SyntaxKind.BigIntLiteral:
       // Judged from the positions alone, so that the text of a long literal is never converted.
-      if (node.end - node.getStart(node.getSourceFile()) > MAX_LITERAL_LENGTH) {
-        context.reject(node, `a bigint literal longer than ${MAX_LITERAL_LENGTH} UTF-16 units`);
+      if (node.end - node.getStart(node.getSourceFile()) > MAX_BIGINT_LITERAL) {
+        context.reject(node, `a bigint literal longer than ${MAX_BIGINT_LITERAL} UTF-16 units`);
       }
       return literal('bigint');
     case SyntaxKind.TrueKeyword:
@@ -558,9 +564,19 @@ function useOn(walk: Walk, base: string, type: ExpressionType | undefined, at: N
   walk.used.add(ruleOn(base, type ? kindOf(type) : 'bigint'), at);
 }
 
-// An expression in a function body, where names are the parameters and local variables.
+function useConstant(walk: Walk, node: Identifier, constant: Constant): ExpressionType {
+  const { type, rules } = constantRules(constant);
+  for (const rule of rules) walk.used.add(rule, node);
+  return type;
+}
+
+// An expression in a function body, where names are the parameters, the local variables and the constants.
 function typeOf(walk: Walk, node: Node, scope: Scope, depth: number): ExpressionType | undefined {
-  const identifier = (name: Identifier) => resolve(walk, name, scope)?.type;
+  const identifier = (name: Identifier) => {
+    const constant = walk.constants.get(name.pos);
+    if (constant && !('problem' in constant) && !lookup(scope, name.text)) return useConstant(walk, name, constant);
+    return resolve(walk, name, scope)?.type;
+  };
   const property = (access: PropertyAccessExpression) => {
     const type = fieldOf(walk, access, scope);
     if (type) useOn(walk, 'read-field', type, access);
@@ -1116,6 +1132,8 @@ export interface Extensions {
   inferResult?: boolean;
   /** `Math`. */
   math?: boolean;
+  /** Module constants. */
+  constants?: boolean;
 }
 
 const UNWRITTEN = 'the result type must be written';
@@ -1125,7 +1143,7 @@ export async function checkFunction(
   contract: { effects: readonly { root: string; field: string }[]; invariants: readonly Pick<InvariantEntry, 'loop' | 'clauses'>[] },
   // `position` is needed for a function with a loop.
   target: Pick<ProjectTarget, 'readable' | 'printsSeparatedLiterals' | 'runsAsScript' | 'runsAsCommonJs' | 'packageOf'> &
-    Partial<Pick<ProjectTarget, 'position' | 'isLibrary'>>,
+    Partial<Pick<ProjectTarget, 'position' | 'isLibrary' | 'constants'>>,
   callees: ReadonlyMap<CallExpression, CalleeEntry> = new Map(),
   extensions: Extensions = {},
 ): Promise<FunctionCheck> {
@@ -1158,6 +1176,7 @@ export async function checkFunction(
   const walk: Walk = {
     otherUndefineds: await otherUndefineds(checker, fn),
     maths: extensions.math ? await libraryMaths(checker, target.isLibrary!, fn) : new Set(),
+    constants: extensions.constants ? await target.constants!() : new Map(),
     reject: reject(1, 'UNSUPPORTED_SYNTAX'),
     rejectName: reject(2, 'UNSUPPORTED_SYNTAX'),
     rejectType: reject(3, 'UNSUPPORTED_TYPE'),
@@ -1389,6 +1408,8 @@ export async function checkFunction(
     ...(extensions.math && !await mathIsHidden(checker, target.isLibrary!, fn) && { math: true as const }),
     ...(returnLiterals && { returnLiterals }),
     ...(walk.localDomains.size > 0 && { localDomains: walk.localDomains }),
+    ...(walk.constants.size > 0 && { constants: new Map([...walk.constants].flatMap(([at, use]) =>
+      ('problem' in use ? [] : [[at, use] as const]))) }),
     fields,
     records,
     places,

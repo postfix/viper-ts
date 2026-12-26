@@ -16,7 +16,7 @@ import { exitCode, type Value } from "../../src/evidence/receipt.ts";
 import { traceFunction, type Trace } from "../../src/evidence/trace.ts";
 import { candidates, satisfiesInTurns } from "../../src/evidence/witness.ts";
 import { callsOf, runOrder } from "../../src/frontend/calls.ts";
-import { parseClauses, readContracts } from "../../src/frontend/contracts.ts";
+import { checkClauses, namedConstants, parseClauses, readContracts } from "../../src/frontend/contracts.ts";
 import { openProject } from "../../src/frontend/project.ts";
 import { checkFunction, type CalleeEntry, type FunctionCheck } from "../../src/frontend/subset.ts";
 import { lowerFunction, type Callee } from "../../src/lower/lower.ts";
@@ -288,7 +288,7 @@ export async function runCase(
   // case are those of all its targets.
   const claimed: string[] = (receipt?.targets ?? []).flatMap((t: any) => t.claim?.features ?? []);
   const features = claimed.length === 0 ? undefined : [...new Set(claimed)].sort();
-  const used = features?.filter((feature) => !/^(scalar|heap|control|call|function)\./.test(feature));
+  const used = features?.filter((feature) => !/^(scalar|heap|control|call|function|module)\./.test(feature));
   if (c.rules.length > 0 && !isDeepStrictEqual(used, c.rules)) {
     problems.push(`claim.features: expected ${show(c.rules)}, got ${show(features)}`);
   }
@@ -392,9 +392,15 @@ export async function compareWithTrace(c: CorpusCase, workspace: Workspace, foll
       const check = await project.analyze(() =>
         checkFunction(found.node.getSourceFile(), found.node, found.checker, contract, found, entries,
           // The corpus runs with every gate open.
-          { inferResult: true, math: true }));
+          { inferResult: true, math: true, constants: true }));
       if (check.reasonCode !== null) throw new Error(`${contract.symbol}: ${check.rejections[0]?.message}`);
+      const named = await project.analyze(() => namedConstants(found, contract, parsed, check.loops));
+      const { constants: clauseConstants } = checkClauses(contract, { moduleNames: named, parameters: check.parameters,
+        returnType: check.returnType!, ...(check.returnNullable && { returnNullable: check.returnNullable }),
+        ...(check.undefinedHidden && { undefinedHidden: true }), ...(check.math && { math: true }) }, parsed, check.loops);
       const signature = {
+      ...(check.constants && { constants: check.constants }),
+      clauseConstants,
       parameters: check.parameters, returnType: check.returnType!, fields: check.fields,
       ...(check.returnNullable && { returnNullable: check.returnNullable }),
       ...(check.undefinedHidden && { undefinedHidden: true }),

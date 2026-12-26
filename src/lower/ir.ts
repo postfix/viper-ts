@@ -43,7 +43,8 @@ interface Node { span: SourcePosition }
 export type State = 'entry' | 'current';
 
 export type Expression = Node & { type: Type } & (
-  | { kind: 'literal'; value: bigint | boolean | number | string | null | undefined }
+  /** `constant` names the module constant that the literal is the value of. */
+  | { kind: 'literal'; value: bigint | boolean | number | string | null | undefined; constant?: string }
   /** A value of the base type where a tagged value is wanted. */
   | { kind: 'wrap'; type: Nullable; operand: Expression }
   /** `.length` of a string. */

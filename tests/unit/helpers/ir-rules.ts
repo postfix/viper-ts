@@ -21,6 +21,7 @@ export function loweredRules(fn: FunctionIr): Set<string> {
     switch (e.kind) {
       case 'variable': return;
       case 'literal': {
+        if (e.constant !== undefined) used.add(`constant-${e.value === null ? 'null' : e.value === undefined ? 'undefined' : e.type}`);
         if (e.value !== null && e.value !== undefined) return void used.add(ruleFor(null, [], e.type)!.rule.id);
         // `null` and `undefined` take the tagged type that is wanted, without a node of their own.
         if (e.type !== 'nullish') used.add('wrap-tagged');

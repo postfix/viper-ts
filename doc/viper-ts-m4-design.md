@@ -648,7 +648,7 @@ A target without a loop and without a call keeps all its texts. Otherwise `assum
 | ID | Text | When | Origin |
 |---|---|---|---|
 | `loops-may-not-end` | `these loops are not proved to end, and the claim says nothing about a call that does not: src/a.ts:12 in add` | The closure has a loop. All loops are listed by file and line, in the order of the closure, at most 100 and then the number of the others. | `verifier` |
-| `module-resolution` | `at run time each import leads to the JavaScript that the compiler writes for the file that it found, and nothing changes how modules are loaded` | A callee in the closure is in another file | `verifier` |
+| `module-resolution` | `at run time each import leads to the JavaScript that the compiler writes for the file that it found, and nothing changes how modules are loaded` | A callee in the closure is in another file. With a constant in the closure the text goes on (M5 rest design, "Value at the time of the call") | `verifier` |
 
 **What the assumptions of a callee become.** `domain[...]` of a callee's record parameter speaks about its caller. In a proved call, the argument is a parameter of the caller, for which the caller's own entries say the same about every field that the callee uses, because these fields are modeled in the caller too. Or it is a new object of the caller, for which they are true. `writable` follows from the `write` effect that the check of the call demands. A callee's `requires` is proved at each call. So the caller's receipt repeats none of them, and `conditionalOn` stays `external-callers`: it speaks about calls of the target from outside.
 

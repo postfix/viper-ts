@@ -17,7 +17,7 @@
         "additionalProperties": false,
         "required": ["id", "gate"],
         "properties": {
-          "id": { "enum": ["scalar.bool", "scalar.bigint", "scalar.number", "scalar.string", "scalar.tagged", "heap.record", "control.loop", "call.closed", "function.inferred-result", "scalar.math"] },
+          "id": { "enum": ["scalar.bool", "scalar.bigint", "scalar.number", "scalar.string", "scalar.tagged", "heap.record", "control.loop", "call.closed", "function.inferred-result", "scalar.math", "module.constant"] },
           "gate": { "enum": ["open", "closed"] }
         }
       }

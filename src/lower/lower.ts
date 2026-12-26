@@ -16,6 +16,7 @@ import {
 import type { SourcePosition } from '../evidence/receipt.ts';
 import type { CapabilityId } from '../frontend/capabilities.ts';
 import type { Clause as ContractClause, ParsedClause, TargetContract } from '../frontend/contracts.ts';
+import type { Constant } from '../frontend/constants.ts';
 import { numberLiteralValue } from '../frontend/number-literal.ts';
 import { stringLiteralValue } from '../frontend/string-literal.ts';
 import type { ProjectTarget } from '../frontend/project.ts';
@@ -158,6 +159,8 @@ interface Names {
   old?: Names;
   /** Only in the body: what a call becomes. */
   call?(node: CallExpression): Expression;
+  /** The value of a name of a module constant. */
+  constant?(name: Identifier): Expression | undefined;
 }
 
 // A name as the only thing that stands there. Symbols are looked up by position, so `x.b` would pass for `x`.
@@ -170,6 +173,13 @@ function identifier(node: Node): Identifier {
 function unwrapped(node: Node): Node {
   while (node.kind === SyntaxKind.ParenthesizedExpression) node = (node as ParenthesizedExpression).expression;
   return node;
+}
+
+// The literal of a constant, written as a literal of the body is.
+function constantValue({ name, type, value, negated }: Constant, span: SourcePosition): Expression {
+  const of = type === 'null' || type === 'undefined' ? 'nullish' : type;
+  const literal: Expression = { kind: 'literal', type: of, value, constant: name, span };
+  return negated ? { kind: 'unary', operator: '-', operand: literal, type: typeOfRule('-', [literal]), span } : literal;
 }
 
 // `Math.f`, as `f`, when `Math` is that of the library.
@@ -231,6 +241,8 @@ function expression(node: Node, names: Names): Expression {
     case SyntaxKind.NullKeyword:
       return { kind: 'literal', type: 'nullish', value: null, span };
     case SyntaxKind.Identifier: {
+      const constant = names.constant?.(node as Identifier);
+      if (constant) return constant;
       if ((node as Identifier).text === 'undefined' && !names.otherUndefined?.(node as Identifier)) {
         return { kind: 'literal', type: 'nullish', value: undefined, span };
       }
@@ -247,6 +259,7 @@ function expression(node: Node, names: Names): Expression {
         const value = unwrapped(property.expression);
         const found = value.kind === SyntaxKind.Identifier
           && !((value as Identifier).text === 'undefined' && !names.otherUndefined?.(value as Identifier))
+          && !names.constant?.(value as Identifier)
           && names.variable(value as Identifier).type === 'record' ? undefined : operand(value);
         if (found) return { kind: 'length', type: 'number', operand: based(found), span };
       }
@@ -331,7 +344,9 @@ export async function lowerFunction(
     Partial<Pick<TargetContract, 'effects' | 'effectSpans' | 'invariants'>>,
   signature: {
     parameters: Parameter[]; returnType: ValueType; fields?: Field[]; returnLiterals?: readonly string[];
-    returnNullable?: readonly Nullish[]; localDomains?: ReadonlyMap<number, Declared>;
+    returnNullable?: readonly Nullish[]; localDomains?: ReadonlyMap<number, Declared>; constants?: ReadonlyMap<number, Constant>;
+    /** By clause, the constants that it names. */
+    clauseConstants?: ReadonlyMap<ContractClause, ReadonlyMap<string, Constant>>;
   },
   parsed: Map<ContractClause, ParsedClause>,
   loops: readonly LoopCheck[] = [],
@@ -397,6 +412,17 @@ export async function lowerFunction(
     body.push({ kind: 'assign', variable: copy, value: { kind: 'variable', type: copy.type, variable: parameter, span }, span });
   }
 
+  // The front end has judged by the position whether the name is that of a constant.
+  const constantAt = (name: Identifier): Expression | undefined => {
+    const found = signature.constants?.get(name.pos);
+    return found && constantValue(found, position(name));
+  };
+
+  const namedIn = (clause: ContractClause, name: string): Expression | undefined => {
+    const found = signature.clauseConstants?.get(clause)?.get(name);
+    return found && constantValue(found, clause.span);
+  };
+
   const meant = (symbol: ReturnType<typeof symbolOf>, name: string) => {
     const variable = variables.get(symbol);
     if (!variable) throw new TypeError(`${name} is not a variable of the function`);
@@ -407,6 +433,7 @@ export async function lowerFunction(
     state: 'current',
     fields,
     variable: (name) => meant(symbolOf(name), name.text),
+    constant: (name) => constantAt(name),
     otherUndefined: ({ pos }) => otherUndefined.has(pos),
     isMath: (name) => !variables.has(symbolOf(name)),
     call,
@@ -484,10 +511,14 @@ export async function lowerFunction(
         const { name: key, modifiers, postfixToken, objectAssignmentInitializer } = member as ShorthandPropertyAssignment;
         if (modifiers || postfixToken || objectAssignmentInitializer) throw new TypeError('cannot lower this shorthand field');
         name = identifier(key).text;
-        const symbol = behind.get(member.pos);
-        if (symbol === undefined) throw new TypeError(`no symbol for the value of ${name}`);
-        const variable = meant(symbol, name);
-        value = { kind: 'variable', type: variable.type, variable, span: position(key) };
+        const constant = constantAt(identifier(key));
+        if (constant) value = constant;
+        else {
+          const symbol = behind.get(member.pos);
+          if (symbol === undefined) throw new TypeError(`no symbol for the value of ${name}`);
+          const variable = meant(symbol, name);
+          value = { kind: 'variable', type: variable.type, variable, span: position(key) };
+        }
       } else throw new TypeError(`cannot lower ${SyntaxKind[member.kind]} in a literal`);
       const field = fields.find((found) => found.name === name);
       const type = field && staticType(field.type, field.nullable);
@@ -599,6 +630,7 @@ export async function lowerFunction(
     return entry.clauses.map((clause) => {
       const current: Names = {
         span: () => clause.span,
+        constant: ({ text }) => (inScope.has(text) ? undefined : namedIn(clause, text)),
         state: 'current',
         fields,
         otherUndefined: () => inScope.has('undefined'),
@@ -719,6 +751,8 @@ export async function lowerFunction(
   const clauses = (list: ContractClause[], ensures: boolean): Clause[] => list.map((clause) => {
     const inClause = (allowResult: boolean): Names => ({
       span: () => clause.span,
+      // `result` and `old` never name a constant, and a parameter wins.
+      constant: ({ text }) => (parameters.some((p) => p.name === text) ? undefined : namedIn(clause, text)),
       state: 'current',
       fields,
       otherUndefined: () => parameters.some((parameter) => parameter.name === 'undefined'),

@@ -5,15 +5,17 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { ChildProcess } from "node:child_process";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { API, DiagnosticCategory, JsxEmit, ModuleKind, ScriptTarget, SymbolFlags, type Checker, type CompilerOptions, type Project } from "typescript/async";
+import { API, DiagnosticCategory, JsxEmit, ModuleKind, ScriptTarget, SymbolFlags, type Checker, type CompilerOptions, type Project, type Symbol } from "typescript/async";
 import {
-  SyntaxKind, type ArrayLiteralExpression, type ExportDeclaration, type ExpressionStatement, type FunctionDeclaration,
+  NodeFlags, SyntaxKind, type ArrayLiteralExpression, type ExportDeclaration, type ExpressionStatement, type FunctionDeclaration,
   type Identifier, type ImportDeclaration, type MetaProperty, type NamedExports, type NamedImports, type NamespaceExport, type Node,
-  type ObjectLiteralExpression, type PropertyAssignment, type SourceFile, type StringLiteral, type VariableStatement,
+  type CallExpression, type ExternalModuleReference, type ObjectLiteralExpression, type PropertyAssignment, type ShorthandPropertyAssignment, type SourceFile, type StringLiteral,
+  type VariableDeclaration, type VariableStatement,
 } from "typescript/ast";
 import type { Diagnostic, Receipt, SourcePosition } from "../evidence/receipt.ts";
 import type { SnapshotContents } from "../evidence/bundle.ts";
 import type { ReplayModules } from "../evidence/container.ts";
+import { constantStatement, holdsObject, literalOf, statementOfClosed, type ConstantUse } from "./constants.ts";
 import type { CalleeName } from "./calls.ts";
 import { fileListDigest, sha256 } from "../hash.ts";
 import { stableStringify } from "../json.ts";
@@ -88,6 +90,17 @@ export interface ProjectTarget {
   isLibrary(path: string): Promise<boolean>;
   // The first place in the TypeScript sources of the project that can change `Math`. Inside analyze().
   mathChange(): Promise<{ file: string; line: number } | undefined>;
+  // By the position of its name, each identifier of the function that names a variable of the own file: the
+  // constant, or why it is none. Inside analyze().
+  constants(): Promise<ReadonlyMap<number, ConstantUse>>;
+  // What each of the names means for a clause at `at`, a node of the function's file, when it is a variable of a
+  // module: the constant, or why it is none. Inside analyze().
+  constantsNamed(names: readonly string[], at: Node): Promise<ReadonlyMap<string, ConstantUse>>;
+  /**
+   * Why a file of an import cycle can call a function of one of these files before the file of a constant has
+   * run (design "Value at the time of the call"), or nothing.
+   */
+  calledEarly(files: readonly string[]): Promise<string | undefined>;
   // The compile target is missing or below ES2021: see numberLiteralProblem.
   printsSeparatedLiterals: boolean;
 }
@@ -309,7 +322,7 @@ interface Hop {
   typeOnly: boolean;
 }
 // What stands behind a name in one file.
-type Behind = { declaration: FunctionDeclaration } | { hop: Hop } | { problem: string };
+type Behind = { declaration: FunctionDeclaration | VariableDeclaration } | { hop: Hop } | { problem: string };
 
 // The entry of a map that holds lists, made on first use.
 function listed<T>(map: Map<string, T[]>, key: string): T[] {
@@ -321,6 +334,7 @@ function listed<T>(map: Map<string, T[]>, key: string): T[] {
 // What a file binds and exports, by name. Read once for each file: a run asks for many names of one file.
 interface Index {
   functions: Map<string, FunctionDeclaration[]>;
+  variables: Map<string, VariableDeclaration[]>;
   // The named imports that bring a name in.
   imports: Map<string, Hop[]>;
   defaults: Set<string>;
@@ -333,7 +347,7 @@ const indexes = new WeakMap<SourceFile, Index>();
 function indexOf(file: SourceFile): Index {
   let index = indexes.get(file);
   if (index) return index;
-  const found: Index = { functions: new Map(), imports: new Map(), defaults: new Set(), exports: new Map(), star: false };
+  const found: Index = { functions: new Map(), variables: new Map(), imports: new Map(), defaults: new Set(), exports: new Map(), star: false };
   for (const node of file.statements) {
     if (node.kind === SyntaxKind.ImportDeclaration) {
       const statement = node as ImportDeclaration;
@@ -371,6 +385,11 @@ function indexOf(file: SourceFile): Index {
     if (node.kind === SyntaxKind.FunctionDeclaration && name?.text !== undefined) {
       listed(found.functions, name.text).push(node as FunctionDeclaration);
     }
+    if (node.kind === SyntaxKind.VariableStatement) {
+      for (const one of (node as VariableStatement).declarationList.declarations) {
+        if (one.name.kind === SyntaxKind.Identifier) listed(found.variables, (one.name as Identifier).text).push(one);
+      }
+    }
     const flags = (node as FunctionDeclaration).modifiers?.map((modifier) => modifier.kind) ?? [];
     if (!flags.includes(SyntaxKind.ExportKeyword) || flags.includes(SyntaxKind.DefaultKeyword)) continue;
     // A type and a value can have one name.
@@ -381,7 +400,8 @@ function indexOf(file: SourceFile): Index {
     for (const one of new Set(declared)) {
       if (one === undefined) continue;
       listed(found.exports, one).push(() => node.kind === SyntaxKind.FunctionDeclaration
-        ? { declaration: node as FunctionDeclaration } : { problem: "it is not a function declaration" });
+        ? { declaration: node as FunctionDeclaration }
+        : node.kind === SyntaxKind.VariableStatement ? boundIn(file, one) : { problem: "it is not a function declaration" });
     }
   }
   indexes.set(file, index = found);
@@ -391,13 +411,13 @@ function indexOf(file: SourceFile): Index {
 // The name as the file itself binds it: one function declaration or one named import.
 function boundIn(file: SourceFile, name: string): Behind {
   const index = indexOf(file);
-  const functions = index.functions.get(name) ?? [];
+  const declared = [...index.functions.get(name) ?? [], ...index.variables.get(name) ?? []];
   const imports = index.imports.get(name) ?? [];
-  if (functions.length + imports.length !== 1) {
-    return { problem: functions.length > 1 ? "it has several declarations"
+  if (declared.length + imports.length !== 1) {
+    return { problem: declared.length > 1 ? "it has several declarations"
       : index.defaults.has(name) ? "it comes through a default import" : "it is not one function declaration or one named import" };
   }
-  return functions.length === 1 ? { declaration: functions[0]! } : { hop: imports[0]! };
+  return declared.length === 1 ? { declaration: declared[0]! } : { hop: imports[0]! };
 }
 
 // The one export of `name` in the file of a re-export or of the function.
@@ -410,6 +430,86 @@ function exportedBy(file: SourceFile, name: string): Behind {
 }
 
 const specifierOf = (statement: ImportDeclaration | ExportDeclaration) => (statement.moduleSpecifier as StringLiteral).text;
+
+// The specifiers that a path, a URL or an "imports" entry of package.json takes, and no name of a package.
+const NO_PACKAGE_NAME = /^(\.\.?(\/|$)|\/|#|[a-z][a-z0-9+.-]*:)/i;
+
+// A pattern of `paths` or of `declare module`, with at most one `*`.
+function fits(pattern: string, text: string): boolean {
+  const [before, after] = pattern.split("*") as [string, string?];
+  return after === undefined ? text === pattern
+    : text.length >= before.length + after.length && text.startsWith(before) && text.endsWith(after);
+}
+
+// What an import can name that loads no code.
+const ASSET = /\.(json|css|s[ac]ss|less|svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf|eot|mp3|mp4|webm|ogg|wav|html|txt|md)$/;
+
+// The specifiers that loading the file can follow: of imports and re-exports that are not for types only, and
+// of require().
+function loadedSpecifiers(source: SourceFile): StringLiteral[] {
+  const found: StringLiteral[] = [];
+  for (const statement of source.statements) {
+    if (statement.kind === SyntaxKind.ImportDeclaration) {
+      const { importClause, moduleSpecifier } = statement as ImportDeclaration;
+      if (importClause?.phaseModifier !== SyntaxKind.TypeKeyword) found.push(moduleSpecifier as StringLiteral);
+    } else if (statement.kind === SyntaxKind.ExportDeclaration) {
+      const { isTypeOnly, moduleSpecifier } = statement as ExportDeclaration;
+      if (!isTypeOnly && moduleSpecifier) found.push(moduleSpecifier as StringLiteral);
+    }
+  }
+  if (source.text.includes("require")) {
+    some(source, (node) => {
+      if (node.kind === SyntaxKind.ExternalModuleReference) {
+        const { expression } = node as ExternalModuleReference;
+        if (expression.kind === SyntaxKind.StringLiteral) found.push(expression as StringLiteral);
+      } else if (node.kind === SyntaxKind.CallExpression) {
+        const { expression, arguments: [first] } = node as CallExpression;
+        if (expression.kind === SyntaxKind.Identifier && (expression as Identifier).text === "require" &&
+          first?.kind === SyntaxKind.StringLiteral) found.push(first as StringLiteral);
+      }
+      return false;
+    });
+  }
+  return found;
+}
+
+// The import cycles among the files: each set of two or more that load one another (Tarjan, without recursion).
+function cycles(names: readonly string[], loads: (name: string) => readonly string[]): string[][] {
+  const order = new Map<string, number>();
+  const lowest = new Map<string, number>();
+  const stack: string[] = [];
+  const open = new Set<string>();
+  const found: string[][] = [];
+  for (const root of names) {
+    if (order.has(root)) continue;
+    const todo: { name: string; next: readonly string[]; at: number }[] = [];
+    const enter = (name: string) => {
+      order.set(name, order.size);
+      lowest.set(name, order.get(name)!);
+      stack.push(name);
+      open.add(name);
+      todo.push({ name, next: loads(name), at: 0 });
+    };
+    enter(root);
+    while (todo.length > 0) {
+      const top = todo.at(-1)!;
+      const to = top.next[top.at++];
+      if (to !== undefined) {
+        if (!order.has(to)) enter(to);
+        else if (open.has(to)) lowest.set(top.name, Math.min(lowest.get(top.name)!, order.get(to)!));
+        continue;
+      }
+      todo.pop();
+      const caller = todo.at(-1);
+      if (caller) lowest.set(caller.name, Math.min(lowest.get(caller.name)!, lowest.get(top.name)!));
+      if (lowest.get(top.name) !== order.get(top.name)) continue;
+      const cycle = stack.splice(stack.lastIndexOf(top.name));
+      for (const name of cycle) open.delete(name);
+      if (cycle.length > 1) found.push(cycle);
+    }
+  }
+  return found;
+}
 
 // Whether the text has an `import` or `export` declaration at its top level.
 const isModule = (file: SourceFile) => file.statements.some((statement) =>
@@ -444,6 +544,8 @@ function replayable(statement: Node): boolean {
     case SyntaxKind.TypeAliasDeclaration:
     case SyntaxKind.InterfaceDeclaration:
       return true;
+    case SyntaxKind.VariableStatement:
+      return constantStatement(statement);
     case SyntaxKind.ImportDeclaration: {
       const { importClause, attributes } = statement as ImportDeclaration;
       if (importClause?.phaseModifier === SyntaxKind.TypeKeyword) return true;
@@ -1315,10 +1417,306 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
       runsAsCommonJs: (used) => runsAsCommonJs(own.program, used),
       isLibrary: (path) => isLibrary(own, path),
       mathChange: () => (mathSearch ??= searchMath()),
+      ...constantsFor(own, source, node, printsSeparatedLiterals), calledEarly,
       ...(javascript === undefined ? {} : { javascript }),
     };
     origins.set(opened, { own, name });
     return opened;
+  }
+
+  // Design "Module constants": the statements of every file that a file of a constant, or a file between it and its
+  // reader, loads, and of those files themselves, run nothing. `reader` is the file of the function, which the
+  // checks of the target have read.
+  async function closedProblem(
+    own: Project, reader: SourceFile, roots: readonly SourceFile[],
+  ): Promise<{ runs: string } | { why: string } | undefined> {
+    const runs = (file: SourceFile) => ({ runs: relative(snapshot.root, file.fileName).split(sep).join("/") });
+    const seen = new Set(roots.map(({ fileName }) => fileName));
+    // A list that grows while it is read is read to its end. A cycle ends at a file that was seen.
+    const todo = [...roots];
+    for (const file of todo) {
+      const loading: (ImportDeclaration | ExportDeclaration)[] = [];
+      for (const statement of file.statements) {
+        const kind = await statementOfClosed(statement, own.checker);
+        if (kind === "runs") return runs(file);
+        if (kind === "loads") loading.push(statement as ImportDeclaration);
+      }
+      // The compiler can add an import of its own, of its helpers.
+      const { javascript } = await emitted(own.program, file.fileName, file);
+      const loaded = javascript === undefined ? undefined : await loadedBy(file.fileName, javascript);
+      const specifiers = new Set(loading.map(specifierOf));
+      if (!loaded) return runs(file);
+      const added = [...loaded].filter((specifier) => !specifiers.has(specifier));
+      // Under rewriteRelativeImportExtensions the JavaScript names another file than the source writes.
+      const rewritten = [...specifiers].find((specifier) => added.includes(specifier.replace(/\.([cm]?)ts$/, ".$1js")));
+      if (rewritten !== undefined && own.program.getCompilerOptions().rewriteRelativeImportExtensions) {
+        const written = relative(snapshot.root, file.fileName).split(sep).join("/");
+        return { why: `${written}: the compiler rewrites this import, ${JSON.stringify(rewritten)}` };
+      }
+      if (added.length > 0) return runs(file);
+      for (const statement of loading) {
+        if (!/^\.\.?\//.test(specifierOf(statement))) return runs(file);
+        const next = await fileBehind(own, file, statement);
+        if ("problem" in next) return { why: next.problem };
+        // The same file under another path has to pass the rules of that path too.
+        const problem = next.file === reader ? undefined : await fileProblem(own, next, false);
+        if (problem) return { why: problem };
+        if (!seen.has(next.file.fileName)) {
+          seen.add(next.file.fileName);
+          todo.push(next.file);
+        }
+      }
+    }
+  }
+
+  // Every source of the run that is in no package: the files that it loads and the specifiers that lead to code
+  // of the project that is not read. The same for every target, so it is found once.
+  interface Loads { own: Project; source: SourceFile; edges: Map<string, string[]>; unread: string[] }
+  let graph: Promise<Map<string, Loads>> | undefined;
+  async function loadGraph(): Promise<Map<string, Loads>> {
+    const found = new Map<string, Loads>();
+    // What makes a bare name one of the project: the names of its packages and of its `declare module`.
+    const ownNames = new Set<string>();
+    const ambient = new Set<string>();
+    for (const own of projects) {
+      for (const name of await own.program.getSourceFileNames()) {
+        if (found.has(name) || installed(name) || !/\.[cm]?[tj]sx?$/.test(name) || await isLibrary(own, name)) continue;
+        const source = snapshot.own(() => readable(name)) ? await own.program.getSourceFile(name) : undefined;
+        if (!source) continue;
+        for (const statement of source.statements) {
+          if (statement.kind !== SyntaxKind.ModuleDeclaration) continue;
+          const declared = (statement as unknown as { name: Node & { text: string } }).name;
+          if (declared.kind === SyntaxKind.StringLiteral) ambient.add(declared.text);
+        }
+        if (/\.d(\.[^./]+)?\.[cm]?ts$/.test(name)) continue;
+        const packed = packageOf(name);
+        if (packed) ownNames.add(packed.name);
+        found.set(name, { own, source, edges: new Map(), unread: [] });
+      }
+    }
+    // Whether an import that leads to no file of the graph loads nothing of the project: an asset, a module of
+    // Node, or a package outside it, which is not searched. `resolved` is the file that the compiler takes for it.
+    const outsideProject = (own: Project, text: string, resolved: string | undefined) => {
+      // The query and the fragment are no ending, and a name of `imports`, which begins with #, is no asset.
+      if (!text.startsWith("#") && ASSET.test(text.replace(/(?<=.)[?#].*$/s, ""))) return true;
+      if (text.startsWith("node:") || (resolved !== undefined && installed(resolved))) return true;
+      // A file of the project folder that is no source, such as the types of a linked package of a workspace.
+      if (NO_PACKAGE_NAME.test(text) || (resolved !== undefined && !outside(snapshot.root, resolved))) return false;
+      const paths = Object.keys(own.program.getCompilerOptions().paths ?? {});
+      return !ownNames.has(text.split("/").slice(0, text.startsWith("@") ? 2 : 1).join("/")) &&
+        ![...ambient, ...paths].some((pattern) => fits(pattern, text));
+    };
+    for (const [name, file] of found) {
+      // Where an import leads is what the module resolution of the compiler says, and nothing else: a
+      // `declare module` types a name without saying what Node loads for it.
+      for (const specifier of loadedSpecifiers(file.source)) {
+        const { text } = specifier;
+        const resolved = (await file.own.program.getResolvedModuleFromModuleSpecifier(specifier, name))?.resolvedFileName;
+        if (resolved !== undefined && found.has(resolved)) file.edges.set(resolved, [...file.edges.get(resolved) ?? [], text]);
+        else if (!outsideProject(file.own, text, resolved)) file.unread.push(text);
+      }
+    }
+    snapshot.check();
+    return found;
+  }
+
+  // Whether the JavaScript of the file can have the import that the source writes, or undefined when there is no
+  // JavaScript to ask. The compiler leaves out an import that only types need.
+  async function writtenImports(name: string, file: Loads): Promise<((specifier: string) => boolean) | undefined> {
+    const { javascript } = await emitted(file.own.program, name, file.source);
+    if (javascript === undefined || crashesCompiler(javascript)) return undefined;
+    // Under this option the ending changes, so only what is before it is compared.
+    const rewrites = file.own.program.getCompilerOptions().rewriteRelativeImportExtensions === true;
+    const stem = (specifier: string) => (rewrites ? specifier.replace(/\.[cm]?[jt]sx?$/, "") : specifier);
+    const lease = await api.createSourceFile(`${name}.emitted.js`, javascript);
+    try {
+      const written = new Set(loadedSpecifiers(lease.sourceFile).map(({ text }) => stem(text)));
+      // The compiler can call require() by another name, such as __require.
+      return (specifier) => written.has(stem(specifier)) || javascript.includes(`require(${JSON.stringify(specifier)})`) ||
+        (rewrites && javascript.includes(`require(${JSON.stringify(stem(specifier)).slice(0, -1)}.`));
+    } finally {
+      await lease.dispose();
+    }
+  }
+
+  // Asked only for the files that would refuse, as the JavaScript of a file costs more than its syntax.
+  const dropped = new Set<string>();
+  async function dropUnloaded(name: string, file: Loads): Promise<boolean> {
+    if (dropped.has(name)) return false;
+    dropped.add(name);
+    const written = await writtenImports(name, file);
+    if (!written) return false;
+    let changed = false;
+    for (const [to, specifiers] of file.edges) {
+      if (specifiers.some(written)) continue;
+      file.edges.delete(to);
+      changed = true;
+    }
+    file.unread = file.unread.filter(written);
+    return changed;
+  }
+
+  async function runsCode(file: Loads): Promise<boolean> {
+    for (const statement of file.source.statements) {
+      if (await statementOfClosed(statement, file.own.checker) === "runs") return true;
+    }
+    return false;
+  }
+
+  // Only a file that loads the file of a function, itself or through others, can call it. Outside an import
+  // cycle it runs after all that it loads. In a cycle it can run before them.
+  async function calledEarly(roots: readonly string[]): Promise<string | undefined> {
+    const files = await (graph ??= loadGraph());
+    const written = (name: string) => relative(snapshot.root, name).split(sep).join("/");
+    for (;;) {
+      const loaders = new Map<string, string[]>();
+      for (const [name, { edges }] of files) {
+        for (const to of edges.keys()) loaders.set(to, [...loaders.get(to) ?? [], name]);
+      }
+      // A list that grows while it is read is read to its end.
+      const callers = new Set(roots.filter((name) => files.has(name)));
+      for (const name of callers) for (const from of loaders.get(name) ?? []) callers.add(from);
+      // A file that is not read can load any of these back.
+      const near = new Set(callers);
+      for (const name of near) for (const to of files.get(name)!.edges.keys()) near.add(to);
+      let changed = false;
+      for (const name of [...near].sort()) {
+        const file = files.get(name)!;
+        if (file.unread.length === 0) continue;
+        changed = await dropUnloaded(name, file) || changed;
+        const [unread] = file.unread;
+        if (unread !== undefined) {
+          return `${written(name)} imports ${JSON.stringify(unread)}, which Viper-TS cannot read, and which can call ` +
+            "the function before a constant's file has run";
+        }
+      }
+      let problem: string | undefined;
+      for (const cycle of cycles([...callers].sort(), (name) => [...files.get(name)!.edges.keys()].filter((to) => callers.has(to)))) {
+        let running: string | undefined;
+        for (const name of cycle.sort()) {
+          if (await runsCode(files.get(name)!)) { running = name; break; }
+        }
+        if (running === undefined) continue;
+        for (const name of cycle) changed = await dropUnloaded(name, files.get(name)!) || changed;
+        problem ??= `${written(running)} is in an import cycle and runs code when it is loaded, so it can call the ` +
+          "function before a constant's file has run";
+      }
+      // Without the imports that the compiler drops, the cycles are found again.
+      if (!changed) return problem;
+    }
+  }
+
+  // What the names of one function, and of its clauses, mean when they are variables of modules.
+  function constantsFor(
+    own: Project, source: SourceFile, fn: FunctionDeclaration, printsSeparatedLiterals: boolean,
+  ): Pick<ProjectTarget, "constants" | "constantsNamed"> {
+    const closed = new Map<string, ReturnType<typeof closedProblem>>();
+    const judged = new Map<string, Promise<ConstantUse | undefined>>();
+
+    // Undefined for a name that keeps the message of an unknown name.
+    async function judge(found: Symbol, name: string): Promise<ConstantUse | undefined> {
+      const imported = (found.flags & SymbolFlags.Alias) !== 0;
+      const symbol = imported ? await own.checker.getAliasedSymbol(found) : found;
+      if (!(symbol.flags & SymbolFlags.Variable)) return;
+      const declarations: VariableDeclaration[] = [];
+      for (const handle of symbol.declarations) {
+        // A global of the library, such as NaN.
+        if (await isLibrary(own, handle.path) || !snapshot.own(() => readable(handle.path))) return;
+        const node = await handle.resolve();
+        if (node?.kind === SyntaxKind.VariableDeclaration) declarations.push(node as VariableDeclaration);
+      }
+      const [declaration] = declarations;
+      const statement = declaration?.parent.parent as VariableStatement | undefined;
+      // Only a variable at the top level of a file, with JavaScript.
+      if (!declaration || statement?.kind !== SyntaxKind.VariableStatement || statement.parent.kind !== SyntaxKind.SourceFile
+        || statement.modifiers?.some(({ kind }) => kind === SyntaxKind.DeclareKeyword)) return;
+      const file = declaration.getSourceFile();
+      const not = (why: string) => ({ problem: `${name} is not a qualified constant: ${why}` });
+      let roots = [source];
+      if (imported) {
+        const walked = await follow(own, source, name);
+        if ("problem" in walked) {
+          // The forms of import that are not accepted.
+          return /default import|export \*/.test(walked.problem) ? undefined : not(walked.problem);
+        }
+        if (walked.declaration.getSourceFile().fileName !== file.fileName || walked.declaration.pos !== declaration.pos) {
+          return not("the compiler and the imports of the files give two different declarations");
+        }
+        if (outside(snapshot.root, file.fileName)) return not("its file is outside the project folder");
+        const problem = await filesProblem(own, walked.way);
+        if (problem) return not(problem);
+        roots = walked.way.slice(1).map((passed) => passed.file);
+      } else if (file.fileName !== source.fileName) return;
+      if (symbol.declarations.length > 1) return { problem: `${name} has several declarations` };
+      if ((declaration.parent.flags & NodeFlags.BlockScoped) !== NodeFlags.Const) return { problem: `${name} is not a constant` };
+      const { initializer } = declaration;
+      if (initializer && holdsObject(initializer)) return { problem: `${name} holds an object, whose fields can change` };
+      const literal = initializer && await literalOf(initializer, own.checker, printsSeparatedLiterals);
+      if (!literal) return { problem: `${name} is not initialized with a literal` };
+      if ("problem" in literal) return { problem: `${name}: ${literal.problem}` };
+      // The reader of a bundle reads of a name at most ten bytes for each unit of it (evidence/bundle.ts).
+      if (/\\u\{[0-9a-fA-F]{7}/.test(file.text.slice(declaration.getStart(file), declaration.name.end))) {
+        return { problem: `${name}: write each escape of its name with at most six digits` };
+      }
+      const key = JSON.stringify(roots.map(({ fileName }) => fileName));
+      let found_ = closed.get(key);
+      if (!found_) closed.set(key, found_ = closedProblem(own, source, roots));
+      const open = await found_;
+      if (open) return "why" in open ? not(open.why) : { problem: `${name} comes through ${open.runs}, which runs other code` };
+      return {
+        name,
+        declaration: {
+          name: (declaration.name as Identifier).text,
+          file: relative(snapshot.root, file.fileName).split(sep).join("/"),
+          span: snapshot.position(file.fileName, declaration.getStart(file), declaration.end),
+        },
+        ...literal,
+      };
+    }
+
+    // One verdict for each symbol, under each name that means it.
+    const use = (symbol: Symbol, name: string) => {
+      const key = `${symbol.id}:${name}`;
+      let found = judged.get(key);
+      if (!found) judged.set(key, found = judge(symbol, name));
+      return found;
+    };
+
+    return {
+      async constants() {
+        const names: Identifier[] = [];
+        // The symbol of the name in `{ N }` is the property; that of the value is asked for by itself.
+        const shorthands = new Map<Identifier, Node>();
+        some(fn, (node) => {
+          if (node.kind === SyntaxKind.Identifier) names.push(node as Identifier);
+          if (node.kind === SyntaxKind.ShorthandPropertyAssignment) {
+            shorthands.set((node as ShorthandPropertyAssignment).name as Identifier, node);
+          }
+          return false;
+        });
+        const symbols = await own.checker.getSymbolAtLocation(names);
+        for (const [i, id] of names.entries()) {
+          const member = shorthands.get(id);
+          if (member) symbols[i] = await own.checker.getShorthandAssignmentValueSymbol(member);
+        }
+        const found = new Map<number, ConstantUse>();
+        for (const [i, id] of names.entries()) {
+          const symbol = symbols[i];
+          const one = symbol && symbol.flags & (SymbolFlags.Variable | SymbolFlags.Alias) ? await use(symbol, id.text) : undefined;
+          if (one) found.set(id.pos, one);
+        }
+        return found;
+      },
+      async constantsNamed(names, at) {
+        const found = new Map<string, ConstantUse>();
+        for (const name of names) {
+          const symbol = await own.checker.resolveName(name, SymbolFlags.Value | SymbolFlags.Alias, at);
+          const one = symbol && symbol.flags & (SymbolFlags.Variable | SymbolFlags.Alias) ? await use(symbol, name) : undefined;
+          if (one) found.set(name, one);
+        }
+        return found;
+      },
+    };
   }
 
   // Where each target that was given out was found.
@@ -1361,7 +1759,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
   // Rule 4: follows a name along the imports and re-exports, as Node binds them.
   async function follow(
     own: Project, caller: SourceFile, name: string,
-  ): Promise<{ declaration: FunctionDeclaration; way: Passed[] } | { problem: string }> {
+  ): Promise<{ declaration: FunctionDeclaration | VariableDeclaration; way: Passed[] } | { problem: string }> {
     const way: Passed[] = [{ file: caller, plain: undefined }];
     let behind = boundIn(caller, name);
     for (let steps = 1; "hop" in behind; steps++) {
@@ -1418,9 +1816,9 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     }
   }
 
-  // Rules 6 and 7: nothing replaces the function, and Node reads every file on the way as the compiler does.
-  async function wayProblem(own: Project, declaration: FunctionDeclaration, way: Passed[]): Promise<string | undefined> {
-    // A function of the caller's own file is bound without any file on the way.
+  // Rule 7 for every file on the way, and that each is a module.
+  async function filesProblem(own: Project, way: Passed[]): Promise<string | undefined> {
+    // A declaration of the caller's own file is bound without any file on the way.
     if (way.length > 1) {
       for (const [i, passed] of way.entries()) {
         const problem = await fileProblem(own, passed, i === 0);
@@ -1430,6 +1828,12 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     for (const { file } of way) {
       if (!isModule(file)) return `${relative(snapshot.root, file.fileName)} has no import and no export`;
     }
+  }
+
+  // Rules 6 and 7: nothing replaces the function, and Node reads every file on the way as the compiler does.
+  async function wayProblem(own: Project, declaration: FunctionDeclaration, way: Passed[]): Promise<string | undefined> {
+    const problem = await filesProblem(own, way);
+    if (problem) return problem;
     const file = declaration.getSourceFile();
     const written = relative(snapshot.root, file.fileName);
     const { runsAsScript } = await emitted(own.program, file.fileName, file);
@@ -1468,7 +1872,8 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
       if (walked.declaration.getSourceFile().fileName !== file || walked.declaration.pos !== declaration.pos) {
         return say("the compiler and the imports of the files give two different functions");
       }
-      const problem = await wayProblem(own, walked.declaration, walked.way);
+      if (walked.declaration.kind !== SyntaxKind.FunctionDeclaration) return say("it is not a function declaration");
+      const problem = await wayProblem(own, walked.declaration as FunctionDeclaration, walked.way);
       if (problem) return say(problem);
       // No entry of contracts.json has "..".
       if (outside(snapshot.root, file)) return say("its file is outside the project folder, and contracts.json cannot name it");

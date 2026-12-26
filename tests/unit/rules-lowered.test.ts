@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import type { CallExpression } from 'typescript/ast';
 import { DIRECT } from '../../src/confine.ts';
 import { callsOf } from '../../src/frontend/calls.ts';
-import { checkClauses, parseClauses, readContracts, type TargetContract } from '../../src/frontend/contracts.ts';
+import { checkClauses, namedConstants, parseClauses, readContracts, type TargetContract } from '../../src/frontend/contracts.ts';
 import { openProject, type OpenProject } from '../../src/frontend/project.ts';
 import { checkFunction, type CalleeEntry, type FunctionCheck } from '../../src/frontend/subset.ts';
 import type { FunctionIr } from '../../src/lower/ir.ts';
@@ -48,9 +48,11 @@ async function targetsOf(project: OpenProject, contracts: TargetContract[]): Pro
     const result = await project.analyze(async () => {
       // The corpus runs with every gate open (tests/corpus/harness.ts).
       const check = await checkFunction(found.node.getSourceFile(), found.node, found.checker, contract, found, entries,
-        { inferResult: true, math: true });
+        { inferResult: true, math: true, constants: true });
       assert.equal(check.reasonCode, null, key);
+      const named = await namedConstants(found, contract, parsed, check.loops);
       const signature = {
+        ...(check.constants && { constants: check.constants }),
         parameters: check.parameters, returnType: check.returnType!, fields: check.fields,
         ...(check.returnNullable && { returnNullable: check.returnNullable }),
         ...(check.undefinedHidden && { undefinedHidden: true }),
@@ -58,9 +60,10 @@ async function targetsOf(project: OpenProject, contracts: TargetContract[]): Pro
         ...(check.localDomains && { localDomains: check.localDomains }),
         ...(check.math && { math: true }),
       };
-      const clauses = checkClauses(contract, signature, parsed, check.loops);
+      const clauses = checkClauses(contract, { parameters: check.parameters, returnType: check.returnType!, ...(check.returnNullable && { returnNullable: check.returnNullable }),
+        ...(check.undefinedHidden && { undefinedHidden: true }), ...(check.math && { math: true }), moduleNames: named }, parsed, check.loops);
       assert.deepEqual(clauses.rejections, [], key);
-      const fn = await lowerFunction(found, contract, signature, parsed, check.loops, callees);
+      const fn = await lowerFunction(found, contract, { ...signature, clauseConstants: clauses.constants }, parsed, check.loops, callees);
       assertRules(fn, [...check.rules, ...clauses.rules]);
       for (const rule of [...check.rules, ...clauses.rules]) used.add(rule);
       return { check, fn, contract };

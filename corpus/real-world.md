@@ -55,6 +55,30 @@ The search ran on 2026-12-24 with the code of `52fd249`. 58 projects with TypeSc
 - **What refuses the most**, counted by the scanner in the 1,283 scalar functions: a result type that is not written (473 functions), module constants (467), `Math.*` (423), bitwise operators (105), `++` and `+=` (166), `%` (113). Each one is the only obstacle of, on M3 and on M4: `Math.*` 104 and 110, module constants 21 and 23, result types 30 and 32, bitwise operators 33 and 35, `++` and `+=` 6 and 10, `%` 26 and 32. M4 alone takes the scalar functions without an obstacle from 98 to 106; M4 with `Math.*`, module constants and missing result types would take them to 389 (30 %). These are expectations from the scanner and the design, not results of `verify`.
 - The contracts of the search had no independent check. Those of the cases in the corpus have the review records of `manifest.json`.
 
+## Strings, `Math`, result types and module constants together
+
+This run is of 2026-12-26 with the code of `57e0f7d`, on all 1,283 scalar functions of the search. It is the front end of `verify` only: no prover ran, so **accepted** means that a proof would be tried, not that anything is proved. As shipped, the gates of `scalar.string`, `scalar.tagged`, `scalar.math`, `function.inferred-result` and `module.constant` are closed.
+
+| Gates open beside the shipped ones | Accepted | Newly accepted | Projects |
+|---|---|---|---|
+| none | 58 | | 16 |
+| strings and nullable values (`scalar.string`, `scalar.tagged`) | 58 | 0 | 16 |
+| `scalar.math` | 102 | 44 | 22 |
+| `function.inferred-result` | 68 | 10 | 20 |
+| `module.constant` | 58 | 0 | 16 |
+| all of these | 116 | 58 | 26 |
+
+- **Together:** 4 of the 58 newly accepted functions need more than one of these. Of the 116, 46 use `Math`, 14 a result type that is not written, 2 a string and 2 a module constant. No function that is accepted as shipped is refused with every gate open.
+- **What remains, with every gate open:** 794 functions are in files that do not compile (for 611 a module cannot be found), 8 are not found as targets, 7 have a loop, which needs an invariant, and 358 are refused as unsupported. 116 and these 358 are 474 functions that compile and were judged without a missing invariant.
+- **The most frequent first messages of the 358:** only a call `name(...)` of a function is supported (53), an operator that is not supported (51), a constant that comes through a file which runs other code (30), and a `Math` method that has no exact meaning in ECMAScript (29, among them `sin` 8, `pow` 6 and `atan2` 6). A constant that is not a literal is the first message of 7, a result type that must be written of 3. A message is only the first obstacle: the function can have others.
+
+Limits of these counts:
+
+- **Empty contracts.** No function has a `requires` or `ensures` clause, and no loop has an invariant. What a proof would give is not known.
+- **The files are those of the search.** Each file was compiled with the files that it imports by a relative path, under one `strict` configuration and without packages, not under the project's own.
+- **The early-call rule is a lower bound.** The rules on early calls and on imports that are not read refused no function here, and they are asked only for a function that uses a constant. A file that imports one of these files was not looked at, so a cycle through such a file is not seen. Whole projects were not counted.
+- **The files are not a random sample**, as above.
+
 ## Refusals of `verify`, by first message
 
 | Reason and message | Functions |

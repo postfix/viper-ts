@@ -105,7 +105,7 @@ test('a rule outside semantics/rules.json is one of a closed type', () => {
   // capability of the type.
   // `null` and `undefined` are literals of no base type, so their IDs name the value.
   for (const { id, representation } of staged) {
-    assert.ok(id.endsWith(`-${representation}`) || id === 'literal-null' || id === 'literal-undefined' || id === 'narrow', id);
+    assert.ok(id.endsWith(`-${representation}`) || /^(literal|constant)-(null|undefined)$/.test(id) || id === 'narrow', id);
     // Closed by the type, or, for a form of an open type such as an inferred bigint result, by the rule itself.
     const gates = [capabilityOf(representation === 'tagged' ? 'nullish' : representation)!, capabilityOf(id)!];
     assert.ok(gates.some((gate) => !openCapabilities().has(gate)), id);

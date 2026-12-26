@@ -339,7 +339,7 @@ A function can call another one of the project when both are in the same `contra
 - **Refused with `UNSUPPORTED_SYNTAX`:** methods (`a.m()`), `import * as m` with `m.g()`, a function in a local variable or a parameter, or as an argument, `g?.()`, `new`, and tagged templates.
 - **A clause cannot call a function.** Only `old(...)` is allowed: `INVALID_CONTRACT`.
 
-A call behind a `return` counts too. When a file imports functions of another file, the receipt has the assumption `module-resolution`: at run time each import leads to the JavaScript that the compiler writes for the file that it found.
+A call behind a `return` counts too. When a file imports functions of another file, the receipt has the assumption `module-resolution`: at run time each import leads to the JavaScript that the compiler writes for the file that it found. A receipt has the same assumption for every target that uses a module constant, also one of the same file, and for its callers: a replaced file or a loader that called the function before the constant's file had run would get a `ReferenceError`, never a wrong value. For those targets the assumption also says that packages and files outside the project are not searched for such a call.
 
 ## What each status means
 
@@ -427,7 +427,7 @@ A proof is about the files and settings that were read in that run. It does not 
 | Arrays, other unions and literal types, and objects other than the records described above | Keep the target to `number`, `bigint` and `boolean`. Test the rest. |
 | Computed types: `typeof x`, `NonNullable<bigint>`, `true \| false` | `number`, `bigint` or `boolean`, or an alias of one. |
 | Recursion, `break`, `continue`, `return` in a loop, calls to functions that are not listed | Use a variable in the condition; list the function with its contract. See "Loops" and "Calls". |
-| Module constants and globals | A literal, or a parameter with a `requires` clause. |
+| Module constants that are not literals, and globals (and every module constant while `module.constant` is closed) | A literal, or a parameter with a `requires` clause. |
 | `x++` or `x += 1n` as a value, assignment inside an expression | A statement of its own in front: `x++;` |
 | `**=`, `<<=`, `>>=`, `>>>=`, `&=`, `\|=`, `^=`, `??=` | The long form, where its operator is supported. |
 | `==`, `!=` | `===`, `!==` |
@@ -544,6 +544,20 @@ The search refuses the target with `Math may be changed at <file>:<line>` at any
 - **A property `Math`** that the project declares may be named, as `o.Math` or `o["Math"]`, only where the project itself builds `o` (an object literal, a class or namespace, `new` of its own class, or a `const` that holds one of these) or `o` is an imported namespace or package object. On `this`, a parameter, a `let` or the result of a call it refuses, because these can be the global object under another type.
 - **The global object** (`globalThis`, `window`, `self`, `global`, `frames`, `top`, `parent`, `defaultView`, `opener`, and every value of type `Window` or `typeof globalThis`) may be tested with `typeof` or compared with `undefined` or `null`, and a fixed name other than `Math` and those above may be read, called, written, deleted or tested with `in` through it. It is refused as a value of its own (`isWorker(self)`, `const w = window`), with a computed name and in a destructuring.
 - **The names** above, as properties of another object or keys of a destructuring that the project does not declare, are judged by the declared type: `rect.top` (a `number`) and `el.parent` (an element) are accepted. They refuse the target where the object or the property is `any`, `unknown` or a type that is not known, or the property can be the global object or `Math`. In an assignment pattern (`({ top } = rect)`) only the outermost level with `=` is judged so; a deeper one refuses.
+
+### Module constants
+
+This holds when `module.constant` is open; it is closed in this version, where a variable of a module is an unknown name.
+
+A body, a clause and an invariant may name a module constant, of the file of the function or imported:
+
+- **The constant** is one `const` declaration at the top level of a file of the project, with a literal: a `bigint`, a `number`, a string, `true`, `false`, `null` or `undefined`, with `-` on a `bigint` or a `number`, in parentheses or with `as const`. Computed constants, objects, arrays, `let` and `var` are refused. So is a name written with a `\u{…}` escape of more than six digits.
+- **The files** have to run nothing: the file that declares the constant, for an imported one each file between it and the file of the function, and each file that one of these loads. Such a file has only imports and re-exports of files that run nothing, export lists, types, interfaces, `declare` statements, function declarations and `const` statements with literals. An import of a package, a declaration file beside JavaScript and an import that the compiler rewrites are refused.
+- **No early call:** a target whose calls read a constant is refused when a file of an import cycle that loads it (or a callee) runs code when it is loaded, as that code can call the function before the file of the constant has run. Cycles of files that only import, export and declare are accepted. A file that loads the function, or that such a file loads, also refuses the target, beside a cycle or not, when it has an import that leads to code of the project which Viper-TS cannot read: a relative path, or a path through `imports`, `exports`, `paths` or `declare module`, that the module resolution of the compiler takes to no source file of the project. A `declare module` does not say where an import leads. Imports of Node's own modules, of packages and of assets (with a query or a fragment too; a name of `imports`, which begins with `#`, is no asset) are not such imports. A package that is linked into `node_modules` from a folder inside the project, as in a workspace, must be part of the project's sources: where the compiler takes it for declaration files, the target is refused. **Packages and files outside the project are not searched**: one of them could call the function before the constant's file has run.
+- **Imports** are named imports and re-exports, as for calls. A default import, `import * as` and `export *` do not give a constant.
+- **Names:** a parameter or a local variable of the same name wins. In a clause `result` and `old` never name a constant.
+
+The claim of a target lists its constants with their values, so another value is another claim. A reader of a bundle holds each name to its place in the saved source; the value is what `reproduce` checks, which reads the source again. And the receipt has the assumption `module-resolution`, see "Calls". Replay runs such files: a `const` statement with literals runs nothing.
 
 ### Result types that are not written
 
