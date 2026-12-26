@@ -111,7 +111,7 @@ So reads of `number` arrays with a name or literal index come first, then loops,
 | D11 | `readonly` and `as const` promise nothing about other names of the array. | As D14 of the M3 design. |
 | D12 | No array method, no `for...of`. | Spec 240 (no prototype behavior, no `push`, `pop` or spread) and 54 (no unqualified library calls). |
 | D13 | Every loop keeps full permission and states by a line what it does not write. | Half a permission for a loop that only reads fails in a loop around it and around a call: the inner header asks for a whole one. |
-| D14 | In a target with an array of records, a read of a field needs the object to be in a ghost set of the readable objects, and a write needs it to satisfy a formula that says which objects the effects let the method write. The M3 clause "or none of the record parameters" is not used there. | An element read yields an object that is no parameter. With the M3 clause, `return a[0].value` would pass with an effect on the elements only. |
+| D14 | In the set form ("Arrays of records"), a read of a field needs the object to be in a ghost set of the readable objects, and a write needs it to satisfy a formula that says which objects the effects let the method write. The M3 clause "or none of the record parameters" is not used there. | An element read yields an object that is no parameter. With the M3 clause, `return a[0].value` would pass with an effect on the elements only. |
 | D15 | Only an object that was there at entry can be stored in an array of the caller. | Spec 224: object escape is deferred. |
 
 ## Types
@@ -128,7 +128,7 @@ A tuple of `n` members adds `js_length(a) == n` to the domain of its parameter.
 
 ## Prelude
 
-Two new files. A program with an array has, in this order, `number.vpr`, `length.vpr` (for `js_num_u`), `math.vpr` (for `js_math_trunc`), `array.vpr` and `index.vpr`. The emitter adds them where it adds the other prelude files, and every list of prelude files that enters a digest gets the two new names.
+Two new files. A program with an array has, in this order, `number.vpr`, `length.vpr` (for `js_num_u`), the domain of `math.vpr` (for `js_math_trunc`), `array.vpr` and `index.vpr`. The emitter adds them where it adds the other prelude files, and every list of prelude files that enters a digest gets the two new names.
 
 `semantics/array.vpr`:
 
@@ -194,9 +194,11 @@ Each fact is a Viper function without a body that returns `true` and states an i
 **What the emitter may write.** The M4 design ("Calls") and the header of `src/silver/emit.ts` forbid `assume`, `inhale`, other domains and functions or methods without a body, but for the callees, as with any of these Silicon can report success for a false contract. M6 adds exactly these exceptions, and no other:
 
 *   the unchanged texts of `semantics/array.vpr` and `semantics/index.vpr`, with their two domains, the one axiom and the body-less fact functions;
-*   the body-less method `js_init_array_<type>_<n>`, one for each type and length that the program uses, and its call `js_init_array_<type>_<n>(c)` only on the line directly after `c := new()`, for the same `c`. Its `ensures` lines are exactly those of "Literals".
+*   the body-less method `js_init_array_<type>_<n>`, one for each type and length that the program uses, and its call `js_init_array_<type>_<n>(c)` only on the line directly after `c := new()`, for the same `c`. Its `ensures` lines are exactly those of "Literals"; in the tagged group each slot has two permissions, tag and value.
 
-`inhale` and `assume` stay forbidden everywhere. `textProblem` in `src/silver/text.ts` returns a problem for a call of such a method on any other line, and `tests/unit/emit.test.ts` compares the two prelude texts and each body-less method with the allowed texts and refuses every other function or method without a body.
+In the records group one more: the stop, `while (true) invariant true` with an empty body, only as the last statement of a block `if (nd<n> && 0 <= j<n> && j<n> < js_length(c))` whose other statement is the one `assert`.
+
+`inhale` and `assume` stay forbidden everywhere. `textProblem` in `src/silver/text.ts` returns a problem for a call of such a method on any other line, and it accepts a loop without a number only as a stop, with its `nd<n>` and `j<n>` used in no other block. `tests/unit/emit.test.ts` counts one stop for each array argument, field and call site that needs one, and compares the two prelude texts and each body-less method with the allowed texts and refuses every other function or method without a body.
 
 ## Indexes
 
@@ -257,7 +259,9 @@ Trials: `return a[0]!` on `(bigint | null)[]` is rejected and accepted with `req
 
 ## Arrays of records
 
-This is the records group. The elements are references, `js_slot(a, k).js_el_ref`. A record parameter can be one of them, and two parameters can hold the same objects. So in a target with an array of records, **every** record access uses the sets and the formula below in place of the conditional permissions and the access check of M3. A target without one keeps its M3 program byte for byte.
+This is the records group. The elements are references, `js_slot(a, k).js_el_ref`. A record parameter can be one of them, and two parameters can hold the same objects. **The form is chosen for the call closure.** A target uses the *set form* when it, or a function that it calls, directly or through others, has an array of records as a parameter or a variable. Every method of its program, each callee header included, is then in the set form: every record access uses the sets and the formula below in place of the conditional permissions and the access check of M3. A target whose closure has no array of records keeps its program byte for byte.
+
+A callee of such a program can have a closure without an array of records, and then it is proved in its M3 form. Its header in the caller's program is still written in the set form. That header says no more than the M3 proof: the callee writes only its write roots and records that it creates, which the access checks of its own program show, so every other object is unchanged. A record parameter needs no `!= null` line where it has a modeled field: `p in js_objs_f` gives it.
 
 | Set | Holds at entry | Used for |
 |---|---|---|
@@ -277,27 +281,31 @@ o == p                                                              // a record 
 *   **The frame**, in place of D6 of the M3 design: `ensures forall o: Ref :: {o.f} o in js_objs0_f && !written_f(o) ==> o.f == old(o.f)`, with `js_objs0_f` the set at entry. A loop has the same line since its label, a callee header has it over its own parameters. A loop that writes no field `f` has it without the second condition.
 *   **Entry:** besides the lines above, `forall k: Int :: {js_slot(a, k)} 0 <= k && k < js_length(a) ==> js_slot(a, k).js_el_ref in js_objs_f`, for each array parameter and each field, and the same for `js_recs`.
 *   **A new record** is added to the local `js_objs_f`, `js_readable_f` and `js_new`, and not to `js_recs`.
-*   **Storing** (`a[e] = r`, D15): `assert (a != p0 && a != p1) || r in js_recs`, with the array parameters of this element type. A new record is not in `js_recs`, so it cannot be stored in an array of the caller (`Y-store`, `Y-store_new_false`). It can be stored in an array that the function created. The obligation is `record_escape`.
-*   **A call** passes the caller's `js_objs_f` and `js_readable_f`. The header's `requires` says that what the callee reads is in the readable set, and the caller proves it. What the callee writes must be writable for the caller: for a record argument `r`, `assert written_f(r) || r in js_new`; for an array argument `c` of a root with `write`, the same for each element, **in a branch that ends there**, so that no quantified fact stays:
+*   **Storing** (`a[e] = r`, D15): `assert (a != p0 && a != p1) || r in js_recs`, with the array parameters of this element type. Every record value of a method is in `js_recs union js_new`. A new record is not in `js_recs`, so it cannot be stored in an array of the caller (`Y-store`, `Y-store_new_false`). It can be stored in an array that the function created. The obligation is `record_escape`.
+*   **A call** passes the caller's `js_objs_f` and `js_readable_f`. The header's `requires` says that what the callee reads is in the readable set, and the caller proves it. What the callee writes must be writable for the caller. For a record argument `r`: `assert written_f(r) || r in js_new`. For each array argument `c` of a root with `write`, the same for each element, in a **stop**, a branch that ends, so that no quantified fact stays:
 
 ```viper
-var nd: Bool        // never assigned
-if (nd) {
-  var j: Int
-  inhale 0 <= j && j < js_length(c)
-  assert written_f(js_slot(c, j).js_el_ref) || js_slot(c, j).js_el_ref in js_new
-  inhale false
+var nd3: Bool          // never assigned
+var j3: Int            // never assigned
+if (nd3 && 0 <= j3 && j3 < js_length(c)) {
+  assert written_f(js_slot(c, j3).js_el_ref) || js_slot(c, j3).js_el_ref in js_new
+  while (true)
+    invariant true
+  {
+  }
 }
 ```
 
-    With the same check as a plain `assert forall ... exists`, Z3 ran out of memory: the kept fact makes new slot terms without end. A callee that can write elements of `b` could also store into it any record that it gets, so when such an argument can be an array parameter of the caller, the caller asserts that every record argument and every element of every array argument is in `js_recs` (`Y-esc`, `Y-esc_new_false`). So a literal `[p]` with a new `p` can be passed only with arrays that the caller created.
-*   **What a callee gets for a literal:** the elements of a `[p]` that the callee builds are in its `js_objs_f` already, as `p` is.
+    **Each stop has its own `nd` and `j`:** one for each array argument, field and call site. After a stop the method knows that its condition is false. With shared variables a second stop is never reached where the first array is at least as long as the second, so `w0(a); w0(b);` with no write effect on `b` is accepted (`Y-s-eq_shared_wrong`; with own variables `Y-s-eq_false` rejects it). With the check as a plain `assert forall ... exists`, Z3 ran out of memory: the kept fact makes new slot terms without end.
+*   **The `js_recs` that a call passes** bounds what the callee can store into its arrays. A callee that can write elements of `c` could store into `c` any record that it gets. So, unless every such argument is a *created* array (a variable to which only literals and created arrays are ever written, by the syntax), the caller asserts that every record argument and every element of every array argument is in `js_recs`, and passes `js_recs`. Otherwise it passes `js_recs union js_new`, so a new record can go to a call: the callee can store it only into arrays that the caller created. For this each array has the line that its elements are in `js_recs` (a parameter) or in `js_recs union js_new` (a created array), at entry, in loops and after calls (`Y-esc`, `Y-esc_new_false`, `Y-s-build`, `Y-s-build_false`).
+*   **What a callee gets for a literal:** the elements of a `[p]` that the callee builds are in its `js_objs_f` already, as `p` is (`Y-s-callee`). A caller with no array of its own that calls such a callee is in the set form by the rule above.
+*   **A field of an element,** `a[e].f` or `a[e]!.f`, can be read and written in a body: the element goes into a temporary first, and the field access is that of a record variable.
 *   **After a call** the caller knows what the header says: the frame above, the element fields unchanged outside the written roots, and for each array parameter of the callee that its elements are in `js_objs_f` and `js_recs` again. Without these lines the next read of an element ends `insufficient.permission`.
 *   **A loop** states the permission lines, `js_objs0_f subset js_objs_f`, for each array that it reads or writes that its elements are in `js_objs_f` (and in `js_recs` for parameters), `x in js_objs_f` for each record variable that it assigns, and the frame. A loop that creates records also states that `js_readable_f` keeps its old members and holds `js_new`, or a new record cannot be read after the loop. The formula speaks about the elements at entry, so a loop that writes no element keeps `js_slot(a, k).js_el_ref == old(...)` by its frame line. After a loop that writes `f`, the values of `f` in writable objects, also in new ones, are known only from invariants.
 *   **D4 of the M3 design** (`modeledFields`) gets the element record types of parameters and variables as record types of the target. So `{ value: number }[]` beside a `{ value: number | null }` parameter is `UNSUPPORTED_TYPE`.
 *   **The alias walk of the M4 design** gets one more place, E, for all array elements. E starts with every record parameter. `a[e] = r` and a literal add the pairs of `r` to E; `x = a[e]` gives `x` the pairs of E and E itself; a call that can write elements adds its record arguments to E. So the walk never says that a read element differs from an object that it can be.
 
-Trials: `p.value = 1; return a[0].value;` is proved with the case `a[0] === p` and rejected without it (`N-record`, `N-record_false`); a read of an element's field without a field effect is rejected (`Y-read_false`). With the formula, a loop that writes each element's field keeps a record that is no element, and the claim without that condition, a write of another record and `assert false` in the body are rejected (`Y-w-loop*`, `Y-w-check_false`, 3 to 4 s); the same with a call is proved in 3 s and its false forms rejected in 10 to 14 s (`Y-w-call*`); two written arrays with a new record in each round take 14 to 16 s (`Y-w-two*`).
+Trials: `p.value = 1; return a[0].value;` is proved with the case `a[0] === p` and rejected without it (`N-record`, `N-record_false`); a read of an element's field without a field effect is rejected (`Y-read_false`). With the formula, a loop that writes each element's field keeps a record that is no element, and the claim without that condition, a write of another record and `assert false` in the body are rejected (`Y-w-loop*`, `Y-w-check_false`, 3 to 4 s); two written arrays with a new record in each round take 14 to 16 s (`Y-w-two*`). With the stops and one set form for the closure, two calls, a callee with only a record parameter, a new record given to a callee that builds `[p]`, and that callee itself are proved, and each false form and `assert false` are rejected (`Y-s-*`, `out-S.log`, `out-S2.log`), in 12 to 30 s on a loaded computer.
 
 ## Literals
 
@@ -483,7 +491,8 @@ The likely cause of the first row, not shown by a proof: with the pinned option 
 | A ghost set `js_writable` with the lower bound only | a true contract about a record that is no element is lost in a loop (the first run of `R3.py`, `out-Y2.log`) | rejected |
 | The set with both bounds, the upper one by `exists` or by a witness function | loop: out of memory (`Y-rloop`, `X1-rloop`); call: the prover crashes with `exists` (`Y-callup`) | rejected |
 | The formula as an `assert forall ... exists` at a call | out of memory (`Y-w-call`, first form) | rejected |
-| The formula in the check and the frame, the call check in a branch that ends | 3 to 16 s | chosen |
+| The call check in a branch that ends with `inhale false` and one `nd` for all checks | the second check is never reached: an undeclared write is accepted (found by the review) | rejected: false proof |
+| The formula in the check and the frame, one stop with its own variables for each call check | 3 to 30 s | chosen |
 
 **Not measured:** `smt.relevancy` other than 0 for the rejected forms. The options are the same for every run and the value 0 was set for `number` (M2 design), so a change would re-qualify every rule.
 
@@ -506,8 +515,8 @@ The likely cause of the first row, not shown by a proof: with the pinned option 
 
 | Area | Must show |
 |---|---|
-| Wrong translations | a length not tied to the array; `a[-0]` as another key than `a[0]`; a loop frame that names the written root's locations as unchanged; a callee header without the unchanged line; two representations of one array accepted; a fact with `<` for `<=`; a literal that reuses an old location |
-| Vacuity | for each true backend program, separate programs with `assert false` at its end, at the end of each loop body, in each branch, after each call and after each allocation; each is rejected. A contradiction inside a body or a branch is not seen at the end. A permission taken twice is accepted by Silicon and proves everything; one trial generator made that mistake. |
+| Wrong translations | two stops that share `nd` and `j`, with arrays of equal length (records); a length not tied to the array; `a[-0]` as another key than `a[0]`; a loop frame that names the written root's locations as unchanged; a callee header without the unchanged line; two representations of one array accepted; a fact with `<` for `<=`; a literal that reuses an old location |
+| Vacuity | for each true backend program, separate programs with `assert false` at its end, at the end of each loop body, in each branch, after each call and after each allocation; each is rejected. The part of a stop behind its `assert` is exempt: it ends there by design. A contradiction inside a body or a branch is not seen at the end. A permission taken twice is accepted by Silicon and proves everything; one trial generator made that mistake. |
 | Against Node | every element rule over indexes `0`, `-0`, `1`, `0.5`, `-1`, NaN, `Infinity`, `length - 1`, `length`; element values as for their types |
 | Facts | `index-facts.test.ts`, see "Prelude" |
 | Unit | each refused row of "Goal and scope"; D7 for parameters, variables and arguments; `contract_index`; each row of the two tables of "Effects"; programs of targets without arrays unchanged byte for byte |
@@ -543,6 +552,7 @@ The likely cause of the first row, not shown by a proof: with the pinned option 
 | `true-record` (records) | `(a: Cell[], p: Cell) p.value = 1n; return a[0]!.value;` write p.value, read a.value | ensures `(a[0] === p && result === 1n) \|\| (a[0] !== p && result === old(a[0].value))` | `PROVED` |
 | `false-record` (records) | the same | ensures `result === old(a[0].value)` | `VIOLATION` |
 | `false-element-field` (records) | `return a[0]!.value;` read a, and no field entry | ensures `a.length > 0` | `VIOLATION` / `EFFECT_VIOLATED` |
+| `false-two-calls` (records) | `w(a); w(b); return 0n;` with `w(x: Cell[])` requiring `x.length > 0` and doing `const c = x[0]!; c.value = c.value;`; write a.value, read b.value | requires `a.length === b.length && a.length > 0`; ensures `a.length > 0` | `VIOLATION` / `EFFECT_VIOLATED` |
 | `false-escape` (records) | `const o = { value: 1n }; a[0] = o; return 0n;` write a | ensures `a.length > 0` | `NOT_PROVED` (`record_escape`) |
 
 Further: the four or more real functions that the last step finds in the sources, with licence, by the procedure of `corpus/real-world.md`, each with its expected result fixed before its run.
@@ -581,7 +591,7 @@ Nothing in the spec is lowered by them. O3 of the first draft (`a[e]!`) is decid
 
 ## Changes to other documents
 
-`doc/viper-ts-m4-design.md` ("**`emit.ts` must never write**") and the header of `src/silver/emit.ts` get the exceptions of "What the emitter may write". The test at `tests/unit/emit.test.ts` that bans `while` in a program without a loop learns the stop of the records group.
+`doc/viper-ts-m4-design.md` ("**`emit.ts` must never write**") and the header of `src/silver/emit.ts` get the exceptions of "What the emitter may write". The test at `tests/unit/emit.test.ts` that bans `while` in a program without a loop learns the stop of the records group. That test and `tests/unit/strings-emit.test.ts` refuse `domain` and `axiom` outside the number and string preludes: an array example added to them strips the allowed preludes first, and the patterns stay as strict.
 
 `doc/viper-ts-design.md`: "Shared objects" names the set form for arrays; Alternative E is taken for arrays. `doc/support.md`: the accepted and refused forms, the index rule, the assumptions, the limits, and that no contract can speak about all elements (O1). `README.md`: the arrays row of the table and the plan line.
 
