@@ -17,6 +17,25 @@ const invariants = (statements: readonly Statement[]): Clause[] => statements.fl
 
 /** The first clause with a quantifier of the function, its loops and its callees. */
 export function quantifiedClause(fn: FunctionIr): Clause | undefined {
-  return [...fn.requires, ...fn.ensures, ...invariants(fn.body)].find(({ expression }) => quantifiersOf(expression).length > 0)
-    ?? fn.callees.map((callee) => quantifiedClause(callee.fn)).find((clause) => clause !== undefined);
+  const seen = new WeakMap<FunctionIr, Clause | null>();
+  const find = (current: FunctionIr): Clause | undefined => {
+    const cached = seen.get(current);
+    if (cached !== undefined) return cached ?? undefined;
+    const clause = [...current.requires, ...current.ensures, ...invariants(current.body)]
+      .find(({ expression }) => quantifiersOf(expression).length > 0);
+    if (clause !== undefined) {
+      seen.set(current, clause);
+      return clause;
+    }
+    for (const callee of current.callees) {
+      const found = find(callee.fn);
+      if (found !== undefined) {
+        seen.set(current, found);
+        return found;
+      }
+    }
+    seen.set(current, null);
+    return undefined;
+  };
+  return find(fn);
 }

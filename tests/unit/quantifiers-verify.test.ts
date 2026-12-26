@@ -10,6 +10,7 @@ import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { RunnerError, RunnerInput, RunnerRun } from "../../src/backend/runner.ts";
 import type { Clause, Expression, FunctionIr } from "../../src/lower/ir.ts";
+import { quantifiedClause } from "../../src/lower/quantifiers.ts";
 import { emitPrecondition, emitProgram } from "../../src/silver/emit.ts";
 import { stripNodes } from "../../src/silver/map.ts";
 import type { VerifyOptions } from "../../src/verify.ts";
@@ -170,4 +171,29 @@ test("no note where the witness gives a quantified precondition a key", LIMIT, a
   const [f] = targets;
   assert.equal(f!.status, "PROVED", JSON.stringify(f));
   assert.deepEqual(f!.diagnostics, []);
+});
+
+test("a shared callee's quantified clause is inspected once", () => {
+  const span = { file: "src/a.ts", startByte: 0, endByte: 1, startUtf16: 0, endUtf16: 1 };
+  const quantified: Clause = {
+    id: "ensures[0]", span,
+    expression: { kind: "quantifier", type: "boolean", quantifier: "forall", ranges: [], body: { kind: "literal", type: "boolean", value: true, span }, span },
+  };
+  const reads: number[] = [];
+  const layer = (depth: number): FunctionIr => {
+    const child = depth === 0 ? undefined : layer(depth - 1);
+    const fn = {
+      requires: [], ensures: depth === 0 ? [quantified] : [], body: [],
+      callees: child === undefined ? [] : [{ fn: child }, { fn: child }],
+    } as unknown as FunctionIr;
+    const index = reads.length;
+    reads.push(0);
+    return new Proxy(fn, { get(target, key, receiver) {
+      if (key === "callees") reads[index]!++;
+      return Reflect.get(target, key, receiver);
+    } });
+  };
+  const fn = layer(14);
+  assert.equal(quantifiedClause(fn), quantified);
+  assert.deepEqual(reads, [0, ...Array(14).fill(1)]);
 });
