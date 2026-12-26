@@ -54,7 +54,7 @@ export function ruleDigest({ id, capability, syntax, ecmascript, signatures, vip
     // The length is a number too.
     "scalar.string": id === "length-string" ? ["string.vpr", "length.vpr"] : ["string.vpr"],
   };
-  const files = preludes[capability] ?? (helper === null ? [] : ["bigint.vpr"]);
+  const files = preludes[capability] ?? (capability === "scalar.math" ? ["number.vpr", "math.vpr"] : undefined) ?? (helper === null ? [] : ["bigint.vpr"]);
   const prelude = files.length === 0 ? null : sha256(Buffer.concat(files.map((file) => read(`semantics/${file}`))));
   const definition = { id, capability, syntax, ecmascript, signatures, viper, helper, prelude };
   return sha256(Buffer.from(stableStringify(definition)));
@@ -87,6 +87,18 @@ const FOLDERS: Record<string, string[]> = {
   // A value is narrowed by === and !==.
   narrow: ["expressions/strict-equals", "expressions/strict-does-not-equals"],
   "length-string": ["types/string"],
+  "math-abs": ["built-ins/Math/abs"],
+  "math-sqrt": ["built-ins/Math/sqrt"],
+  "math-floor": ["built-ins/Math/floor"],
+  "math-ceil": ["built-ins/Math/ceil"],
+  "math-trunc": ["built-ins/Math/trunc"],
+  "math-round": ["built-ins/Math/round"],
+  "math-sign": ["built-ins/Math/sign"],
+  "math-max": ["built-ins/Math/max"],
+  "math-min": ["built-ins/Math/min"],
+  "math-constant": ["built-ins/Math/E", "built-ins/Math/LN10", "built-ins/Math/LN2", "built-ins/Math/LOG10E", "built-ins/Math/LOG2E", "built-ins/Math/PI", "built-ins/Math/SQRT1_2", "built-ins/Math/SQRT2"],
+  // The type of the result is that of what the function returns.
+  "inferred-result": ["statements/return"],
 };
 
 // The faults of control-faults.test.ts that each rule of loops and calls is linked to (M4 design "Rule coverage").
@@ -114,6 +126,17 @@ const STRING_CALLS = ["backend/string-values.test.ts", "a string that a call pas
 const STRING_RECORDS = ["backend/string-values.test.ts", "a new record holds the strings of Node"] as const;
 const TAGGED_CALLS = ["backend/tagged-values.test.ts", "a tagged value that a call passes and returns is the one of Node"] as const;
 const UNDEFINED = ["backend/tagged-values.test.ts", "undefined as a value is the one of Node"] as const;
+// The rules of Math: the value of Node, and a translation of each that Silicon refutes.
+const MATH_VALUES = ["backend/math.test.ts", "every function and constant of Math has the value of Node"] as const;
+const MATH_FAULTS: Record<string, string> = {
+  "math-abs-number": "a negation for abs", "math-sqrt-number": "a square root that rounds toward zero",
+  "math-floor-number": "floor toward plus infinity", "math-ceil-number": "ceil toward minus infinity",
+  "math-trunc-number": "floor for trunc", "math-round-number": "round as floor of x + 0.5",
+  "math-sign-number": "a sign that loses minus zero", "math-max-number": "max of the solver",
+  "math-min-number": "min of the solver", "math-constant-number": "another PI",
+};
+const INFERRED_VALUES = ["backend/inferred-result-values.test.ts", "a result of an inferred type is the one of Node"] as const;
+const INFERRED_FAULTS = ["backend/inferred-result-values.test.ts", "a wrong result of an inferred type is rejected"] as const;
 const VALUES_OF_NEW_TYPES: Record<string, readonly [string, string]> = {
   "literal-string": LITERALS, "equal-string": LITERALS, "not-equal-string": LITERALS,
   "conditional-string": PARAMETERS, "declare-string": PARAMETERS, "assign-string": PARAMETERS, "return-string": PARAMETERS,
@@ -133,6 +156,9 @@ const VALUES_OF_NEW_TYPES: Record<string, readonly [string, string]> = {
 export function references(rule: Rule) {
   const at = (file: string, test: string): Reference => ({ file: `tests/${file}`, test });
   const neighbor = [at("unit/subset.test.ts", `${rule.id}-neighbor`)];
+  const math = MATH_FAULTS[rule.id];
+  if (math !== undefined) return { differential: [at(...MATH_VALUES)], adversarial: [at("backend/math.test.ts", `Silicon rejects ${math}`)], unsupportedNeighbor: neighbor };
+  if (rule.id.startsWith("inferred-result-")) return { differential: [at(...INFERRED_VALUES)], adversarial: [at(...INFERRED_FAULTS)], unsupportedNeighbor: neighbor };
   const values = VALUES_OF_NEW_TYPES[rule.id];
   if (values !== undefined) return { differential: [at(...values)], adversarial: [at(...FAULTS_OF_NEW_TYPES)], unsupportedNeighbor: neighbor };
   const fault = RULES_OF_LOOPS_AND_CALLS[rule.id];
@@ -229,7 +255,8 @@ function evidenceGaps({ cases, files, qualification: { evidence } }: Inputs): st
 /** The entry of one rule, as the rules, the corpus and the recorded runs have it now. */
 export function entryOf(rule: Rule, found: Inputs): Entry {
   const { cases, test262, files: tree, qualification } = found;
-  const folders = (FOLDERS[rule.id] ?? FOLDERS[rule.id.replace(/-(boolean|number|record|string|tagged)$/, "")]!).map((folder) => `test/language/${folder}`);
+  const folders = (FOLDERS[rule.id] ?? FOLDERS[rule.id.replace(/-(bigint|boolean|number|record|string|tagged)$/, "")]!).map((folder) =>
+    folder.startsWith("built-ins/") ? `test/${folder}` : `test/language/${folder}`);
   const uses = cases.filter((one) => one.rules.includes(rule.id));
   const used = new Set(uses.map((one) => one.id));
   const files = test262.files.filter(({ file, cases }) =>

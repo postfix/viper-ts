@@ -923,7 +923,11 @@
         "return-string",
         "declare-tagged",
         "assign-tagged",
-        "return-tagged"
+        "return-tagged",
+        "inferred-result-bigint",
+        "inferred-result-boolean",
+        "inferred-result-number",
+        "inferred-result-string"
       ],
       "cases": [
         "reject-missing-return",
@@ -1075,7 +1079,17 @@
         "call-string",
         "call-tagged",
         "argument-string",
-        "argument-tagged"
+        "argument-tagged",
+        "math-abs-number",
+        "math-sqrt-number",
+        "math-floor-number",
+        "math-ceil-number",
+        "math-trunc-number",
+        "math-round-number",
+        "math-sign-number",
+        "math-max-number",
+        "math-min-number",
+        "math-constant-number"
       ],
       "cases": [
         "reject-call",

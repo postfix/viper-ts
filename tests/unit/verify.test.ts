@@ -247,6 +247,8 @@ const GATED = [
     source: "export function abs(x: string): string {\n  return x;\n}\n" },
   { closed: "scalar.tagged", by: "a type", reasonCode: "UNSUPPORTED_TYPE", ensures: [], at: "bigint | null",
     source: "export function abs(x: bigint | null): bigint | null {\n  return x;\n}\n" },
+  { closed: "scalar.math", by: "a rule", reasonCode: "UNSUPPORTED_SYNTAX", ensures: [], at: "Math.abs(x)",
+    source: "export function abs(x: number): number {\n  return Math.abs(x);\n}\n" },
 ] as const;
 
 for (const { closed, by, reasonCode, ensures, at, source } of GATED) {

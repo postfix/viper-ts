@@ -66,6 +66,13 @@ test('on a parameter: a clamp is proved, and a claim that NaN escapes is rejecte
 const WRONG: Record<string, [string, string, string]> = {
   'ceil toward minus infinity': ['ceil', '"fp.roundToIntegral RTP"', '"fp.roundToIntegral RTN"'],
   'max of the solver': ['max', '!js_num_eq(a, a) ? a : (!js_num_eq(b, b) ? b : (js_num_gt(a, b)', '!js_num_eq(a, a) ? b : (!js_num_eq(b, b) ? a : (js_num_gt(a, b)'],
+  'a negation for abs': ['abs', '"fp.abs"', '"fp.neg"'],
+  'a square root that rounds toward zero': ['sqrt', '"fp.sqrt RNE"', '"fp.sqrt RTZ"'],
+  'floor toward plus infinity': ['floor', '"fp.roundToIntegral RTN"', '"fp.roundToIntegral RTP"'],
+  'floor for trunc': ['trunc', 'js_math_negative(a) ? js_math_ceil(a) : js_math_floor(a)', 'js_math_floor(a)'],
+  'a sign that loses minus zero': ['sign', 'js_num(js_bits64(13830554455654793216)) : a)', 'js_num(js_bits64(13830554455654793216)) : js_num(js_bits64(0)))'],
+  'min of the solver': ['min', '!js_num_eq(a, a) ? a : (!js_num_eq(b, b) ? b : (js_num_lt(a, b)', '!js_num_eq(a, a) ? b : (!js_num_eq(b, b) ? a : (js_num_lt(a, b)'],
+  'another PI': ['constants', 'js_bits64(4614256656552045848)', 'js_bits64(4614256656552045849)'],
   'round as floor of x + 0.5': ['round',
     'js_num_gt(js_num_sub(js_math_ceil(a), js_num(js_bits64(4602678819172646912))), a) ? js_num_sub(js_math_ceil(a), js_num(js_bits64(4607182418800017408))) : js_math_ceil(a)',
     'js_math_floor(js_num_add(a, js_num(js_bits64(4602678819172646912))))'],

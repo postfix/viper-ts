@@ -131,6 +131,20 @@ const COVERAGE: [string, string | null, string, string][] = [
   ['add-assign-string', '+=', 'true-string-concat', 'false-string-concat'],
   ['read-field-tagged', null, 'true-tagged-field', 'false-tagged-field'],
   ['write-field-tagged', null, 'true-tagged-field', 'false-tagged-field'],
+  ['inferred-result-bigint', null, 'true-inferred-result', 'false-inferred-result'],
+  ['inferred-result-boolean', null, 'true-inferred-result', 'false-inferred-result'],
+  ['inferred-result-number', null, 'true-inferred-result', 'false-inferred-result'],
+  ['inferred-result-string', null, 'true-inferred-result', 'false-inferred-result'],
+  ['math-abs-number', 'Math.abs', 'true-math-abs-sign', 'false-math-abs'],
+  ['math-sqrt-number', 'Math.sqrt', 'true-math-sqrt-constant', 'false-math-sqrt'],
+  ['math-floor-number', 'Math.floor', 'true-math-rounding', 'false-math-floor'],
+  ['math-ceil-number', 'Math.ceil', 'true-math-rounding', 'false-math-ceil'],
+  ['math-trunc-number', 'Math.trunc', 'true-math-rounding', 'false-math-trunc'],
+  ['math-round-number', 'Math.round', 'true-math-rounding', 'false-math-round'],
+  ['math-sign-number', 'Math.sign', 'true-math-abs-sign', 'false-math-sign'],
+  ['math-max-number', 'Math.max', 'true-math-max-min', 'false-math-max'],
+  ['math-min-number', 'Math.min', 'true-math-max-min', 'false-math-min'],
+  ['math-constant-number', 'Math.constant', 'true-math-sqrt-constant', 'false-math-constant'],
 ];
 // The rules that no signature selects: those of the statements, fields written, literals of objects and calls.
 const STATEMENT_RULES = ['declare', 'declare-boolean', 'declare-number', 'declare-record', 'assign', 'assign-boolean', 'assign-number',
@@ -138,6 +152,7 @@ const STATEMENT_RULES = ['declare', 'declare-boolean', 'declare-number', 'declar
   'allocate-record', 'initial-field', 'initial-field-boolean', 'initial-field-number', 'while', 'for', 'call', 'call-boolean', 'call-number',
   'argument', 'argument-boolean', 'argument-number', 'argument-record', 'import-function',
   'increment', 'increment-number', 'decrement', 'decrement-number', 'add-assign', 'add-assign-number', 'subtract-assign', 'subtract-assign-number', 'multiply-assign', 'multiply-assign-number', 'divide-assign', 'divide-assign-number', 'remainder-assign', 'and-assign', 'or-assign',
+  'inferred-result-bigint', 'inferred-result-boolean', 'inferred-result-number', 'inferred-result-string', 'math-constant-number',
   'declare-string', 'assign-string', 'return-string', 'call-string', 'write-field-string', 'literal-null',
   'literal-undefined', 'equal-tagged', 'not-equal-tagged', 'conditional-tagged', 'declare-tagged', 'assign-tagged',
   'return-tagged', 'call-tagged', 'wrap-tagged', 'narrow', 'argument-string', 'argument-tagged',
@@ -188,6 +203,8 @@ test('each rule ID has one operand representation', () => {
 // SPEC-DRAFT section 5: a rule needs the capability of its representation. Those listed here need another one.
 const HEAP = ['heap.record', 'a field of an object: the object needs the capability of records, and the type of the value its own'] as const;
 const CALL = ['call.closed', 'a call or an argument: the construct is that of calls, and the type of the value needs its own'] as const;
+const MATH = ['scalar.math', 'a function or constant of Math: the construct has its own capability'] as const;
+const INFERRED = ['function.inferred-result', 'a result type that is not written: the construct has its own capability'] as const;
 const OTHER_CAPABILITY: Record<string, readonly [capability: string, reason: string]> = {
   'read-field': HEAP, 'read-field-boolean': HEAP, 'read-field-number': HEAP,
   'write-field': HEAP, 'write-field-boolean': HEAP, 'write-field-number': HEAP,
@@ -195,6 +212,20 @@ const OTHER_CAPABILITY: Record<string, readonly [capability: string, reason: str
   call: CALL, 'call-boolean': CALL, 'call-number': CALL,
   argument: CALL, 'argument-boolean': CALL, 'argument-number': CALL, 'argument-record': CALL,
   'import-function': CALL,
+  'inferred-result-bigint': INFERRED,
+  'inferred-result-boolean': INFERRED,
+  'inferred-result-number': INFERRED,
+  'inferred-result-string': INFERRED,
+  'math-abs-number': MATH,
+  'math-sqrt-number': MATH,
+  'math-floor-number': MATH,
+  'math-ceil-number': MATH,
+  'math-trunc-number': MATH,
+  'math-round-number': MATH,
+  'math-sign-number': MATH,
+  'math-max-number': MATH,
+  'math-min-number': MATH,
+  'math-constant-number': MATH,
   'read-field-string': HEAP, 'write-field-string': HEAP, 'initial-field-string': HEAP,
   'read-field-tagged': HEAP, 'write-field-tagged': HEAP, 'initial-field-tagged': HEAP,
   'call-string': CALL, 'call-tagged': CALL, 'argument-string': CALL, 'argument-tagged': CALL,
@@ -228,7 +259,8 @@ test('rules.json has the rules of the coverage table, with their cases and forms
     const statement = STATEMENT_RULES.includes(id);
     assert.equal(rule.viper === null, statement, id);
     assert.equal(rule.signatures.length === 0, statement, id);
-    assert.equal(rule.helper, id === 'divide' ? 'js_bigint_div' : id === 'remainder' ? 'js_bigint_mod' : null, id);
+    const math = /^math-(trunc|round|sign|max|min)-number$/.exec(id)?.[1];
+    assert.equal(rule.helper, id === 'divide' ? 'js_bigint_div' : id === 'remainder' ? 'js_bigint_mod' : math ? `js_math_${math}` : null, id);
   }
 });
 
@@ -657,9 +689,31 @@ Object.assign(NEIGHBORS, {
   'write-field-tagged': texts('a.v ??= 1n; return a.s;'),
 });
 
+// A function of one number, and one without a written result type.
+const math = (body: string, result = 'number') => `export function f(x: number, y: number): ${result} {\n${body}\n}\n`;
+const unwritten = (body: string) => `export function f(x: bigint, y: boolean) {\n${body}\n}\n`;
+
+Object.assign(NEIGHBORS, {
+  'inferred-result-bigint': unwritten('if (y) return x; return y;'),
+  'inferred-result-boolean': unwritten('if (y) return y; return x;'),
+  'inferred-result-number': unwritten('if (y) return 1; return x;'),
+  'inferred-result-string': unwritten('if (y) return "a"; return null;'),
+  'math-abs-number': math('return Math["abs"](x);'),
+  'math-sqrt-number': math('return Math.cbrt(x);'),
+  'math-floor-number': math('const f = Math.floor; return x;'),
+  'math-ceil-number': math('return Math?.ceil(x);'),
+  'math-trunc-number': math('const { trunc } = Math; return x;'),
+  'math-round-number': math('return Math.fround(x);'),
+  'math-sign-number': math('return Math.sign(...[x]);'),
+  'math-max-number': math('return Math.max(x, ...[y]);'),
+  'math-min-number': math('return Math.hypot(x, y);'),
+  'math-constant-number': math('return Math["PI"];'),
+});
+
 const TYPE_NEIGHBORS = ['literal-boolean', 'not', 'and', 'or', 'conditional', 'conditional-boolean', 'literal-bigint', 'less', 'less-equal', 'greater', 'greater-equal',
   'conditional-record', 'initial-field-boolean', 'initial-field-number', 'conditional-number', 'add-number', 'divide-number', 'less-number', 'less-equal-number', 'greater-number', 'greater-equal-number',
-  'conditional-string', 'conditional-tagged', 'wrap-tagged', 'add-string'];
+  'conditional-string', 'conditional-tagged', 'wrap-tagged', 'add-string',
+  'inferred-result-bigint', 'inferred-result-boolean', 'inferred-result-number', 'inferred-result-string'];
 
 for (const { id } of rulesFile().rules) {
   test(`${id}-neighbor`, LIMIT, async () => {

@@ -10,7 +10,7 @@ import { loadSchema } from "../../src/json.ts";
 import { reviewHash, testedHash, treeHashes } from "./helpers/content.ts";
 import { entryOf, expectedCorpus, inputs, linkedOf, read, REQUIRED_RUNS, ruleDigest, type Inputs } from "./helpers/qualification.ts";
 
-const CAPABILITIES = ["scalar.bool", "scalar.bigint", "scalar.number", "scalar.string", "scalar.tagged", "heap.record", "control.loop", "call.closed"];
+const CAPABILITIES = ["scalar.bool", "scalar.bigint", "scalar.number", "scalar.string", "scalar.tagged", "heap.record", "control.loop", "call.closed", "function.inferred-result", "scalar.math"];
 const committed = inputs();
 const lock = JSON.parse(read("toolchain.lock.json").toString());
 
