@@ -192,6 +192,7 @@ test('a program with % has one function without a body, js_num_rem, and no other
     const withBody = [...program.text.matchAll(/^(?:method|function) (\w+)\(.*\n(?: .*\n)*\{\n/gm)].map((found) => found[1]);
     assert.deepEqual(declared.filter((name) => !withBody.includes(name)),
       program.text.includes('js_num_rem(') ? ['js_num_rem'] : []);
+    assert.ok(!program.members.includes('js_num_rem'));
     assert.doesNotMatch(program.text, /\b(assume|inhale|exhale|axiom|predicate|while)\b/);
   }
   assert.match(emitProgram(fn!).text, /^function js_num_rem\(/m);

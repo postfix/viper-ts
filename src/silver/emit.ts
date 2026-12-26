@@ -22,7 +22,7 @@ import { listObligations, type Listed, type Site } from './obligations.ts';
 export interface Program extends Mapped {
   // A callee's header also says which callee it is.
   headers: { name: string; line: number; callee?: number }[];
-  /** Every method and function in the program. */
+  /** Every method and function with a body, which the runner reports as checked. */
   members: string[];
 }
 
@@ -946,7 +946,7 @@ class Writer {
     const prefix = (this.usesNumber || this.usesLength ? `${PRELUDE}\n` : '')
       + (this.usesString || this.usesLength ? `${STRING_PRELUDE}\n` : '') + (this.usesLength ? `${LENGTH_PRELUDE}\n` : '')
       + (this.usesMath ? `${MATH_PRELUDE}\n` : '') + (this.usesBits ? `${BITS_PRELUDE}\n` : '') + (this.usesRemainder ? `${REMAINDER_PRELUDE}\n` : '') + used.map(([, text]) => `${text}\n`).join('') + this.fields;
-    const members = [...used.map(([name]) => name), method];
+    const members = [...used.map(([name]) => name).filter((name) => name !== 'js_num_rem'), method];
     if (prefix.length + this.text.length > this.limit) throw new ProgramLimitError(this.limit);
 
     const lines: (Origin | undefined)[] = [];
