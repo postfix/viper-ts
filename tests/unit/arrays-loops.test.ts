@@ -72,6 +72,21 @@ test('subtractions that become insertion-sort indexes have checked key facts', L
   assert.equal(facts.length, 3, body);
 });
 
+test('a lazy conditional index keeps the offset fact in its selected branch', LIMIT, async () => {
+  const { body } = await programOf(`export function f(a: bigint[], b: number[], flag: boolean, i: number): bigint {
+    return a[flag ? i - 1 : b[0]!]!;
+  }`, ['r a.[]', 'r b.[]'], 0);
+  assert.match(body, /if \(v\d+_flag\) \{\n +assert js_ix_literal\(1\) && js_ix_sub\(v\d+_i, 1\)\n +t\d+ := js_num_sub\(v\d+_i,/);
+});
+
+test('an eager conditional index keeps both offset facts', LIMIT, async () => {
+  const { body } = await programOf(`export function f(a: bigint[], flag: boolean, i: number): bigint {
+    return a[flag ? i - 1 : i + 1]!;
+  }`, ['r a.[]'], 0);
+  assert.match(body, /js_ix_literal\(1\) && js_ix_sub\(v\d+_i, 1\)/);
+  assert.match(body, /js_ix_literal\(1\) && js_ix_add\(v\d+_i, 1\)/);
+});
+
 test('a number that gets any other value is no counter, and neither is a parameter', LIMIT, async () => {
   for (const update of ['i = i * 2', 'i = i + n', 'i = n', 'i = i + 0.5', 'i = 1 - i']) {
     const { body, obligations } = await programOf(`export function f(a: bigint[], n: number): bigint {

@@ -88,6 +88,16 @@ function reachingIndex(fn: FunctionIr, body: readonly Statement[]): {
     });
     return found;
   };
+  const selectedAssignmentsOf = (e: Expression, temporaries: TemporaryAssignments): Set<Assign> => {
+    if (e.kind === 'variable' && e.variable.kind === 'temporary') {
+      return new Set(temporaries.get(e.variable.index));
+    }
+    if (e.kind !== 'conditional') return new Set();
+    return new Set([
+      ...selectedAssignmentsOf(e.whenTrue, temporaries),
+      ...selectedAssignmentsOf(e.whenFalse, temporaries),
+    ]);
+  };
   const reach = (e: unknown, temporaries: Temporaries) => variablesOf(e, temporaries).forEach((variable) => reaches.add(variable));
   let resultIndexes = false;
   // What has to have a key at a node: an element index or a quantifier term.
@@ -146,7 +156,8 @@ function reachingIndex(fn: FunctionIr, body: readonly Statement[]): {
           const from = variablesOf(s.value, temporaries);
           if (s.variable.kind === 'temporary') {
             temporaries.set(s.variable.index, from);
-            assignments.set(s.variable.index, new Set([s]));
+            const selected = selectedAssignmentsOf(s.value, assignments);
+            assignments.set(s.variable.index, selected.size > 0 ? selected : new Set([s]));
           } else assigns.push({ to: s.variable, from, temporaries: assignmentsOf(s.value, assignments) });
         } else if (s.kind === 'write') reach(s.value, temporaries);
         else if (s.kind === 'write-element') reach([s.index, s.value], temporaries);
