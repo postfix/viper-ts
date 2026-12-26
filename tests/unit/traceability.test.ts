@@ -55,8 +55,17 @@ test("a generated test name is found only for a value that the file or the rules
 });
 
 test("a requirement that the design lists as not built needs open", () => {
-  assert.match(changed((copy) => delete entry(copy, "R-SEM-03").open), /R-SEM-03: the design lists it as not built, and it has no open/);
-  assert.match(changed((copy) => (copy.design = copy.design.replace("| R-SEM-03:", "| R-SRC-01, R-SEM-03:"))), /R-SRC-01: the design lists/);
+  const row = "|---|---|\n";
+  const listed = (copy: Parameters<Parameters<typeof changed>[0]>[0], ids: string) => {
+    const at = copy.design.indexOf(row, copy.design.indexOf("These parts are not built as the spec says yet:")) + row.length;
+    copy.design = `${copy.design.slice(0, at)}| ${ids}: a part | It is refused. |\n${copy.design.slice(at)}`;
+  };
+  assert.match(changed((copy) => listed(copy, "R-SEM-03")), /R-SEM-03: the design lists it as not built, and it has no open/);
+  assert.match(changed((copy) => listed(copy, "R-SRC-01, R-SEM-03")), /R-SRC-01: the design lists/);
+  assert.equal(changed((copy) => {
+    listed(copy, "R-SEM-03");
+    entry(copy, "R-SEM-03").open = "A part is refused.";
+  }), "");
   assert.match(changed((copy) => (copy.design = "no table")), /the design has no table/);
 });
 

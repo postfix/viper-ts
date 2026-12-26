@@ -831,8 +831,7 @@
           "file": "tests/unit/receipt.test.ts",
           "test": "each assumption has its source and origin, and the claim is conditional on external callers"
         }
-      ],
-      "open": "Refused in v1 and planned for M5: === on strings and on tagged values, because both types are refused."
+      ]
     },
     {
       "id": "R-SEM-04",
