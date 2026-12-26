@@ -211,6 +211,8 @@ test("the digest of a rule has the Viper files of its capability, and a helper i
   assert.deepEqual(texts.get("shift-left"), ["bigint-shift.vpr"]);
   assert.deepEqual(texts.get("power"), ["power.vpr"]);
   assert.deepEqual(texts.get("bit-not"), []);
+  assert.deepEqual(texts.get("read-element"), ["number.vpr", "string.vpr", "length.vpr", "math.vpr", "array.vpr", "index.vpr", "element.vpr"]);
+  assert.deepEqual(preludeFiles({ ...all.find(({ id }) => id === "power")!, id: "forall", capability: "contract.quantifier" as Rule["capability"], helper: null }), ["quantifier.vpr"]);
   const rule = all.find(({ id }) => id === "power")!;
   assert.throws(() => preludeFiles({ ...rule, helper: "js_not_there" }), /js_not_there/);
   assert.throws(() => preludeFiles({ ...rule, capability: "scalar.not-there" as Rule["capability"] }), /scalar\.not-there/);

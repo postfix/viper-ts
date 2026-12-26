@@ -132,11 +132,12 @@ const TYPES = [
 ];
 
 test('the cases cover every statement rule', () => {
-  const { rules } = JSON.parse(readFileSync(new URL('../../semantics/rules.json', import.meta.url), 'utf8'));
+  const rules = ['rules', 'rules-closed'].flatMap((file) => (JSON.parse(readFileSync(new URL(`../../semantics/${file}.json`, import.meta.url), 'utf8')) as { rules: { id: string; signatures: unknown[]; capability: string; representation: string | null }[] }).rules);
   // The rules of loops and calls have their cases in control-values.test.ts.
   const statements: { id: string; representation: string | null }[] = rules.filter(
     (r: { signatures: unknown[]; capability: string; representation: string | null }) =>
       r.signatures.length === 0 && r.capability !== 'control.loop' && r.capability !== 'call.closed' &&
+      !['function.value', 'scalar.number-bits', 'scalar.number-shift', 'scalar.bigint-bits', 'scalar.number-remainder', 'scalar.bigint-power', 'scalar.builtins', 'heap.array', 'contract.quantifier'].includes(r.capability) &&
       // Those of strings and tagged values are proved in string-values.test.ts and tagged-values.test.ts.
       r.representation !== 'string' && r.representation !== 'tagged' &&
       // Those of Math, of result types that are not written and of module constants have their own tests.

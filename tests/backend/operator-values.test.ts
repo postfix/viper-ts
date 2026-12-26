@@ -16,9 +16,9 @@ const LIMIT = { timeout: 900_000 };
 const why = (got: RunnerRun) => got.log.toString() + JSON.stringify(got.result?.errors.slice(0, 5));
 
 interface Rule { id: string; capability: string; syntax: string; viper: string | null; signatures: { operands: string[] }[] }
-const closed = (JSON.parse(readFileSync(new URL('../../semantics/rules-closed.json', import.meta.url), 'utf8')) as { rules: Rule[] }).rules;
+const loadedRules = ['rules', 'rules-closed'].flatMap((file) => (JSON.parse(readFileSync(new URL(`../../semantics/${file}.json`, import.meta.url), 'utf8')) as { rules: Rule[] }).rules);
 const CAPABILITIES = ['scalar.number-remainder', 'scalar.number-bits', 'scalar.number-shift'];
-const RULES = closed.filter((rule) => CAPABILITIES.includes(rule.capability));
+const RULES = loadedRules.filter((rule) => CAPABILITIES.includes(rule.capability));
 const OPERATORS = RULES.filter((rule) => rule.viper !== null);
 const UPDATES = RULES.filter((rule) => rule.viper === null);
 

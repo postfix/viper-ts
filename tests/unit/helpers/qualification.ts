@@ -53,6 +53,8 @@ const PRELUDES: Partial<Record<string, string[]>> = {
   "scalar.number": ["number.vpr"], "scalar.tagged": ["tagged.vpr"], "scalar.string": ["string.vpr"],
   "scalar.math": ["number.vpr", "math.vpr"], "scalar.number-bits": ["number.vpr", "bits.vpr"],
   "scalar.number-shift": ["number.vpr", "bits.vpr"], "scalar.number-remainder": ["number.vpr", "remainder.vpr"],
+  "heap.array": ["number.vpr", "string.vpr", "length.vpr", "math.vpr", "array.vpr", "index.vpr", "element.vpr"],
+  "contract.quantifier": ["quantifier.vpr"],
 };
 // For these capabilities only a rule with a helper calls something of a file.
 const HELPER_FILES: Partial<Record<string, string>> = {
