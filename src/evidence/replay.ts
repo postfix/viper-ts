@@ -10,6 +10,7 @@ import {
   type ExportDeclaration, type FunctionDeclaration, type ImportDeclaration, type MetaProperty, type NamedExports, type NamedImports, type Node,
   type SourceFile, type StringLiteral,
 } from "typescript/ast";
+import { statementOf, type FunctionNode } from "../frontend/functions.ts";
 import { serverFS, type FileSystemCallbacks } from "typescript/fs";
 import { clientOptions, type CompilerStart } from "../confine.ts";
 import { argumentsOf, clauseValue, isDivisionByZero, OutOfWork, resultOf, Work } from "../evaluate.ts";
@@ -102,10 +103,12 @@ const exportsName = ({ statements }: SourceFile, name: string) => statements.som
 
 // The first name under which the source exports the target, without the exports that only name its type.
 // `target` is the one declaration of `symbol` in its file.
-function exportOf(target: FunctionDeclaration, symbol: string): string | undefined {
+function exportOf(target: FunctionNode, symbol: string): string | undefined {
+  // The statement that makes the function, which also has its export.
+  const own = statementOf(target) as FunctionDeclaration;
   for (const statement of target.getSourceFile().statements) {
-    if (statement.pos === target.pos) {
-      const flags = target.modifierFlags;
+    if (statement.pos === own.pos) {
+      const flags = own.modifierFlags;
       if (flags & ModifierFlags.Export) return flags & ModifierFlags.Default ? "default" : symbol;
     } else if (statement.kind === SyntaxKind.ExportDeclaration && !(statement as ExportDeclaration).isTypeOnly &&
       // A re-export names what another file declares.

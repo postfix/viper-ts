@@ -6,11 +6,12 @@ import { otherUndefineds, undefinedIsHidden } from './global-undefined.ts';
 import { libraryMaths, MATH_CONSTANTS, MATH_FUNCTIONS, mathIsHidden, refusedCall } from './math.ts';
 import {
   NodeFlags, SyntaxKind, type BinaryExpression, type Block, type CallExpression, type ConditionalExpression, type ExpressionStatement,
-  type FunctionDeclaration, type Identifier, type IfStatement, type Node, type ObjectLiteralExpression, type ParenthesizedExpression,
+  type ArrowFunction, type Expression, type FunctionDeclaration, type Identifier, type IfStatement, type Node, type ObjectLiteralExpression, type ParenthesizedExpression,
   type PrefixUnaryExpression, type StringLiteral, type PropertyAccessExpression, type PropertyAssignment, type ReturnStatement,
   type ShorthandPropertyAssignment, type SourceFile, type Statement, type TypeNode, type VariableStatement,
   type ForStatement, type VariableDeclarationList, type WhileStatement,
 } from 'typescript/ast';
+import { declaratorOf, functionValue, isDefaultExport, isValue, WRITTEN_TYPE, type FunctionNode } from './functions.ts';
 import type { SourcePosition } from '../evidence/receipt.ts';
 import { ruleFor, ruleOn, rules, updateOf, type Update } from '../lower/lower.ts';
 import { MAX_RECORD_FIELDS, MAX_RECORD_PARAMETERS, type ValueType, baseOf, isTagged, type Nullish, type ScalarType } from '../values.ts';
@@ -1081,15 +1082,7 @@ async function checkStatement(walk: Walk, node: Statement, scope: Scope, depth: 
     case SyntaxKind.ReturnStatement: {
       const { expression } = node as ReturnStatement;
       only(walk, node, [expression]);
-      // Without a written type, the value names the rule of the return.
-      const inferred = walk.returned && expression && walk.inLoop === 0 ? typeOf(walk, expression, scope, depth) : undefined;
-      if (inferred) walk.returned!.push(inferred);
-      else if (walk.returned && expression) walk.untypedReturn = true;
-      useOn(walk, 'return', walk.returned ? inferred : walk.returnType, node);
-      if (walk.inLoop > 0) return walk.reject(node, 'return is not supported inside a loop');
-      if (!expression) return walk.reject(node, 'return needs a value');
-      if (walk.returned) return;
-      return checkValue(walk, expression, scope, depth, walk.returnType);
+      return returnOf(walk, expression, node, scope, depth);
     }
     case SyntaxKind.ExpressionStatement: {
       // The only expression statements are calls, assignments and updates of a variable and of a field.
@@ -1114,6 +1107,19 @@ async function checkStatement(walk: Walk, node: Statement, scope: Scope, depth: 
   }
 }
 
+// A `return` of `expression` at `node`: a statement, or the expression body of an arrow function.
+function returnOf(walk: Walk, expression: Expression | undefined, node: Node, scope: Scope, depth: number): void {
+  // Without a written type, the value names the rule of the return.
+  const inferred = walk.returned && expression && walk.inLoop === 0 ? typeOf(walk, expression, scope, depth) : undefined;
+  if (inferred) walk.returned!.push(inferred);
+  else if (walk.returned && expression) walk.untypedReturn = true;
+  useOn(walk, 'return', walk.returned ? inferred : walk.returnType, node);
+  if (walk.inLoop > 0) return walk.reject(node, 'return is not supported inside a loop');
+  if (!expression) return walk.reject(node, 'return needs a value');
+  if (walk.returned) return;
+  return checkValue(walk, expression, scope, depth, walk.returnType);
+}
+
 // Counts levels as checkStatement does, so that no code within the limit goes unread.
 function returns(statements: Iterable<Statement>, depth = 0): boolean {
   return [...statements].some((node) => {
@@ -1134,12 +1140,14 @@ export interface Extensions {
   inferResult?: boolean;
   /** Module constants. verify always asks, so that the refusal of a closed gate names it. */
   constants?: boolean;
+  /** Whether a file with function values counts as closed. verify says so while their gate is open. */
+  functionValues?: boolean;
 }
 
 export const UNWRITTEN = 'the result type must be written';
 
 export async function checkFunction(
-  file: SourceFile, fn: FunctionDeclaration, checker: Checker,
+  file: SourceFile, fn: FunctionNode, checker: Checker,
   contract: { effects: readonly { root: string; field: string }[]; invariants: readonly Pick<InvariantEntry, 'loop' | 'clauses'>[] },
   // `position` is needed for a function with a loop.
   target: Pick<ProjectTarget, 'readable' | 'printsSeparatedLiterals' | 'runsAsScript' | 'runsAsCommonJs' | 'packageOf'> &
@@ -1177,7 +1185,7 @@ export async function checkFunction(
     otherUndefineds: await otherUndefineds(checker, fn),
     // `Math` is looked up also while its gate is closed, so that the refusal can name the gate.
     maths: target.isLibrary ? await libraryMaths(checker, target.isLibrary, fn) : new Map(),
-    constants: extensions.constants ? await target.constants!() : new Map(),
+    constants: extensions.constants ? await target.constants!(extensions.functionValues ?? true) : new Map(),
     reject: reject(1, 'UNSUPPORTED_SYNTAX'),
     rejectName: reject(2, 'UNSUPPORTED_SYNTAX'),
     rejectType: reject(3, 'UNSUPPORTED_TYPE'),
@@ -1220,7 +1228,9 @@ export async function checkFunction(
     typed: place,
     brought: [],
     declaresFunction: (name) => file.statements.some((statement) =>
-      statement.kind === SyntaxKind.FunctionDeclaration && (statement as FunctionDeclaration).name?.text === name),
+      (statement.kind === SyntaxKind.FunctionDeclaration && (statement as FunctionDeclaration).name?.text === name) ||
+      (statement.kind === SyntaxKind.VariableStatement && (statement as VariableStatement).declarationList.declarations.some(
+        (declarator) => functionValue(declarator) !== undefined && (declarator.name as Identifier).text === name))),
     inLoop: 0,
     loops: [],
     scopedLoops: contract.invariants.filter(({ clauses }) => clauses.length > 0).length,
@@ -1238,9 +1248,17 @@ export async function checkFunction(
     found.push({ check: 1, reasonCode: 'UNSUPPORTED_SYNTAX', message, range });
   }
 
-  const { modifiers, name, parameters, type, body } = fn;
-  const exports = [...modifiers ?? []].filter((modifier) => modifier.kind === SyntaxKind.ExportKeyword);
-  only(walk, fn, [...exports, name, ...parameters, type, body]);
+  const { modifiers, parameters, type, body } = fn;
+  // Of a function expression, its own name; of an arrow function, none.
+  const name = (fn as FunctionDeclaration).name;
+  const exports = [...modifiers ?? []].filter((modifier) => modifier.kind === SyntaxKind.ExportKeyword
+    || (isDefaultExport(fn) && modifier.kind === SyntaxKind.DefaultKeyword));
+  only(walk, fn, [...exports, name, ...parameters, type, (fn as ArrowFunction).equalsGreaterThanToken, body]);
+  if (isValue(fn)) {
+    const declarator = declaratorOf(fn);
+    if (declarator.type || declarator.exclamationToken) walk.reject(declarator.name, WRITTEN_TYPE);
+  }
+  if (isValue(fn) || isDefaultExport(fn)) walk.used.add('function-value', fn);
   const scope: Scope = { variables: new Map() };
   const signature: { name: string; type: ExpressionType; literals?: readonly string[]; nullable?: readonly Nullish[] }[] = [];
   const records = new Map<string, RecordType>();
@@ -1289,7 +1307,10 @@ export async function checkFunction(
     }
   } else if (extensions.inferResult && body) walk.returned = [];
   else walk.rejectType(fn, UNWRITTEN);
-  if (body) {
+  if (body && body.kind !== SyntaxKind.Block) {
+    // An arrow function with an expression is the function with `return` of it, which cannot miss a return.
+    returnOf(walk, body as Expression, body, scope, 0);
+  } else if (body) {
     only(walk, body, (body as Block).statements);
     await checkList(walk, (body as Block).statements, scope, 0);
     // Not left to the compiler, which accepts `{ if (true) { return x; } }`.

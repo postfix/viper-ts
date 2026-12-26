@@ -16,6 +16,7 @@ import type { Diagnostic, Receipt, SourcePosition } from "../evidence/receipt.ts
 import type { SnapshotContents } from "../evidence/bundle.ts";
 import type { ReplayModules } from "../evidence/container.ts";
 import { constantStatement, holdsObject, literalOf, statementOfClosed, type ConstantUse } from "./constants.ts";
+import { declaratorOf, functionValue, isValue, nameOf, type FunctionNode } from "./functions.ts";
 import type { CalleeName } from "./calls.ts";
 import { fileListDigest, sha256 } from "../hash.ts";
 import { stableStringify } from "../json.ts";
@@ -66,7 +67,7 @@ export interface ProjectTarget {
   symbol: string;
   // The file as the contract writes it, which can differ from node.getSourceFile().fileName through a link.
   relativePath: string;
-  node: FunctionDeclaration;
+  node: FunctionNode;
   // Valid until close(). Every use belongs inside OpenProject.analyze().
   checker: Checker;
   sourceSha256: string;
@@ -92,15 +93,15 @@ export interface ProjectTarget {
   mathChange(): Promise<{ file: string; line: number } | undefined>;
   // By the position of its name, each identifier of the function that names a variable of the own file: the
   // constant, or why it is none. Inside analyze().
-  constants(): Promise<ReadonlyMap<number, ConstantUse>>;
+  constants(functionValues?: boolean): Promise<ReadonlyMap<number, ConstantUse>>;
   // What each of the names means for a clause at `at`, a node of the function's file, when it is a variable of a
   // module: the constant, or why it is none. Inside analyze().
-  constantsNamed(names: readonly string[], at: Node): Promise<ReadonlyMap<string, ConstantUse>>;
+  constantsNamed(names: readonly string[], at: Node, functionValues?: boolean): Promise<ReadonlyMap<string, ConstantUse>>;
   /**
    * Why a file of an import cycle can call a function of one of these files before the file of a constant has
    * run (design "Value at the time of the call"), or nothing.
    */
-  calledEarly(files: readonly string[]): Promise<string | undefined>;
+  calledEarly(files: readonly string[], functionValues?: boolean): Promise<string | undefined>;
   // The compile target is missing or below ES2021: see numberLiteralProblem.
   printsSeparatedLiterals: boolean;
 }
@@ -1404,8 +1405,17 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
       throw new ProjectError("UNSUPPORTED_SYNTAX", `${file}: ${why}`);
     }
     const source = (await own.program.getSourceFile(name))!;
-    const found = source.statements.filter((statement): statement is FunctionDeclaration =>
-      statement.kind === SyntaxKind.FunctionDeclaration && (statement as FunctionDeclaration).name?.text === symbol);
+    // Function declarations, and function values (design "Functions that a `const` holds").
+    const found = source.statements.flatMap((statement): FunctionNode[] => {
+      if (statement.kind === SyntaxKind.FunctionDeclaration) {
+        return (statement as FunctionDeclaration).name?.text === symbol ? [statement as FunctionDeclaration] : [];
+      }
+      if (statement.kind !== SyntaxKind.VariableStatement) return [];
+      return (statement as VariableStatement).declarationList.declarations.flatMap((declarator) => {
+        const value = functionValue(declarator);
+        return value && (declarator.name as Identifier).text === symbol ? [value] : [];
+      });
+    });
     const node = found[0];
     // A namespace or class of the same name merges with the function: no part stands for the whole.
     // `declare module "name"` and `declare global` add to something else.
@@ -1436,7 +1446,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
       throw new ProjectError("SOURCE_CHANGED", `${file}: the compiler's name of the file has other contents`);
     }
     const position = (of: Node) => snapshot.position(held, of.getStart(source), of.end);
-    const span = position(node);
+    const span = position(isValue(node) ? declaratorOf(node) : node);
     const refuse = (reasonCode: ProjectReasonCode, why: string) =>
       new ProjectError(reasonCode, `${file}: ${why}`, { found: { sourceSha256, span } });
 
@@ -1477,7 +1487,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
   // reader, loads, and of those files themselves, run nothing. `reader` is the file of the function, which the
   // checks of the target have read.
   async function closedProblem(
-    own: Project, reader: SourceFile, roots: readonly SourceFile[],
+    own: Project, reader: SourceFile, roots: readonly SourceFile[], functionValues: boolean,
   ): Promise<{ runs: string } | { why: string } | undefined> {
     const runs = (file: SourceFile) => ({ runs: relative(snapshot.root, file.fileName).split(sep).join("/") });
     const seen = new Set(roots.map(({ fileName }) => fileName));
@@ -1486,7 +1496,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     for (const file of todo) {
       const loading: (ImportDeclaration | ExportDeclaration)[] = [];
       for (const statement of file.statements) {
-        const kind = await statementOfClosed(statement, own.checker);
+        const kind = await statementOfClosed(statement, own.checker, functionValues);
         if (kind === "runs") return runs(file);
         if (kind === "loads") loading.push(statement as ImportDeclaration);
       }
@@ -1637,16 +1647,16 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     return changed;
   }
 
-  async function runsCode(file: Loads): Promise<boolean> {
+  async function runsCode(file: Loads, functionValues: boolean): Promise<boolean> {
     for (const statement of file.source.statements) {
-      if (await statementOfClosed(statement, file.own.checker) === "runs") return true;
+      if (await statementOfClosed(statement, file.own.checker, functionValues) === "runs") return true;
     }
     return false;
   }
 
   // Only a file that loads the file of a function, itself or through others, can call it. Outside an import
   // cycle it runs after all that it loads. In a cycle it can run before them.
-  async function calledEarly(roots: readonly string[]): Promise<string | undefined> {
+  async function calledEarly(roots: readonly string[], functionValues = false): Promise<string | undefined> {
     const files = await (graph ??= loadGraph());
     const written = (name: string) => relative(snapshot.root, name).split(sep).join("/");
     for (;;) {
@@ -1680,7 +1690,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
       for (const cycle of cycles([...callers].sort(), (name) => [...files.get(name)!.edges.keys()].filter((to) => callers.has(to)))) {
         let running: string | undefined;
         for (const name of cycle.sort()) {
-          if (await runsCode(files.get(name)!)) { running = name; break; }
+          if (await runsCode(files.get(name)!, functionValues)) { running = name; break; }
         }
         if (running === undefined) continue;
         for (const name of cycle) changed = await dropUnloaded(name, files.get(name)!) || changed;
@@ -1694,13 +1704,13 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
 
   // What the names of one function, and of its clauses, mean when they are variables of modules.
   function constantsFor(
-    own: Project, source: SourceFile, fn: FunctionDeclaration, printsSeparatedLiterals: boolean,
+    own: Project, source: SourceFile, fn: FunctionNode, printsSeparatedLiterals: boolean,
   ): Pick<ProjectTarget, "constants" | "constantsNamed"> {
     const closed = new Map<string, ReturnType<typeof closedProblem>>();
     const judged = new Map<string, Promise<ConstantUse | undefined>>();
 
     // Undefined for a name that keeps the message of an unknown name.
-    async function judge(found: Symbol, name: string): Promise<ConstantUse | undefined> {
+    async function judge(found: Symbol, name: string, functionValues: boolean): Promise<ConstantUse | undefined> {
       const imported = (found.flags & SymbolFlags.Alias) !== 0;
       const symbol = imported ? await own.checker.getAliasedSymbol(found) : found;
       if (!(symbol.flags & SymbolFlags.Variable)) return;
@@ -1744,9 +1754,9 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
       if (/\\u\{[0-9a-fA-F]{7}/.test(file.text.slice(declaration.getStart(file), declaration.name.end))) {
         return { problem: `${name}: write each escape of its name with at most six digits` };
       }
-      const key = JSON.stringify(roots.map(({ fileName }) => fileName));
+      const key = JSON.stringify([functionValues, ...roots.map(({ fileName }) => fileName)]);
       let found_ = closed.get(key);
-      if (!found_) closed.set(key, found_ = closedProblem(own, source, roots));
+      if (!found_) closed.set(key, found_ = closedProblem(own, source, roots, functionValues));
       const open = await found_;
       if (open) return "why" in open ? not(open.why) : { problem: `${name} comes through ${open.runs}, which runs other code` };
       return {
@@ -1761,15 +1771,15 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     }
 
     // One verdict for each symbol, under each name that means it.
-    const use = (symbol: Symbol, name: string) => {
-      const key = `${symbol.id}:${name}`;
+    const use = (symbol: Symbol, name: string, functionValues: boolean) => {
+      const key = `${functionValues}:${symbol.id}:${name}`;
       let found = judged.get(key);
-      if (!found) judged.set(key, found = judge(symbol, name));
+      if (!found) judged.set(key, found = judge(symbol, name, functionValues));
       return found;
     };
 
     return {
-      async constants() {
+      async constants(functionValues = false) {
         const names: Identifier[] = [];
         // The symbol of the name in `{ N }` is the property; that of the value is asked for by itself.
         const shorthands = new Map<Identifier, Node>();
@@ -1788,16 +1798,16 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
         const found = new Map<number, ConstantUse>();
         for (const [i, id] of names.entries()) {
           const symbol = symbols[i];
-          const one = symbol && symbol.flags & (SymbolFlags.Variable | SymbolFlags.Alias) ? await use(symbol, id.text) : undefined;
+          const one = symbol && symbol.flags & (SymbolFlags.Variable | SymbolFlags.Alias) ? await use(symbol, id.text, functionValues) : undefined;
           if (one) found.set(id.pos, one);
         }
         return found;
       },
-      async constantsNamed(names, at) {
+      async constantsNamed(names, at, functionValues = false) {
         const found = new Map<string, ConstantUse>();
         for (const name of names) {
           const symbol = await own.checker.resolveName(name, SymbolFlags.Value | SymbolFlags.Alias, at);
-          const one = symbol && symbol.flags & (SymbolFlags.Variable | SymbolFlags.Alias) ? await use(symbol, name) : undefined;
+          const one = symbol && symbol.flags & (SymbolFlags.Variable | SymbolFlags.Alias) ? await use(symbol, name, functionValues) : undefined;
           if (one) found.set(name, one);
         }
         return found;
@@ -1917,7 +1927,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
   }
 
   // Rules 6 and 7: nothing replaces the function, and Node reads every file on the way as the compiler does.
-  async function wayProblem(own: Project, declaration: FunctionDeclaration, way: Passed[]): Promise<string | undefined> {
+  async function wayProblem(own: Project, declaration: FunctionNode, way: Passed[]): Promise<string | undefined> {
     const problem = await filesProblem(own, way);
     if (problem) return problem;
     const file = declaration.getSourceFile();
@@ -1947,25 +1957,36 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     if (found) return found;
     const answer = async (): Promise<CalleeName | { problem: string }> => {
       if (!snapshot.own(() => readable(handle.path))) return say("the compiler cannot read its file");
-      const declaration = await handle.resolve() as FunctionDeclaration | undefined;
-      if (declaration?.kind !== SyntaxKind.FunctionDeclaration) return say("it is not a function declaration");
+      // A function declaration, or the declarator of a function value.
+      const found = await handle.resolve();
+      const value = found?.kind === SyntaxKind.VariableDeclaration ? functionValue(found as VariableDeclaration) : undefined;
+      if (found?.kind !== SyntaxKind.FunctionDeclaration && !value) return say("it is not a function declaration");
+      const declaration = value ?? found as FunctionDeclaration;
       if (!declaration.body) return say("it is declared without a body");
+      const bound = value ? declaratorOf(value) : found!;
       // Rules 4 and 5, by Viper-TS.
       const caller = (await own.program.getSourceFile(name))!;
       const walked = await follow(own, caller, id.text);
       if ("problem" in walked) return say(walked.problem);
       const file = declaration.getSourceFile().fileName;
-      if (walked.declaration.getSourceFile().fileName !== file || walked.declaration.pos !== declaration.pos) {
+      if (walked.declaration.getSourceFile().fileName !== file || walked.declaration.pos !== bound.pos) {
         return say("the compiler and the imports of the files give two different functions");
       }
-      if (walked.declaration.kind !== SyntaxKind.FunctionDeclaration) return say("it is not a function declaration");
-      const problem = await wayProblem(own, walked.declaration as FunctionDeclaration, walked.way);
+      if (walked.declaration.kind !== bound.kind) return say("it is not a function declaration");
+      const problem = await wayProblem(own, declaration, walked.way);
       if (problem) return say(problem);
       // No entry of contracts.json has "..".
       if (outside(snapshot.root, file)) return say("its file is outside the project folder, and contracts.json cannot name it");
+      // A function value exists only when its file has run (design "When the value exists"): the files of a
+      // constant, with the same checks.
+      if (value) {
+        const roots = walked.way.length === 1 ? [caller] : walked.way.slice(1).map((passed) => passed.file);
+        const open = await closedProblem(own, caller, roots, true);
+        if (open) return say("why" in open ? open.why : `it comes through ${open.runs}, which runs other code`);
+      }
       return {
         file: walked.way.length === 1 ? from.relativePath : relative(snapshot.root, file).split(sep).join("/"),
-        symbol: declaration.name!.text,
+        symbol: nameOf(declaration).text,
       };
     };
     callees.set(key, found = await answer());

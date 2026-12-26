@@ -1,1 +1,6 @@
-{ "schemaVersion": 1, "ecmascriptEdition": "2026", "rules": [] }
+{ "schemaVersion": 1, "ecmascriptEdition": "2026", "rules": [
+{ "id": "function-value", "syntax": null, "ecmascript": "sec-function-definitions",
+  "capability": "function.value", "representation": null,
+  "signatures": [],
+  "viper": null, "helper": null }
+] }

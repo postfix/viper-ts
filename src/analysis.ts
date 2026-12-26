@@ -30,6 +30,7 @@ import { capabilitiesOf, capabilityOf, isType, openCapabilities, type Capability
 import { checkClauses, namedConstants, parseClauses, readContracts, type ParsedClause, type TargetContract, type Clause } from "./frontend/contracts.ts";
 import { openProject, ProjectError, type OpenProject, type ProjectTarget } from "./frontend/project.ts";
 import { readChecked } from "./frontend/snapshot.ts";
+import { isValue } from "./frontend/functions.ts";
 import { checkEffects } from "./frontend/effects.ts";
 import { checkFunction, UNWRITTEN, type CalleeEntry, type CalleeSignature, type FunctionCheck, type LoopCheck } from "./frontend/subset.ts";
 import { sha256 } from "./hash.ts";
@@ -279,7 +280,7 @@ interface Resolved { found?: ProjectTarget; refused?: ProjectError; calls: Call[
 // What the callers of a target need of it. `ir` is there when it was lowered, which depends on the input alone.
 // `math`: the target, or a function that it calls, uses `Math`. `reads`: it, or a function that it calls, reads
 // a module constant. `files`: those of the target and of what it calls.
-interface Judged { signature?: Omit<CalleeSignature, "target">; ir?: FunctionIr; claim?: Claim; digest?: string; math?: boolean; reads?: boolean; files?: ReadonlySet<string> }
+interface Judged { signature?: Omit<CalleeSignature, "target">; ir?: FunctionIr; claim?: Claim; digest?: string; math?: boolean; reads?: boolean; value?: boolean; files?: ReadonlySet<string> }
 
 // The capabilities whose gate is judged before everything that a loop or a call can bring.
 const LOOPS_AND_CALLS: readonly CapabilityId[] = ["control.loop", "call.closed"];
@@ -296,7 +297,7 @@ function gated(
   const math = open.has("scalar.math") ? undefined
     : check.places.get(check.rules.find((rule) => capabilityOf(rule) === "scalar.math") ?? "") ?? check.mathAt;
   const ofMath = math ? [{ message: closedMessage("scalar.math"), span: position(math) }] : [];
-  return [...ofMath, ...[...LOOPS_AND_CALLS, "module.constant" as const].flatMap((id) => {
+  return [...ofMath, ...[...LOOPS_AND_CALLS, "module.constant" as const, "function.value" as const].flatMap((id) => {
     if (open.has(id)) return [];
     const used = check.rules.some((rule) => capabilityOf(rule) === id);
     if (!used && !(id === "control.loop" && contract.invariants.length > 0)) return [];
@@ -712,6 +713,7 @@ async function checkTargetSource(run: TargetRun): Promise<Ended | Checked> {
   if (unparsed !== undefined) return { ended: rejected(target, "UNSUPPORTED_SYNTAX", [{ message: unparsed, span: null }]) };
   const check = await project.analyze(() => checkFunction(node.getSourceFile(), node, checker, contract, found, entries,
     { inferResult: (options.openCapabilities ?? openCapabilities()).has("function.inferred-result"),
+      functionValues: (options.openCapabilities ?? openCapabilities()).has("function.value"),
       // Constants are looked up also while their gate is closed, so that the refusal can name the gate.
       constants: true }));
   // A callee has a signature when its parameters, result type and effects are accepted. A wrong clause or a
@@ -748,7 +750,7 @@ async function checkTargetSource(run: TargetRun): Promise<Ended | Checked> {
     return { ended: rejected(target, "INVALID_CONTRACT", effects.map(({ span, message }) => ({ message, span }))) };
   }
   const parsed = await parse();
-  const named = await project.analyze(() => namedConstants(found, contract, parsed, check.loops));
+  const named = await project.analyze(() => namedConstants(found, contract, parsed, check.loops, open.has("function.value")));
   const clauseCheck = checkClauses(contract, { moduleNames: named, parameters: check.parameters, returnType: check.returnType!,
     ...(check.returnNullable && { returnNullable: check.returnNullable }), ...(check.undefinedHidden && { undefinedHidden: true }), ...(check.math && { math: true }) }, parsed, check.loops);
   // The type check of a clause also refuses a comparison with `null` or `undefined` of a value that can be neither.
@@ -776,11 +778,15 @@ async function checkTargetSource(run: TargetRun): Promise<Ended | Checked> {
   // Design "Value at the time of the call": a target whose calls read a constant, in no file that a file of an
   // import cycle can call before the constant's file has run. Also for each caller of a function that reads one.
   const reads = [...check.constants?.values() ?? []].some((one) => !("problem" in one)) ||
-    [...clauseCheck.constants.values()].some((named) => named.size > 0) || calls.some((call) => judged[call.index]!.reads);
+    [...clauseCheck.constants.values()].some((named) => named.size > 0) || calls.some((call) => judged[call.index]!.reads ||
+      // A function value is read by its caller, as a constant is (design "When the value exists").
+      judged[call.index]!.value);
+  // A function value is read by its caller (design "When the value exists").
+  judged[index]!.value = isValue(found.node);
   judged[index]!.files = new Set([node.getSourceFile().fileName, ...calls.flatMap((call) => [...judged[call.index]!.files ?? []])]);
   if (reads) {
     judged[index]!.reads = true;
-    const early = await project.analyze(() => found.calledEarly([...judged[index]!.files!]));
+    const early = await project.analyze(() => found.calledEarly([...judged[index]!.files!], open.has("function.value")));
     if (early !== undefined) return { ended: rejected(target, "UNSUPPORTED_SYNTAX", [{ message: early, span: null }]) };
   }
   // Design "A changed Math": the project is searched for each target that uses `Math`, itself or in a callee.

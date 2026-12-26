@@ -451,6 +451,7 @@ test('with one gate closed at a time, a function is read unless it needs that ca
     'scalar.math': every,
     'function.inferred-result': every,
     'module.constant': every,
+    'function.value': every,
     'call.closed': every,
   };
   assert.deepEqual(Object.keys(without).sort(), [...ALL_CAPABILITIES].sort());

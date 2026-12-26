@@ -8,6 +8,7 @@ import {
 import type { Checker } from 'typescript/async';
 import type { SourcePosition } from '../evidence/receipt.ts';
 import { ruleFor } from '../lower/lower.ts';
+import { declaresOnly, functionValue } from './functions.ts';
 import { isGlobalUndefined } from './global-undefined.ts';
 import { numberLiteralProblem, numberLiteralValue } from './number-literal.ts';
 import { MAX_STRING_LITERAL, stringLiteralProblem, stringLiteralValue } from './string-literal.ts';
@@ -128,11 +129,12 @@ function isLiteral(node: Node): boolean {
     || (node.kind === SyntaxKind.Identifier && (node as Identifier).text === 'undefined');
 }
 
-/** A `const` statement whose every declaration has a name and a literal: replay can load it. */
+/**
+ * A `const` statement whose every declaration has a name and a literal or a function: it runs nothing, so replay
+ * can load it.
+ */
 export function constantStatement(statement: Node): boolean {
-  if (statement.kind !== SyntaxKind.VariableStatement || declaredOnly(statement)) return false;
-  const { declarationList } = statement as VariableStatement;
-  return (declarationList.flags & NodeFlags.BlockScoped) === NodeFlags.Const && [...declarationList.declarations].every(
+  return statement.kind === SyntaxKind.VariableStatement && declaresOnly(statement as VariableStatement,
     ({ name, initializer }) => name.kind === SyntaxKind.Identifier && initializer !== undefined && isLiteral(initializer));
 }
 
@@ -142,7 +144,9 @@ const declaredOnly = (node: Node) => [...(node as VariableStatement).modifiers ?
  * What a statement of a closed file can be: `loads` has an import or re-export that makes Node load a file,
  * `quiet` runs nothing and loads nothing, and `runs` is everything else.
  */
-export async function statementOfClosed(statement: Node, checker: Checker): Promise<'loads' | 'quiet' | 'runs'> {
+export async function statementOfClosed(
+  statement: Node, checker: Checker, functionValues = false,
+): Promise<'loads' | 'quiet' | 'runs'> {
   if (declaredOnly(statement)) return 'quiet';
   switch (statement.kind) {
     case SyntaxKind.FunctionDeclaration:
@@ -163,7 +167,10 @@ export async function statementOfClosed(statement: Node, checker: Checker): Prom
       const { declarationList } = statement as VariableStatement;
       // `await using` has the bit of `const` too.
       if ((declarationList.flags & NodeFlags.BlockScoped) !== NodeFlags.Const) return 'runs';
-      for (const { name, initializer } of declarationList.declarations) {
+      for (const declarator of declarationList.declarations) {
+        // To create a function runs nothing (function values design "Closed files").
+        if (functionValues && functionValue(declarator)) continue;
+        const { name, initializer } = declarator;
         if (name.kind !== SyntaxKind.Identifier || !initializer || !await literalOf(initializer, checker, false)) return 'runs';
       }
       return 'quiet';

@@ -2454,6 +2454,29 @@ for (const [name, [files, refused]] of Object.entries(CYCLES)) {
   });
 }
 
+// Function values design "When the value exists": a call of a function that a `const` holds reads it, with no
+// constant anywhere.
+const HELD = "export const g = (): bigint => 5n;\n";
+const CALLS_HELD = "import { g } from './g.js';\nexport function f(): bigint { return g(); }\n";
+const HELD_CYCLES: Record<string, [files: Record<string, string>, targets: [file: string, symbol: string][]]> = {
+  "a callee of another file": [{ "src/a.ts": `import './e.js';\n${CALLS_HELD}`, "src/e.ts": early() }, [["src/a.ts", "f"]]],
+  "a caller of the caller, in the only file of the cycle": [{ "src/a.ts": CALLS_HELD,
+    "src/h.ts": "import './e.js';\nimport { f } from './a.js';\nexport function k(): bigint { return f(); }\n",
+    "src/e.ts": "import { k } from './h.js';\ntry { k(); } catch {}\nexport {};\n" }, [["src/h.ts", "k"], ["src/a.ts", "f"]]],
+};
+for (const [name, [files, targets]] of Object.entries(HELD_CYCLES)) {
+  test(`a function value and an import cycle: ${name}`, LIMIT, async (t) => {
+    const s = setup(t, { files: { "src/g.ts": HELD, ...files },
+      targets: [...targets, ["src/g.ts", "g"] as const].map(([file, symbol]) => ({ file, symbol, ensures: [] })) });
+    const { receipt } = await run(s.options);
+    const said = receipt!.targets[0]!.diagnostics.map(({ message }) => message).join();
+    assert.equal(receipt!.targets[0]!.status, "UNSUPPORTED", said);
+    assert.match(said, /src\/e\.ts is in an import cycle/);
+    // The function value itself is proved: its claim is about its body.
+    assert.equal(receipt!.targets.at(-1)!.status, "PROVED", JSON.stringify(receipt!.targets.at(-1)));
+  });
+}
+
 
 }); // describe("verify")
 

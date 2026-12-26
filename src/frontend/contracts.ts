@@ -360,7 +360,7 @@ export function checkClauses(
  */
 export async function namedConstants(
   target: Pick<ProjectTarget, 'node' | 'constantsNamed'>, contract: Pick<TargetContract, 'requires' | 'ensures' | 'invariants'>,
-  parsed: Map<Clause, ParsedClause>, loops: readonly LoopCheck[],
+  parsed: Map<Clause, ParsedClause>, loops: readonly LoopCheck[], functionValues = false,
 ): Promise<Map<Clause, ReadonlyMap<string, ConstantUse>>> {
   const found = new Map<Clause, ReadonlyMap<string, ConstantUse>>();
   const read = async (clauses: readonly Clause[], at: Node) => {
@@ -376,7 +376,7 @@ export async function namedConstants(
       }
       names.delete('result');
       names.delete('old');
-      if (names.size > 0) found.set(clause, await target.constantsNamed([...names], at));
+      if (names.size > 0) found.set(clause, await target.constantsNamed([...names], at, functionValues));
     }
   };
   await read([...contract.requires, ...contract.ensures], target.node);

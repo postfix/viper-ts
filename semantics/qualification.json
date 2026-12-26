@@ -46,6 +46,10 @@
   {
    "id": "module.constant",
    "gate": "closed"
+  },
+  {
+   "id": "function.value",
+   "gate": "closed"
   }
  ],
  "evidence": {

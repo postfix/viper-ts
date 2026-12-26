@@ -7,7 +7,7 @@ import { baseOf, isTagged, type Nullable, type Nullish, type ScalarType } from '
 import { readFileSync } from 'node:fs';
 import {
   NodeFlags, SyntaxKind, tokenToString, type BigIntLiteral, type BinaryExpression, type Block, type CallExpression,
-  type ConditionalExpression, type ExpressionStatement, type ForStatement, type Identifier, type IfStatement, type Node,
+  type ConditionalExpression, type Expression as Expression_, type ExpressionStatement, type FunctionExpression, type ForStatement, type Identifier, type IfStatement, type Node,
   type NumericLiteral, type ObjectLiteralExpression, type ParenthesizedExpression, type PostfixUnaryExpression, type PrefixUnaryExpression,
   type PropertyAccessExpression,
   type PropertyAssignment, type ReturnStatement, type ShorthandPropertyAssignment, type Statement as SyntaxStatement,
@@ -371,7 +371,8 @@ export async function lowerFunction(
     return { id: `effects[${n}]`, parameter, field, mode, span };
   });
 
-  if (fn.asteriskToken || fn.modifiers?.some((modifier) => modifier.kind !== SyntaxKind.ExportKeyword)) {
+  if ((fn as FunctionExpression).asteriskToken || fn.modifiers?.some((modifier) =>
+    modifier.kind !== SyntaxKind.ExportKeyword && modifier.kind !== SyntaxKind.DefaultKeyword)) {
     throw new TypeError('cannot lower a function that is more than an exported one');
   }
   if (fn.parameters.some((p) => p.modifiers || p.dotDotDotToken || p.questionToken || p.initializer)) {
@@ -690,6 +691,10 @@ export async function lowerFunction(
     });
   }
 
+  function returns(value: Expression_, out: Statement[], span: SourcePosition): void {
+    out.push({ kind: 'return', value: coerce(expression(value, inBody), returnType), span });
+  }
+
   function lowerStatement(node: SyntaxStatement, out: Statement[]): void {
     const span = () => position(node);
     switch (node.kind) {
@@ -713,8 +718,7 @@ export async function lowerFunction(
         loop(node, out);
         return;
       case SyntaxKind.ReturnStatement:
-        const value = coerce(expression((node as ReturnStatement).expression!, inBody), returnType);
-        out.push({ kind: 'return', value, span: span() });
+        returns((node as ReturnStatement).expression!, out, span());
         return;
       case SyntaxKind.ExpressionStatement: {
         const { expression: written } = node as ExpressionStatement;
@@ -732,7 +736,9 @@ export async function lowerFunction(
     throw new TypeError(`cannot lower ${SyntaxKind[node.kind]}`);
   }
 
-  list((fn.body as Block).statements, body);
+  if (fn.body!.kind === SyntaxKind.Block) list((fn.body as Block).statements, body);
+  // The expression body of an arrow function, as its `return`.
+  else returns(fn.body as Expression_, body, position(fn.body!));
 
   // Nothing that was checked is left out.
   if (checks.size > 0 || (contract.invariants?.length ?? 0) !== loopCount) {

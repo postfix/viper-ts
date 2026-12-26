@@ -57,11 +57,14 @@
               "call.closed",
               "function.inferred-result",
               "scalar.math",
-              "module.constant"
+              "module.constant",
+              "function.value"
             ]
           },
           "representation": {
+            "description": "Null for a rule that reads no value",
             "enum": [
+              null,
               "bigint",
               "boolean",
               "number",
