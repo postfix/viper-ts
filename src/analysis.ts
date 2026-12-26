@@ -276,8 +276,9 @@ interface Call {
 interface Resolved { found?: ProjectTarget; refused?: ProjectError; calls: Call[] }
 
 // What the callers of a target need of it. `ir` is there when it was lowered, which depends on the input alone.
-// `math`: the target, or a function that it calls, uses `Math`.
-interface Judged { signature?: Omit<CalleeSignature, "target">; ir?: FunctionIr; claim?: Claim; digest?: string; math?: boolean }
+// `math`: the target, or a function that it calls, uses `Math`. `reads`: it, or a function that it calls, reads
+// a module constant. `files`: those of the target and of what it calls.
+interface Judged { signature?: Omit<CalleeSignature, "target">; ir?: FunctionIr; claim?: Claim; digest?: string; math?: boolean; reads?: boolean; files?: ReadonlySet<string> }
 
 // The capabilities whose gate is judged before everything that a loop or a call can bring.
 const LOOPS_AND_CALLS: readonly CapabilityId[] = ["control.loop", "call.closed"];
@@ -762,6 +763,16 @@ async function checkTargetSource(run: TargetRun): Promise<Ended | Checked> {
         : [...clauseCheck.places].find(([rule]) => capabilityOf(rule) === id)![1];
     };
     return { ended: rejected(target, reason, closed.map((id) => ({ message: closedMessage(id), span: spanOf(id) }))) };
+  }
+  // Design "Value at the time of the call": a target whose calls read a constant, in no file that a file of an
+  // import cycle can call before the constant's file has run. Also for each caller of a function that reads one.
+  const reads = [...check.constants?.values() ?? []].some((one) => !("problem" in one)) ||
+    [...clauseCheck.constants.values()].some((named) => named.size > 0) || calls.some((call) => judged[call.index]!.reads);
+  judged[index]!.files = new Set([node.getSourceFile().fileName, ...calls.flatMap((call) => [...judged[call.index]!.files ?? []])]);
+  if (reads) {
+    judged[index]!.reads = true;
+    const early = await project.analyze(() => found.calledEarly([...judged[index]!.files!]));
+    if (early !== undefined) return { ended: rejected(target, "UNSUPPORTED_SYNTAX", [{ message: early, span: null }]) };
   }
   // Design "A changed Math": the project is searched for each target that uses `Math`, itself or in a callee.
   const math = needs.capabilities.includes("scalar.math") || calls.some((call) => judged[call.index]!.math);

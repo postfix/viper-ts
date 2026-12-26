@@ -179,7 +179,23 @@
       "cases": [
         "reject-await",
         "reject-replaced-in-function",
-        "reject-replaced-through-cast"
+        "reject-replaced-through-cast",
+        "true-constant-own",
+        "true-constant-cycle",
+        "true-constant-imported",
+        "true-constant-imported-types",
+        "true-constant-clause",
+        "false-constant-own",
+        "false-constant-imported",
+        "false-constant-clause",
+        "false-constant-nullish",
+        "reject-constant-declaration-file",
+        "reject-constant-barrel-runs-code",
+        "reject-constant-let",
+        "reject-constant-cycle",
+        "reject-constant-computed",
+        "reject-constant-object",
+        "reject-constant-runs-code"
       ],
       "tests": [
         {
@@ -245,6 +261,66 @@
         {
           "file": "tests/unit/calls.test.ts",
           "test": "modulesOf gives each file that the compiled target loads, with its JavaScript and its links"
+        },
+        {
+          "file": "tests/unit/constants.test.ts",
+          "test": "the typed form of a constant is its literal, marked with the name"
+        },
+        {
+          "file": "tests/unit/constants.test.ts",
+          "test": "while the gate is closed a constant is an unknown name"
+        },
+        {
+          "file": "tests/unit/constants.test.ts",
+          "test": "a clause and an invariant name constants, of the file and imported ones"
+        },
+        {
+          "file": "tests/unit/constants.test.ts",
+          "test": "a constant is refused beside an import of a package"
+        },
+        {
+          "file": "tests/unit/constants.test.ts",
+          "test": "a constant is refused when its file loads a declaration file, also beside JavaScript of the name"
+        },
+        {
+          "file": "tests/unit/verify.test.ts",
+          "test": "the claim lists the constants of a target, and module-resolution stands for each target that uses one"
+        },
+        {
+          "file": "tests/unit/verify.test.ts",
+          "test": "the digest of a contract has the constants, so another value is another claim of the caller"
+        },
+        {
+          "file": "tests/unit/reproduce.test.ts",
+          "test": "a bundle with constants repeats from its saved source, and a changed constant is a difference"
+        },
+        {
+          "file": "tests/unit/replay.test.ts",
+          "test": "a file with constants of literals is eligible"
+        },
+        {
+          "file": "tests/unit/calls.test.ts",
+          "test": "modulesOf loads files with constants of literals"
+        },
+        {
+          "file": "tests/unit/constants.test.ts",
+          "test": "the inputs of the witness search have the values of the constants"
+        },
+        {
+          "file": "tests/unit/verify.test.ts",
+          "test": "a constant and an import cycle: a file that the reader loads calls it"
+        },
+        {
+          "file": "tests/unit/verify.test.ts",
+          "test": "a constant and an import cycle: a cycle at the caller, and the callee reads it"
+        },
+        {
+          "file": "tests/unit/verify.test.ts",
+          "test": "a constant and an import cycle: a cycle of files that run nothing"
+        },
+        {
+          "file": "tests/unit/reproduce.test.ts",
+          "test": "a receipt whose constant is not at its place in the saved source is corrupt, also with its digest"
         }
       ]
     },

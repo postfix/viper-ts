@@ -5,6 +5,8 @@ import { DIRECT } from '../../src/confine.ts';
 import { checkClauses, namedConstants, parseClauses, type TargetContract } from '../../src/frontend/contracts.ts';
 import { checkFunction, type Extensions } from '../../src/frontend/subset.ts';
 import { lowerFunction } from '../../src/lower/lower.ts';
+import { candidates } from '../../src/evidence/witness.ts';
+import { numberText, stringText } from '../../src/values.ts';
 import { assertRules } from './helpers/ir-rules.ts';
 import { lower } from './fixtures/lowered.ts';
 import { at, checked, clause, project } from './helpers/loops.ts';
@@ -375,4 +377,18 @@ test('an import that the compiler rewrites is refused under that reason', LIMIT,
       rewriteRelativeImportExtensions: true }, include: ['src'] }),
   });
   assert.deepEqual(got.rejections, unsupported('N is not a qualified constant: src/main.ts: the compiler rewrites this import, "./g.ts"'));
+});
+
+// M5 design "Replay and witnesses": the values of constants are literals of the lists of the candidates.
+test('the inputs of the witness search have the values of the constants', LIMIT, async (t) => {
+  const source = `import { TAG } from './k.js';
+const BODY = -37n, ASKED = 4100n, ENSURED = 512.25;
+export function f(x: bigint, y: number, s: string): bigint { return s === TAG && y > 0 ? BODY : x; }`;
+  const got = await judged(t, source, { requires: ['x < ASKED'], ensures: ['y === ENSURED'] },
+    { 'src/k.ts': "export const TAG = 'tagged';" });
+  assert.deepEqual(got.said, []);
+  const inputs = [...candidates(got.fn!)].map((input) => input.arguments);
+  const has = (position: number, value: unknown) => inputs.some((one) => (one[position] as { value: unknown }).value === value);
+  for (const [position, value] of [[0, '-37'], [0, '4100'], [2, stringText('tagged')]] as const) assert.ok(has(position, value), value);
+  assert.ok(has(1, numberText(512.25)));
 });

@@ -14,7 +14,7 @@ import type { Outcome, RunnerError, RunnerInput, RunnerRun } from "../../src/bac
 import { MAX_RECEIPT_MARKS, readBundle, type Bundle } from "../../src/evidence/bundle.ts";
 import type { TargetResult } from "../../src/evidence/receipt.ts";
 import { openProject } from "../../src/frontend/project.ts";
-import { explained, witnessDigest } from "../../src/evidence/receipt.ts";
+import { contractDigestOf, explained, witnessDigest } from "../../src/evidence/receipt.ts";
 import { loadSchema, structureOf } from "../../src/json.ts";
 import { ALL_CAPABILITIES } from "./helpers/gates.ts";
 import type { ReplayRequest, ReplayResult } from "../../src/evidence/container.ts";
@@ -2203,4 +2203,39 @@ test("a bundle with constants repeats from its saved source, and a changed const
   // The digest of the contract has the value.
   await assert.rejects(readBundle(out), /contractSha256 are not those of the claim/);
   assert.equal((await repeated()).reasonCode, "CORRUPT_EVIDENCE");
+});
+
+// The reader of a bundle holds the name of a constant to the saved source; its value only `reproduce` checks, which
+// reads the source with the compiler again.
+test("a receipt whose constant is not at its place in the saved source is corrupt, also with its digest", { timeout: 600_000 }, async () => {
+  const { out } = await proved({ "src/k.ts": "export const M = 6n;\nexport const N = 5n;\n",
+    "src/abs.ts": 'import { N } from "./k.js";\nexport function abs(x: bigint): bigint {\n  return x + N - N;\n}\n' });
+  await readBundle(out);
+  // With the digest of the contract made to fit, as one who writes the bundle can.
+  const forge = async (change: (constant: any) => void) => {
+    const copy = `${out}-${forged++}`;
+    cpSync(out, copy, { recursive: true });
+    rewrite(copy, (receipt) => {
+      const { claim } = receipt.targets[0];
+      const old = contractDigestOf(claim);
+      change(claim.constants[0]);
+      const path = "targets/0/resolved-contract.json";
+      const text = readFileSync(join(copy, path), "utf8").replace(old, contractDigestOf(claim));
+      writeFileSync(join(copy, path), text);
+      Object.assign(receipt.artifacts.find((of: any) => of.relativePath === path), { sha256: h(text), sizeBytes: Buffer.byteLength(text) });
+    });
+    return readBundle(copy);
+  };
+  let forged = 0;
+  await forge(() => {});
+  for (const change of [
+    (constant: any) => (constant.name = "M"), (constant: any) => (constant.file = "src/abs.ts"),
+    (constant: any) => (constant.span.startByte -= 1), (constant: any) => (constant.span.startByte += 1),
+    // The declaration of another constant.
+    (constant: any) => Object.assign(constant.span, { startByte: 13, endByte: 19 }),
+    // A name that only begins like the one at the place.
+    (constant: any) => (constant.name = "N = 5"),
+  ]) {
+    await assert.rejects(forge(change), /the constants of targets\/0 are not those of the saved source/, String(change));
+  }
 });

@@ -2407,3 +2407,49 @@ export function h(x: number): number { return x; }
     ["INPUT_ERROR", "INVALID_CONTRACT", ["ensures[0]: Math.abs is supported only as a call", "ensures[0]: Math.abs is supported only as a call"]],
   ]);
 });
+
+// M5 design "Value at the time of the call": a file of an import cycle can call a function before the file of a
+// constant has run, and then the function throws a ReferenceError.
+const K = "export const N = 5n;\n";
+const READER = "import { N } from './k.js';\nexport function f(): bigint { return N; }\n";
+const early = (of = "a") => `import { f } from './${of}.js';\ntry { f(); } catch {}\nexport {};\n`;
+const CALLEE = {
+  "src/g.ts": "import { N } from './k.js';\nexport function g(): bigint { return N; }\n",
+  "src/a.ts": "import './e.js';\nimport { g } from './g.js';\nexport function f(): bigint { return g(); }\n",
+};
+const CYCLES: Record<string, [files: Record<string, string>, refusedFor: string | null]> = {
+  "a file that the reader loads calls it": [{ "src/a.ts": `import './e.js';\n${READER}`, "src/e.ts": early() }, "src/e.ts"],
+  "the same file behind the import of the constant": [{ "src/a.ts": `${READER}import './e.js';\n`, "src/e.ts": early() }, "src/e.ts"],
+  "a cycle through a third file": [{ "src/a.ts": `import './t.js';\n${READER}`, "src/t.ts": "import './e.js';\n", "src/e.ts": early() }, "src/e.ts"],
+  "a cycle at the caller, and the callee reads it": [{ ...CALLEE, "src/e.ts": early() }, "src/e.ts"],
+  "a cycle of a file that only passes the function on": [{
+    "src/a.ts": READER, "src/b.ts": "import './e.js';\nexport { f } from './a.js';\n", "src/e.ts": early("b"),
+  }, "src/e.ts"],
+  "such a cycle and a constant of the reader's own file": [{
+    "src/a.ts": "const N = 5n;\nexport function f(): bigint { return N; }\n", "src/b.ts": "import './e.js';\nexport { f } from './a.js';\n",
+    "src/e.ts": early("b"),
+  }, "src/e.ts"],
+  "a path back through JavaScript that is not read": [{
+    "src/a.ts": `import './e.js';\n${READER}`, "src/e.d.ts": "export {};\n", "src/e.js": "import { f } from './a.js';\nf();\n",
+  }, "src/a.ts"],
+  "a cycle of files that run nothing": [{ "src/a.ts": `import './e.js';\n${READER}`, "src/e.ts": "import { f } from './a.js';\nexport function h(): bigint { return f(); }\n" }, null],
+  "a cycle with code that does not load the function": [{
+    "src/a.ts": READER, "src/e.ts": "import './t.js';\nString(1);\nexport {};\n", "src/t.ts": "import './e.js';\n",
+  }, null],
+  "code that calls it from outside every cycle": [{ "src/a.ts": READER, "src/e.ts": early() }, null],
+  "a cycle that only types make": [{ "src/a.ts": `import type { T } from './e.js';\n${READER}export type U = T;\n`, "src/e.ts": `${early()}export type T = bigint;\n` }, null],
+  "a cycle that the compiler drops with the types": [{ "src/a.ts": `import { T } from './e.js';\n${READER}export type U = T;\n`, "src/e.ts": `${early()}export type T = bigint;\n` }, null],
+};
+for (const [name, [files, refused]] of Object.entries(CYCLES)) {
+  test(`a constant and an import cycle: ${name}`, LIMIT, async (t) => {
+    const callee = "src/g.ts" in files ? [{ file: "src/g.ts", symbol: "g", ensures: [] }] : [];
+    const s = setup(t, { files: { "src/k.ts": K, ...files }, targets: [{ file: "src/a.ts", symbol: "f", ensures: [] }, ...callee] });
+    const { receipt } = await run(s.options);
+    const [first, second] = receipt!.targets;
+    const said = first!.diagnostics.map(({ message }) => message).join();
+    assert.equal(first!.status, refused === null ? "PROVED" : "UNSUPPORTED", said);
+    if (refused !== null) assert.ok(said.includes(refused) && /import cycle|cannot read/.test(said), said);
+    // The callee is in no cycle, but the file of the cycle calls it through its caller: it is refused too.
+    if (second) assert.equal(second.status, "UNSUPPORTED", JSON.stringify(second.diagnostics));
+  });
+}

@@ -149,7 +149,7 @@ Constants that hold functions keep `UNSUPPORTED_CALL` (M4 design).
 A qualified constant has the value of its literal at every call:
 
 - A `const` binding and an import cannot be assigned. An assignment through `as any` or `eval` throws and changes nothing.
-- It has its value: code that can call the reader loads the declaring file first. The only exception would be code in an import cycle with that file, which the closed file then loads, so that code is closed too and calls nothing. So the reader needs no check for cycles.
+- It has its value when the declaring file has run. Only a file that can import the function, directly or through other files, can call it before that. Outside an import cycle, such a file runs after all that it loads, the declaring file among it. In a cycle it can run first: `a.ts` with `import './e.js'; import { N } from './k.js';` and `e.ts` that imports `f` from `a.ts` and calls it give a `ReferenceError`. So a target whose calls read a constant is refused when, among the project's files that load a file of the target or of a callee, one that is in an import cycle runs code when it is loaded. A cycle of closed files is accepted. The check is made for each caller too. Imports that only types need do not count. Where such a file, or one that it loads, imports a relative path whose file Viper-TS cannot read, the target is refused, as that JavaScript can call back.
 
 `module-resolution` is listed for every target that uses a constant, also one of its own file, and for the callers of such a target. A replaced loaded file or a loader can call a function before the declaring file has run; the read then throws a `ReferenceError` and never gives another value.
 
