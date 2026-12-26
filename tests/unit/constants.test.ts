@@ -28,6 +28,7 @@ const ACCEPTED: Record<string, [string, string, string, string[]]> = {
   'a boolean': ['const N = true;', 'N', 'boolean', ['constant-boolean', 'literal-boolean']],
   'a string': ["const N = 'a';", 'N', 'string', ['constant-string', 'literal-string']],
   'the length of a string': ["const N = 'ab';", 'N.length', 'number', ['constant-string', 'literal-string', 'length-string']],
+  'a name written with an escape of six digits': ['const \\u{00004E} = 5n;', 'N', 'bigint', ['constant-bigint', 'literal-bigint']],
   'two in one statement, with annotations': ['export const N: bigint = 1n, M: number = 2;', 'N', 'bigint', ['constant-bigint', 'literal-bigint']],
 };
 
@@ -63,6 +64,9 @@ const unsupported = (message: string) => [['UNSUPPORTED_SYNTAX', message]];
 
 // The declarations, the message, and what f returns when a plain N would not type-check.
 const REFUSED: Record<string, [string, string, string?, string?]> = {
+  // The reader of a bundle reads of a name at most ten bytes for each unit of it (evidence/bundle.ts).
+  'a name written with an escape of more than six digits':
+    ['const \\u{000004E} = 5n;', 'N: write each escape of its name with at most six digits'],
   'let': ['let N = 5n;', 'N is not a constant'],
   'var': ['var N = 5n;', 'N is not a constant'],
   'an object': ['const N = { a: 1n };', 'N holds an object, whose fields can change', 'N.a'],

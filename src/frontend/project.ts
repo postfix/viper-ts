@@ -1590,6 +1590,10 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
       const literal = initializer && await literalOf(initializer, own.checker, printsSeparatedLiterals);
       if (!literal) return { problem: `${name} is not initialized with a literal` };
       if ("problem" in literal) return { problem: `${name}: ${literal.problem}` };
+      // The reader of a bundle reads of a name at most ten bytes for each unit of it (evidence/bundle.ts).
+      if (/\\u\{[0-9a-fA-F]{7}/.test(file.text.slice(declaration.getStart(file), declaration.name.end))) {
+        return { problem: `${name}: write each escape of its name with at most six digits` };
+      }
       const key = JSON.stringify(roots.map(({ fileName }) => fileName));
       let found_ = closed.get(key);
       if (!found_) closed.set(key, found_ = closedProblem(own, source, roots));
