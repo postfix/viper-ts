@@ -4,7 +4,7 @@ Viper-TS checks that a TypeScript function meets a contract that you write. It p
 
 To install it, see [README.md](../README.md) and [toolchain.md](toolchain.md). It runs on Linux x64 only. The toolchain is pinned but not qualified yet.
 
-There are eleven capabilities: `scalar.bool`, `scalar.bigint`, `scalar.number`, `scalar.string`, `scalar.tagged`, `heap.record`, `control.loop`, `call.closed`, `function.inferred-result`, `scalar.math` and `module.constant`. A capability is open when each of its rules is qualified; `semantics/qualification.json` has the gate of each. What this document says about loops holds when `control.loop` is open, and what it says about calls when `call.closed` is open. What it says about strings holds when `scalar.string` is open, and about values that can be `null` or `undefined` when `scalar.tagged` is open. `scalar.string`, `scalar.tagged`, `function.inferred-result`, `scalar.math` and `module.constant` are closed in this version. A target that needs a closed capability ends with `UNSUPPORTED` and a message such as `the capability scalar.number is closed: its rules are not qualified, see semantics/qualification.json`. No setting opens a capability.
+There are twelve capabilities: `scalar.bool`, `scalar.bigint`, `scalar.number`, `scalar.string`, `scalar.tagged`, `heap.record`, `control.loop`, `call.closed`, `function.inferred-result`, `scalar.math`, `module.constant` and `heap.array`. A capability is open when each of its rules is qualified; `semantics/qualification.json` has the gate of each. What this document says about loops holds when `control.loop` is open, and what it says about calls when `call.closed` is open. What it says about strings holds when `scalar.string` is open, and about values that can be `null` or `undefined` when `scalar.tagged` is open. `scalar.string`, `scalar.tagged`, `function.inferred-result`, `scalar.math` and `module.constant` are closed in this version. A target that needs a closed capability ends with `UNSUPPORTED` and a message such as `the capability scalar.number is closed: its rules are not qualified, see semantics/qualification.json`. No setting opens a capability.
 
 ## Example
 
@@ -424,7 +424,7 @@ A proof is about the files and settings that were read in that run. It does not 
 | Not supported | Write instead |
 |---|---|
 | Strings, string literal types, and unions with `null` or `undefined`: refused while `scalar.string` or `scalar.tagged` is closed | Keep the target to `number`, `bigint` and `boolean`. Test the rest. |
-| Arrays, other unions and literal types, and objects other than the records described above | Keep the target to `number`, `bigint` and `boolean`. Test the rest. |
+| Arrays (being built; `heap.array` is closed in this version), other unions and literal types, and objects other than the records described above | Keep the target to `number`, `bigint` and `boolean`. Test the rest. |
 | Computed types: `typeof x`, `NonNullable<bigint>`, `true \| false` | `number`, `bigint` or `boolean`, or an alias of one. |
 | Recursion, `break`, `continue`, `return` in a loop, calls to functions that are not listed | Use a variable in the condition; list the function with its contract. See "Loops" and "Calls". |
 | Module constants that are not literals, and globals (and every module constant while `module.constant` is closed) | A literal, or a parameter with a `requires` clause. |
