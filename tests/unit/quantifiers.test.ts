@@ -12,6 +12,7 @@ import { openProject } from '../../src/frontend/project.ts';
 import type { Parameter } from '../../src/frontend/subset.ts';
 import { resolvedExpression } from '../../src/evidence/contract.ts';
 import { divisionsOf } from '../../src/analysis.ts';
+import { lowerControl } from './fixtures/controlled.ts';
 import { lower } from './fixtures/lowered.ts';
 
 const LIMIT = { timeout: 600_000 };
@@ -275,4 +276,18 @@ test('the capability of both forms is closed, and a target that uses one needs i
     assert.ok(capabilitiesOf([rule], ['bigint[]']).capabilities.includes('contract.quantifier'), rule);
   }
   assert.equal(openCapabilities().has('contract.quantifier'), false);
+});
+
+test('a loop invariant reads both forms, with a local as a bound', LIMIT, async () => {
+  const source = `export function f(a: bigint[], n: number): number {
+    let j = 0; while (j < n) { j = j + 1; } return j; }`;
+  const [fn] = await lowerControl(source, [{
+    symbol: 'f', effects: ['r a.[]'], invariants: [['forall(k, 0, j, a[k] > 0n) || exists(k, j, a.length, old(a[k]) === a[k])']],
+  }]);
+  const loop = fn!.body.find((one) => one.kind === 'loop')!;
+  const clause = resolvedExpression(loop.invariants[0]!.expression);
+  assert.ok(clause.startsWith('(|| (forall (k@0 0000000000000000:number j#'), clause);
+  assert.ok(clause.includes('(exists (k@0 j#'), clause);
+  await assert.rejects(lowerControl(source, [{ symbol: 'f', effects: ['r a.[]'], invariants: [['forall(j, 0, 1, a[j] > 0n)']] }]),
+    /j is already a name here/);
 });

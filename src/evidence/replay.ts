@@ -12,7 +12,7 @@ import {
 } from "typescript/ast";
 import { serverFS, type FileSystemCallbacks } from "typescript/fs";
 import { clientOptions, type CompilerStart } from "../confine.ts";
-import { argumentsOf, clauseValue, isDivisionByZero, OutOfWork, resultOf, Work } from "../evaluate.ts";
+import { argumentsOf, clauseValue, falseAt, isDivisionByZero, OutOfWork, resultOf, Work } from "../evaluate.ts";
 import { PADDING } from "../frontend/precheck.ts";
 import { watched, type ProjectTarget } from "../frontend/project.ts";
 import { sha256 } from "../hash.ts";
@@ -278,6 +278,8 @@ export interface ReplayReport {
   record?: { schemaVersion: 2; executionIdentity: ExecutionIdentity; runs: ReplayRun[] };
   // Why replay is unavailable or failed, for the target's diagnostics.
   problem?: string;
+  // Which key or range made the broken clause of a violation false, when a quantifier did.
+  falseAt?: string;
   // Set when the replay was due and the container program failed, not the project's code.
   confinementFailure?: string;
 }
@@ -407,7 +409,7 @@ const RESULT_BUDGET = 500_000;
 
 // `violates` is null when nothing was found broken, which `pastLimit` limits. `effect` is the access that no
 // effect allows.
-interface Judged { violates: string | null; effect?: Access; pastLimit?: true }
+interface Judged { violates: string | null; effect?: Access; pastLimit?: true; falseAt?: string }
 
 // Whether a line says enough to judge what one input did, and to compare it with its trace: everything about
 // its objects, and a returned value of the result type that a receipt can hold.
@@ -436,7 +438,10 @@ async function judge(fn: FunctionIr, input: Input, outcome: Outcome, work: Work)
       const result = resultOf(returned as Value);
       for (const clause of fn.ensures) {
         await setImmediate();
-        if (clauseValue(clause, values, work, result) === false) return { violates: clause.id };
+        if (clauseValue(clause, values, work, result) !== false) continue;
+        // The clause was false within the limit, so finding why is bounded too.
+        const at = falseAt(clause, values, new Work(Infinity), result);
+        return { violates: clause.id, ...(at && { falseAt: at }) };
       }
     } catch (error) {
       if (!(error instanceof OutOfWork)) throw error;
@@ -521,7 +526,7 @@ export async function replayTarget(options: ReplayOptions): Promise<ReplayReport
 
   let unjudged = 0;
   const runs: ReplayRun[] = [];
-  let first: { run: ReplayRun; effect?: Access } | undefined;
+  let first: { run: ReplayRun; effect?: Access; falseAt?: string } | undefined;
   for (const [i, input] of inputs.entries()) {
     await setImmediate();
     const outcome = ran.outcomes[i];
@@ -533,13 +538,13 @@ export async function replayTarget(options: ReplayOptions): Promise<ReplayReport
       ...(judged?.pastLimit && { pastLimit: true }),
     };
     runs.push(one);
-    if (one.violates !== null) first ??= { run: one, effect: judged!.effect };
+    if (one.violates !== null) first ??= { run: one, effect: judged!.effect, falseAt: judged!.falseAt };
   }
   const record = { schemaVersion: 2 as const, executionIdentity: identity, runs };
 
   // A violation in a complete result counts, whatever happened to the other inputs.
   if (first) {
-    const { run: { input, returned, threw, heap, accesses, violates }, effect } = first;
+    const { run: { input, returned, threw, heap, accesses, violates }, effect, falseAt: at } = first;
     const replay: Replay = {
       status: "violation_found",
       witness: input,
@@ -552,7 +557,7 @@ export async function replayTarget(options: ReplayOptions): Promise<ReplayReport
       ...(effect && { effect }),
       executionIdentity: identity,
     };
-    return noted({ replay, inputs, outcomes, record });
+    return noted({ replay, inputs, outcomes, record, ...(at && { falseAt: at }) });
   }
   if (ran.failure !== null || unjudged > 0 || unchecked) {
     const why = ran.failure ?? (unjudged > 0 ? "a result that cannot be judged" : "inputs that were not checked");

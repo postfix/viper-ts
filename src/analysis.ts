@@ -21,10 +21,10 @@ import { MAX_CONTENT_MARKS, MAX_FILE_MARKS, MAX_TOTAL_BYTES } from "./evidence/b
 import { fitBundle } from "./evidence/fit.ts";
 import type { ReplayRequest } from "./evidence/container.ts";
 import { replayTarget, type ReplayReport } from "./evidence/replay.ts";
-import { canonicalInput, type Input, MAX_ELEMENTS } from "./evidence/input.ts";
+import { canonicalInput, fromFile, type Input, MAX_ELEMENTS } from "./evidence/input.ts";
 import { traceTarget, type TraceReport } from "./evidence/trace.ts";
 import { checkWitnesses, findInput, readWitnesses, satisfiesInTurns } from "./evidence/witness.ts";
-import { OutOfWork } from "./evaluate.ts";
+import { emptyPreconditions, OutOfWork } from "./evaluate.ts";
 import { callsOf, runOrder, type CalleeName } from "./frontend/calls.ts";
 import { capabilitiesOf, capabilityOf, closedMessage, isType, openCapabilities, type CapabilityId } from "./frontend/capabilities.ts";
 import { checkClauses, namedConstants, parseClauses, readContracts, type ParsedClause, type TargetContract, type Clause } from "./frontend/contracts.ts";
@@ -1043,6 +1043,11 @@ async function proveTarget(
   };
   // What the search left untried is said, also when no main proof runs.
   const problems: Diagnostic[] = search.problem ? [searchNote(search.problem)] : [];
+  const { witness } = search.nonVacuity;
+  // A proof about a quantified precondition that is met only by empty ranges says little, so that is shown.
+  if (witness && emptyPreconditions(ir.requires, fromFile(witness))) {
+    problems.push({ message: "the entry witness makes each quantified precondition empty", span: null });
+  }
   if (!search.proveMain) {
     const rejected = decide(facts);
     return { ...ended(rejected), diagnostics: [...rejected.diagnostics, ...problems] };
@@ -1052,6 +1057,7 @@ async function proveTarget(
   const proof = readMainProof(main, obligations, options.receiptVersion);
   let replay: Replay = { status: "not_needed" };
   let confinementFailure: string | undefined;
+  let falseAt: string | undefined;
   if (proof.replayDue) {
     const available = await container();
     const replayFolder = join(folder, "replay");
@@ -1074,6 +1080,7 @@ async function proveTarget(
         : BROKEN.has(available.reason) && (!available.local || recorded?.toolFailed) && { broken: true }),
     });
     replay = report.replay;
+    falseAt = report.falseAt;
     if (report.start) invocations.add("container", report.start);
     if (report.record) save("replay.json", recordBytes(report.record));
     if (report.problem !== undefined) {
@@ -1085,6 +1092,9 @@ async function proveTarget(
     if (looped) trace = await traceOf(ir, report, usable(recorded?.traceInput));
   }
   const decision = decide({ ...facts, main, replay, ...(trace && { trace }), ...(confinementFailure !== undefined && { confinementFailure }) });
+  if (decision.reasonCode === "POSTCONDITION_VIOLATED" && falseAt && replay.status === "violation_found") {
+    problems.push({ message: falseAt, span: ir.ensures.find(({ id }) => id === replay.clauseId)!.span });
+  }
   const { run } = main;
   return {
     ...ended(decision),
