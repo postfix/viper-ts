@@ -1499,6 +1499,26 @@
    "id": "manifest",
    "sha256": "01cee1b7c5d96ba5869421dd346f3a202386e8ba1a07c0c0b64f3ab168f1e0bd",
    "reason": "merge of next/campaign-2b (4cc3a78) with the cases of the bit operators: both changes of the manifest together"
+  },
+  {
+   "id": "manifest",
+   "sha256": "e203743befce40624d4581d95dd1a7c3f7df8d07d4f310b5b9d674b6cf8a2801",
+   "reason": "Stale cases with % and ** open: real-vscode-numbers is accepted, reject-number-remainder and reject-loop-compound use forms that are still refused, true-number-remainder-by-zero is new; reviewed, no prover run"
+  },
+  {
+   "id": "reject-number-remainder",
+   "sha256": "41ce35d19d5d36d4582cf72eba8302120df0cd837de82ff5740223e340f52aed",
+   "reason": "Stale cases with % and ** open: real-vscode-numbers is accepted, reject-number-remainder and reject-loop-compound use forms that are still refused, true-number-remainder-by-zero is new; reviewed, no prover run"
+  },
+  {
+   "id": "reject-loop-compound",
+   "sha256": "56a1ba6b99a69bf9ca00bb469b74b1583242a59b01af72e732ec654f12ff74ae",
+   "reason": "Stale cases with % and ** open: real-vscode-numbers is accepted, reject-number-remainder and reject-loop-compound use forms that are still refused, true-number-remainder-by-zero is new; reviewed, no prover run"
+  },
+  {
+   "id": "true-number-remainder-by-zero",
+   "sha256": "f36445cf7330eb8831bd3ba1a37b17ee58344b73e334d762bd31ba921eac07a4",
+   "reason": "Stale cases with % and ** open: real-vscode-numbers is accepted, reject-number-remainder and reject-loop-compound use forms that are still refused, true-number-remainder-by-zero is new; reviewed, no prover run"
   }
  ]
 }

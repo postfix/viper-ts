@@ -567,6 +567,7 @@
         "reject-shift-left-number",
         "reject-shift-right-number",
         "reject-shift-right-unsigned-number",
+        "reject-number-remainder",
         "reject-bit-and-assign-number",
         "reject-bit-or-assign-number",
         "reject-bit-xor-assign-number",
@@ -683,8 +684,7 @@
         "remainder"
       ],
       "cases": [
-        "reject-number",
-        "reject-number-remainder"
+        "reject-number"
       ],
       "tests": [
         {
@@ -758,6 +758,7 @@
         "add-string"
       ],
       "cases": [
+        "true-number-remainder-by-zero",
         "reject-number-condition",
         "reject-number-nan-name",
         "true-string-flow",

@@ -569,7 +569,7 @@ M2 adds 42 cases, so the manifest had 100. It now has 157: 4 more written cases,
 
 | ID | Function | Expected |
 |---|---|---|
-| `reject-number-remainder` | `return x % y` | `UNSUPPORTED_TYPE` |
+| `reject-number-remainder` | `return (r %= y)`, the assignment used as a value. Until `%` on `number` got its rules: `return x % y`, `UNSUPPORTED_TYPE` | `UNSUPPORTED_SYNTAX` |
 | `reject-number-condition` | `return x ? 1 : 2` | `UNSUPPORTED_TYPE` |
 | `reject-number-nan-name` | `return x < 0 ? NaN : x` | `UNSUPPORTED_SYNTAX` |
 | `reject-number-literal-digits` | `return x + 9007199254740993.00001` | `UNSUPPORTED_SYNTAX` |

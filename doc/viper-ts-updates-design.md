@@ -41,7 +41,7 @@ The [operators design](viper-ts-operators-design.md) adds `&=`, `|=`, `^=`, `<<=
 | Refused | Note |
 |---|---|
 | Any form above as a value: `y = x++`, `g(++x)`, `return x += 1n`, `while (i++ < n)`, a clause of a contract | The message names the operator and the two accepted places. |
-| `**=`, `??=` | Their binary operators are not supported. The message is `the operator **= is not supported`, with the operator that stands there, at each place. |
+| `**=`, `??=` | Their binary operators are not supported. The message is `the operator **= is not supported`, with the operator that stands there, at each place. Until `**` on `bigint` got its rules, from when `**=` is accepted there. |
 | A form in the `init` of a `for`; two updates joined by a comma | Neither is one of the two places. |
 | `(x++);`, `(x) += 1n`, `(a.f)++` | As for `(x = e);` and `(x) = e`. |
 | A `const` as the target | The same message as for `const c = 1n; c = 2n;`. |
