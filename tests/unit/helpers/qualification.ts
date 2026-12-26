@@ -110,13 +110,16 @@ const CONCATENATION = ["backend/string-concat.test.ts", "what JavaScript gives f
 const TAGS = ["backend/tagged-values.test.ts", "assignments and choices keep the tag"] as const;
 const EQUAL_TAGS = ["backend/tagged-values.test.ts", "equality of two tagged numbers is that of JavaScript"] as const;
 const FIELDS = ["backend/nullable-fields.test.ts", "what JavaScript does with a nullable field is proved"] as const;
+const STRING_CALLS = ["backend/string-values.test.ts", "a string that a call passes and returns is the one of Node"] as const;
+const STRING_RECORDS = ["backend/string-values.test.ts", "a new record holds the strings of Node"] as const;
+const TAGGED_CALLS = ["backend/tagged-values.test.ts", "a tagged value that a call passes and returns is the one of Node"] as const;
+const UNDEFINED = ["backend/tagged-values.test.ts", "undefined as a value is the one of Node"] as const;
 const VALUES_OF_NEW_TYPES: Record<string, readonly [string, string]> = {
   "literal-string": LITERALS, "equal-string": LITERALS, "not-equal-string": LITERALS,
   "conditional-string": PARAMETERS, "declare-string": PARAMETERS, "assign-string": PARAMETERS, "return-string": PARAMETERS,
   "read-field-string": PARAMETERS, "write-field-string": PARAMETERS,
-  // No test of values calls or fills a record with one of these: the test of the faults proves the right form.
-  "call-string": FAULTS_OF_NEW_TYPES, "argument-string": FAULTS_OF_NEW_TYPES, "initial-field-string": FAULTS_OF_NEW_TYPES,
-  "call-tagged": FAULTS_OF_NEW_TYPES, "argument-tagged": FAULTS_OF_NEW_TYPES, "literal-undefined": FAULTS_OF_NEW_TYPES,
+  "call-string": STRING_CALLS, "argument-string": STRING_CALLS, "initial-field-string": STRING_RECORDS,
+  "call-tagged": TAGGED_CALLS, "argument-tagged": TAGGED_CALLS, "literal-undefined": UNDEFINED,
   "length-string": ["backend/string-length.test.ts", "comparisons of the length of a literal"],
   "add-string": CONCATENATION, "add-assign-string": CONCATENATION,
   "literal-null": ["backend/tagged-values.test.ts", "a literal union with null is one of its values"],

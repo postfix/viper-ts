@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { lowerControl } from '../unit/fixtures/controlled.ts';
 import { lower, type Example } from '../unit/fixtures/lowered.ts';
 import { run, together } from './fixtures/together.ts';
 
@@ -77,4 +78,44 @@ test('a string of 1,000 code units is judged exactly', LIMIT, async () => {
   const long = 'a'.repeat(999);
   const source = `${compare('t', `${long}b`, '===', `${long}b`)}\n${compare('f', `${long}b`, '===', `${long}c`)}`;
   assert.deepEqual([...await rejected(source, [{ symbol: 't', ensures: ['result === true'] }, { symbol: 'f', ensures: ['result === true'] }])], ['m_f']);
+});
+
+/** The methods that Silicon rejects, of functions that call each other. */
+async function rejectedCalls(source: string, contracts: { symbol: string; ensures: string[] }[]): Promise<string[]> {
+  const folder = mkdtempSync(join(tmpdir(), 'viper-ts-strings-'));
+  try {
+    const { text } = together(await lowerControl(source, contracts));
+    const { outcome, result } = await run(folder, 'calls', text);
+    assert.ok(outcome === 'success' || outcome === 'verification_failure', outcome);
+    return [...new Set(result!.errors.map(({ member }) => member!))].sort();
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+}
+
+// The arguments of each call, in the order of the parameters.
+const ARGUMENTS = SAMPLES.map((a, i) => [a, SAMPLES[(i + 1) % SAMPLES.length]!] as const);
+
+test('a string that a call passes and returns is the one of Node, and no other', LIMIT, async () => {
+  const second = (_: string, y: string) => y;
+  const source = ['export function second(x: string, y: string): string { return y; }',
+    ...ARGUMENTS.map(([a, b], i) =>
+      `export function c${i}(): string { const r: string = second(${literal(a)}, ${literal(b)}); return r; }`)].join('\n');
+  const claims = (value: (a: string, b: string) => string) => [
+    { symbol: 'second', ensures: ['result === y'] },
+    ...ARGUMENTS.map(([a, b], i) => ({ symbol: `c${i}`, ensures: [`result === ${literal(value(a, b))}`] })),
+  ];
+  assert.deepEqual(await rejectedCalls(source, claims(second)), []);
+  // The other argument.
+  assert.deepEqual(await rejectedCalls(source, claims((a) => a)), ARGUMENTS.map((_, i) => `m_c${i}`).sort());
+});
+
+test('a new record holds the strings of Node, each in its field', LIMIT, async () => {
+  const held = (s: string, t: string) => ({ s, t });
+  const source = ['interface C { s: string; t: string }', ...ARGUMENTS.map(([a, b], i) =>
+    `export function i${i}(): string { const c: C = { s: ${literal(a)}, t: ${literal(b)} }; return c.s; }`)].join('\n');
+  const claims = (field: 's' | 't') =>
+    ARGUMENTS.map(([a, b], i) => ({ symbol: `i${i}`, ensures: [`result === ${literal(held(a, b)[field])}`] }));
+  assert.deepEqual(await rejectedCalls(source, claims('s')), []);
+  assert.deepEqual(await rejectedCalls(source, claims('t')), ARGUMENTS.map((_, i) => `m_i${i}`).sort());
 });

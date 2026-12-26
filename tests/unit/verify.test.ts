@@ -242,6 +242,10 @@ const GATED = [
   { closed: "scalar.number", by: "a type", reasonCode: "UNSUPPORTED_TYPE", ensures: [], at: "number",
     source: "export function abs(x: number): number {\n  return x;\n}\n" },
   { closed: "scalar.number", by: "a rule in a clause", reasonCode: "UNSUPPORTED_SYNTAX", ensures: ["1 === 1"], at: "1 === 1", source: ABS },
+  { closed: "scalar.string", by: "a type", reasonCode: "UNSUPPORTED_TYPE", ensures: [], at: "string",
+    source: "export function abs(x: string): string {\n  return x;\n}\n" },
+  { closed: "scalar.tagged", by: "a type", reasonCode: "UNSUPPORTED_TYPE", ensures: [], at: "bigint | null",
+    source: "export function abs(x: bigint | null): bigint | null {\n  return x;\n}\n" },
 ] as const;
 
 for (const { closed, by, reasonCode, ensures, at, source } of GATED) {

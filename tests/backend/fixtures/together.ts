@@ -28,7 +28,7 @@ const fieldsOf = (text: string) => [...text.matchAll(/^field (\w+): \w+$/gm)].ma
 
 /**
  * `edit` changes the text of each method, for a test with a fault. Programs that give one field name two
- * types cannot be put together.
+ * types cannot be put together. A callee that more than one of them calls is declared once.
  */
 export function together(programs: FunctionIr[], edit = (method: string, _fn: FunctionIr) => method): Together {
   const emitted = programs.map((fn) => emitProgram(fn));
@@ -42,9 +42,17 @@ export function together(programs: FunctionIr[], edit = (method: string, _fn: Fu
   }
   text += [...fields.values()].map((line) => `${line}\n`).join('');
   const obligations: Together['obligations'] = [];
+  const declared = new Map<string, string>();
   for (const [i, fn] of programs.entries()) {
     const program = emitted[i]!;
     const from = program.text.indexOf('method ');
+    // The declaration of a callee has a contract and no body. Its lines keep their count.
+    const own = program.text.slice(from).replace(/^method (m\d+_\w+)\(.*\n(?: {2}.*\n)*/gm, (declaration, name: string) => {
+      const first = declared.get(name);
+      if (first === undefined) return declared.set(name, declaration), declaration;
+      if (first !== declaration) throw new Error(`two contracts for the callee ${name}`);
+      return declaration.replace(/.+/g, '');
+    });
     const lines = (of: string) => of.split('\n').length;
     const shift = lines(text) - lines(program.text.slice(0, from));
     for (const o of program.obligations) {
@@ -52,7 +60,7 @@ export function together(programs: FunctionIr[], edit = (method: string, _fn: Fu
       const silverSpan = { ...o.silverSpan, startLine: startLine + shift, endLine: endLine + shift };
       obligations.push({ ...o, silverSpan, member: `m_${fn.name}` });
     }
-    text += edit(program.text.slice(from), fn);
+    text += edit(own, fn);
   }
   return { text, obligations };
 }

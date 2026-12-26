@@ -8,8 +8,9 @@ import { test } from 'node:test';
 import type { FunctionIr } from '../../src/lower/ir.ts';
 import { emitProgram } from '../../src/silver/emit.ts';
 import { judgeProof } from '../../src/silver/obligations.ts';
+import { lowerControl } from '../unit/fixtures/controlled.ts';
 import { lower, type Example } from '../unit/fixtures/lowered.ts';
-import { run } from './fixtures/together.ts';
+import { run, together } from './fixtures/together.ts';
 
 const LIMIT = { timeout: 600_000 };
 
@@ -56,3 +57,51 @@ for (const [name, source, example, expected] of CASES) {
     assert.deepEqual(await judged(source, { symbol: 'f', ...example }), { rejected: expected, unmatched: [] });
   });
 }
+
+/** The methods that Silicon rejects, of the targets of one source. */
+async function rejectedMembers(source: string, contracts: { symbol: string; ensures: string[] }[]): Promise<string[]> {
+  const folder = mkdtempSync(join(tmpdir(), 'viper-ts-tagged-'));
+  try {
+    const { text } = together(await lowerControl(source, contracts));
+    const { outcome, result } = await run(folder, 'members', text);
+    assert.ok(outcome === 'success' || outcome === 'verification_failure', outcome);
+    return [...new Set(result!.errors.map(({ member }) => member!))].sort();
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+}
+
+type Value = bigint | null | undefined;
+const VALUES: Value[] = [null, undefined, 0n, 1n];
+const written = (value: Value) => (typeof value === 'bigint' ? `${value}n` : `${value}`);
+
+test('a tagged value that a call passes and returns is the one of Node, and no other', LIMIT, async () => {
+  const second = (_: Value, y: Value) => y;
+  const pairs = VALUES.flatMap((a) => VALUES.filter((b) => b !== a).map((b) => [a, b] as const));
+  const source = [
+    'export function second(x: bigint | null | undefined, y: bigint | null | undefined): bigint | null | undefined { return y; }',
+    ...pairs.map(([a, b], i) => `export function c${i}(): bigint | null | undefined {
+  const r: bigint | null | undefined = second(${written(a)}, ${written(b)}); return r; }`),
+  ].join('\n');
+  const claims = (value: (a: Value, b: Value) => Value) => [
+    { symbol: 'second', ensures: ['result === y'] },
+    ...pairs.map(([a, b], i) => ({ symbol: `c${i}`, ensures: [`result === ${written(value(a, b))}`] })),
+  ];
+  assert.deepEqual(await rejectedMembers(source, claims(second)), []);
+  assert.deepEqual(await rejectedMembers(source, claims((a) => a)), pairs.map((_, i) => `m_c${i}`).sort());
+});
+
+test('undefined as a value is the one of Node, and not null or a number', LIMIT, async () => {
+  const source = `export function returned(): bigint | null | undefined { return undefined; }
+export function chosen(p: boolean, x: bigint | null): bigint | null | undefined { return p ? undefined : x; }
+export function compared(x: bigint | undefined): boolean { return x === undefined; }`;
+  const claims = (value: Value, comparison: string) => [
+    { symbol: 'returned', ensures: [`result === ${written(value)}`] },
+    { symbol: 'chosen', ensures: [`p !== true || result === ${written(value)}`] },
+    { symbol: 'compared', ensures: [comparison] },
+  ];
+  assert.deepEqual(await rejectedMembers(source, claims(undefined, 'result === (x === undefined)')), []);
+  for (const other of [null, 0n]) {
+    assert.deepEqual(await rejectedMembers(source, claims(other, 'result === false')), ['m_chosen', 'm_compared', 'm_returned']);
+  }
+});
