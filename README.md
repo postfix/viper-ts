@@ -100,7 +100,7 @@ A search in 58 open-source projects gave 306 functions to `verify`, in the versi
 | `number` | IEEE 754 binary64, including rounding, signed zero and NaN |
 | Records, aliasing and mutation | Viper references, heap fields and permissions |
 | Loops and function calls | Inductive invariants, modular contracts and effect footprints |
-| Strings, tagged unions | Qualified UTF-16 and tagged-value encodings (planned extensions) |
+| Strings, tagged unions | UTF-16 and tagged-value encodings; in the code, refused until they are qualified |
 | Mutable arrays | Reference identity and indexed permissions (planned extension) |
 
 Support is introduced only after semantic qualification. Not all JavaScript or TypeScript programs can be represented soundly by these rules. Dynamic coercion, proxies/accessors, arbitrary external calls, reflection, async behavior and other unmodeled features are initially outside the supported subset.

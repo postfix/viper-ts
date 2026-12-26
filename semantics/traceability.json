@@ -607,7 +607,18 @@
         "equal-number",
         "not-equal-number",
         "equal-record",
-        "not-equal-record"
+        "not-equal-record",
+        "literal-string",
+        "equal-string",
+        "not-equal-string",
+        "literal-null",
+        "literal-undefined",
+        "equal-tagged",
+        "not-equal-tagged",
+        "wrap-tagged",
+        "narrow",
+        "length-string",
+        "add-string"
       ],
       "cases": [
         "reject-number-condition",
@@ -722,7 +733,10 @@
         "divide-assign-number",
         "remainder-assign",
         "and-assign",
-        "or-assign"
+        "or-assign",
+        "conditional-string",
+        "conditional-tagged",
+        "add-assign-string"
       ],
       "cases": [
         "reject-heap-compound",
@@ -855,7 +869,13 @@
         "assign",
         "assign-boolean",
         "assign-number",
-        "assign-record"
+        "assign-record",
+        "declare-string",
+        "assign-string",
+        "return-string",
+        "declare-tagged",
+        "assign-tagged",
+        "return-tagged"
       ],
       "cases": [
         "reject-missing-return"
@@ -990,7 +1010,11 @@
         "argument",
         "argument-boolean",
         "argument-number",
-        "argument-record"
+        "argument-record",
+        "call-string",
+        "call-tagged",
+        "argument-string",
+        "argument-tagged"
       ],
       "cases": [
         "reject-call",
@@ -1077,7 +1101,11 @@
         "read-field-number",
         "write-field",
         "write-field-boolean",
-        "write-field-number"
+        "write-field-number",
+        "read-field-string",
+        "write-field-string",
+        "read-field-tagged",
+        "write-field-tagged"
       ],
       "cases": [
         "reject-heap-readonly-write"
@@ -1143,7 +1171,9 @@
         "allocate-record",
         "initial-field",
         "initial-field-boolean",
-        "initial-field-number"
+        "initial-field-number",
+        "initial-field-string",
+        "initial-field-tagged"
       ],
       "cases": [
         "reject-heap-returned",

@@ -4,7 +4,7 @@ Viper-TS checks that a TypeScript function meets a contract that you write. It p
 
 To install it, see [README.md](../README.md) and [toolchain.md](toolchain.md). It runs on Linux x64 only. The toolchain is pinned but not qualified yet.
 
-There are six capabilities: `scalar.bool`, `scalar.bigint`, `scalar.number`, `heap.record`, `control.loop` and `call.closed`. A capability is open when each of its rules is qualified; `semantics/qualification.json` has the gate of each. What this document says about loops holds when `control.loop` is open, and what it says about calls when `call.closed` is open. A target that needs a closed capability ends with `UNSUPPORTED` and a message such as `the capability scalar.number is closed: its rules are not qualified, see semantics/qualification.json`. No setting opens a capability.
+There are eight capabilities: `scalar.bool`, `scalar.bigint`, `scalar.number`, `scalar.string`, `scalar.tagged`, `heap.record`, `control.loop` and `call.closed`. A capability is open when each of its rules is qualified; `semantics/qualification.json` has the gate of each. What this document says about loops holds when `control.loop` is open, and what it says about calls when `call.closed` is open. What it says about strings holds when `scalar.string` is open, and about values that can be `null` or `undefined` when `scalar.tagged` is open; both are closed in this version. A target that needs a closed capability ends with `UNSUPPORTED` and a message such as `the capability scalar.number is closed: its rules are not qualified, see semantics/qualification.json`. No setting opens a capability.
 
 ## Example
 
@@ -232,7 +232,7 @@ List every field of a parameter that the function reads or writes. `write` inclu
 - **New objects** need no effect: `const c = { value: 1n };`. They can be used only inside the function.
 - **`readonly` does not mean that a field stays the same.** Another parameter can refer to the same object.
 - **Field types.** Other fields, such as a string, may be in the type if the function does not use them. Optional fields, classes, `extends` and `Readonly<T>` are refused.
-- **Fields that can be null or undefined.** A field of type `T | null`, `T | undefined` or `T | null | undefined`, where `T` is `bigint`, `boolean`, `number`, `string` or a union of string literals, is read, written, compared with `===` and `!==`, and used as `T` where the program can prove that it holds a value. One field name has one such type in all record types of a function. Such a field costs more proof time: a loop that writes 8 of them on two records took 39 s, against 6 s with `bigint` fields.
+- **Fields that can be null or undefined.** A field of type `T | null`, `T | undefined` or `T | null | undefined`, where `T` is `bigint`, `boolean`, `number`, `string` or a union of string literals, is read, written, compared with `===` and `!==`, and used as `T` where the program can prove that it holds a value. Such a field needs `scalar.tagged`, and for a string also `scalar.string`; both are closed in this version. One field name has one such type in all record types of a function. Such a field costs more proof time: a loop that writes 8 of them on two records took 39 s, against 6 s with `bigint` fields.
 
 **What is assumed about each record.** It is an ordinary object, each used field is its own plain property with the declared type, written fields are writable, and nothing else changes it during the call. Nothing is assumed about the other fields of its type. TypeScript does not check this. It accepts, for example, `Object.freeze({ value: 1n })`, an object or class with a getter, a `Proxy`, `Object.create(other)`, and data from `JSON.parse`. A proof says nothing about calls with these, and a check of the object's fields does not make them safe.
 
@@ -422,7 +422,8 @@ A proof is about the files and settings that were read in that run. It does not 
 
 | Not supported | Write instead |
 |---|---|
-| Strings, arrays, unions, literal types, and objects other than the records described above | Keep the target to `number`, `bigint` and `boolean`. Test the rest. |
+| Strings, string literal types, and unions with `null` or `undefined`: refused while `scalar.string` or `scalar.tagged` is closed | Keep the target to `number`, `bigint` and `boolean`. Test the rest. |
+| Arrays, other unions and literal types, and objects other than the records described above | Keep the target to `number`, `bigint` and `boolean`. Test the rest. |
 | Computed types: `typeof x`, `NonNullable<bigint>`, `true \| false` | `number`, `bigint` or `boolean`, or an alias of one. |
 | Recursion, `break`, `continue`, `return` in a loop, calls to functions that are not listed | Use a variable in the condition; list the function with its contract. See "Loops" and "Calls". |
 | Module constants and globals | A literal, or a parameter with a `requires` clause. |
@@ -437,7 +438,7 @@ A proof is about the files and settings that were read in that run. It does not 
 | `.js`, `.jsx`, `.tsx`, `.cts`, `.d.ts` files | A `.ts` or `.mts` source file. |
 | Files outside the project folder, also reached through `paths`, `extends` or a link | Keep them inside the folder of `tsconfig.json`, or approve their folder in `externalRoots`. Otherwise the run ends with `INPUT_ERROR`, see "Project settings". |
 
-Strings and tagged values (unions with a discriminant, `null` and `undefined`) are refused in v1, so `===` and `!==` on them are refused too (R-SEM-03). They are planned for milestone M5.
+Strings and tagged values (unions with `null` or `undefined`) need the capabilities `scalar.string` and `scalar.tagged`. Both are closed in this version, so a target that uses them ends with `UNSUPPORTED`, also for `===` and `!==` on them (R-SEM-03).
 
 Viper-TS also does not protect against untyped callers, supports only one TypeScript version, and has no server, plugin or result cache.
 
@@ -504,6 +505,8 @@ Only the proof time is a setting.
 The limit of work counts operations, not seconds, so it ends at the same place on every computer. Only very large contracts, or clauses that compute with numbers of many thousand digits, reach it. When the search for an input stops there, the target is `INCONCLUSIVE` / `PRECONDITION_INHABITATION_UNKNOWN`; make the preconditions smaller, or give an input in the witness file. A witness that needs more work than the limit is not used, and a message names it. A replay that cannot check all its inputs or results, and finds no violation, is `failed`. A result that is too much work for its postconditions is no violation of them; an access that the effects do not allow still is one. A bundle made before these limits existed can give `mismatch` in `reproduce` when its witness needs more work.
 
 ### Strings: concatenation
+
+This holds when `scalar.string` is open; it is closed in this version.
 
 `a + b` and `a += b` on two strings are proved as the concatenation of their code units. A side that can be `null` or `undefined` by its type is proved only where the proof shows that it is a string there, by a guard or a precondition. Otherwise the target is `NOT_PROVED`: JavaScript would convert the value to the text `"null"` or `"undefined"`, which Viper-TS does not model. JavaScript throws `RangeError` for a string longer than the engine allows; a proof does not cover that, and the receipt says so.
 

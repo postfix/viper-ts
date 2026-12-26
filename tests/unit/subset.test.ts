@@ -101,13 +101,47 @@ const COVERAGE: [string, string | null, string, string][] = [
   ['remainder-assign', '%=', 'true-update-division', 'false-update-integer-tokens'],
   ['and-assign', '&&=', 'true-update-logical', 'false-update-logical'],
   ['or-assign', '||=', 'true-update-logical', 'false-update-logical'],
+  ['literal-string', null, 'true-string-flow', 'false-string-flow'],
+  ['equal-string', '===', 'true-string-flow', 'false-string-flow'],
+  ['not-equal-string', '!==', 'true-string-flow', 'false-string-flow'],
+  ['conditional-string', null, 'true-string-flow', 'false-string-flow'],
+  ['declare-string', null, 'true-string-flow', 'false-string-flow'],
+  ['assign-string', null, 'true-string-flow', 'false-string-flow'],
+  ['return-string', null, 'true-string-flow', 'false-string-flow'],
+  ['call-string', null, 'true-string-call', 'false-string-call'],
+  ['read-field-string', null, 'true-string-call', 'false-string-call'],
+  ['write-field-string', null, 'true-string-call', 'false-string-call'],
+  ['literal-null', null, 'true-tagged-flow', 'false-tagged-flow'],
+  ['literal-undefined', null, 'true-tagged-flow', 'false-tagged-flow'],
+  ['equal-tagged', '===', 'true-tagged-flow', 'false-tagged-flow'],
+  ['not-equal-tagged', '!==', 'true-tagged-flow', 'false-tagged-flow'],
+  ['conditional-tagged', null, 'true-tagged-flow', 'false-tagged-flow'],
+  ['declare-tagged', null, 'true-tagged-flow', 'false-tagged-flow'],
+  ['assign-tagged', null, 'true-tagged-flow', 'false-tagged-flow'],
+  ['return-tagged', null, 'true-tagged-flow', 'false-tagged-flow'],
+  ['call-tagged', null, 'true-tagged-flow', 'false-tagged-flow'],
+  ['wrap-tagged', null, 'true-tagged-flow', 'false-tagged-flow'],
+  ['narrow', null, 'true-tagged-undefined', 'false-tagged-narrow'],
+  ['argument-string', null, 'true-string-call', 'false-string-call'],
+  ['argument-tagged', null, 'true-tagged-flow', 'false-tagged-flow'],
+  ['initial-field-string', null, 'true-string-call', 'false-string-call'],
+  ['initial-field-tagged', null, 'true-tagged-field', 'false-tagged-field'],
+  ['length-string', null, 'true-string-length', 'false-string-length'],
+  ['add-string', '+', 'true-string-concat', 'false-string-concat'],
+  ['add-assign-string', '+=', 'true-string-concat', 'false-string-concat'],
+  ['read-field-tagged', null, 'true-tagged-field', 'false-tagged-field'],
+  ['write-field-tagged', null, 'true-tagged-field', 'false-tagged-field'],
 ];
 // The rules that no signature selects: those of the statements, fields written, literals of objects and calls.
 const STATEMENT_RULES = ['declare', 'declare-boolean', 'declare-number', 'declare-record', 'assign', 'assign-boolean', 'assign-number',
   'assign-record', 'block', 'if', 'return', 'return-boolean', 'return-number', 'write-field', 'write-field-boolean', 'write-field-number',
   'allocate-record', 'initial-field', 'initial-field-boolean', 'initial-field-number', 'while', 'for', 'call', 'call-boolean', 'call-number',
   'argument', 'argument-boolean', 'argument-number', 'argument-record', 'import-function',
-  'increment', 'increment-number', 'decrement', 'decrement-number', 'add-assign', 'add-assign-number', 'subtract-assign', 'subtract-assign-number', 'multiply-assign', 'multiply-assign-number', 'divide-assign', 'divide-assign-number', 'remainder-assign', 'and-assign', 'or-assign'];
+  'increment', 'increment-number', 'decrement', 'decrement-number', 'add-assign', 'add-assign-number', 'subtract-assign', 'subtract-assign-number', 'multiply-assign', 'multiply-assign-number', 'divide-assign', 'divide-assign-number', 'remainder-assign', 'and-assign', 'or-assign',
+  'declare-string', 'assign-string', 'return-string', 'call-string', 'write-field-string', 'literal-null',
+  'literal-undefined', 'equal-tagged', 'not-equal-tagged', 'conditional-tagged', 'declare-tagged', 'assign-tagged',
+  'return-tagged', 'call-tagged', 'wrap-tagged', 'narrow', 'argument-string', 'argument-tagged',
+  'initial-field-string', 'initial-field-tagged', 'add-assign-string', 'write-field-tagged'];
 
 interface Rule {
   id: string; syntax: string | null; ecmascript: string; viper: string | null; helper: string | null;
@@ -126,9 +160,11 @@ const rulesFile = () => parseJson<{ rules: Rule[] }>(
 // is that of bigint where a construct has more than one representation.
 function representationProblems(rules: Rule[]): string[] {
   return rules.flatMap(({ id, syntax, representation, signatures }) => {
-    const others = signatures.map((s) => (syntax === null ? s.result : s.operands[0]!)).filter((of) => of !== representation);
-    const suffix = /-(bigint|boolean|number|string|record)$/.exec(id)?.[1];
-    const base = rules.some((other) => other.id.startsWith(`${id}-`) && /^-(boolean|number|string|record)$/.test(other.id.slice(id.length)));
+    const others = signatures.map((s) => (syntax === null && id !== 'length-string' ? s.result : s.operands[0]!))
+      // A type with a tag is written as its value with a `?`.
+      .map((of) => (of.endsWith('?') ? 'tagged' : of)).filter((of) => of !== representation);
+    const suffix = /-(bigint|boolean|number|string|tagged|record)$/.exec(id)?.[1];
+    const base = rules.some((other) => other.id.startsWith(`${id}-`) && /^-(boolean|number|string|tagged|record)$/.test(other.id.slice(id.length)));
     return [
       ...others.map((of) => `${id}: a signature on ${of}, not on ${representation}`),
       ...(suffix !== undefined && suffix !== representation ? [`${id}: the representation is ${representation}`] : []),
@@ -159,6 +195,9 @@ const OTHER_CAPABILITY: Record<string, readonly [capability: string, reason: str
   call: CALL, 'call-boolean': CALL, 'call-number': CALL,
   argument: CALL, 'argument-boolean': CALL, 'argument-number': CALL, 'argument-record': CALL,
   'import-function': CALL,
+  'read-field-string': HEAP, 'write-field-string': HEAP, 'initial-field-string': HEAP,
+  'read-field-tagged': HEAP, 'write-field-tagged': HEAP, 'initial-field-tagged': HEAP,
+  'call-string': CALL, 'call-tagged': CALL, 'argument-string': CALL, 'argument-tagged': CALL,
   block: ['scalar.bool', 'no value: it belongs to the first capability, with the other statement of every program, if'],
   if: ['scalar.bool', 'no value of its own: its condition is a boolean'],
   while: ['control.loop', 'no value: the construct is that of loops'],
@@ -166,7 +205,7 @@ const OTHER_CAPABILITY: Record<string, readonly [capability: string, reason: str
 };
 
 test('each rule ID needs the capability of its representation, or is listed with its reason', () => {
-  const OF: Record<string, string> = { bigint: 'scalar.bigint', boolean: 'scalar.bool', number: 'scalar.number', record: 'heap.record' };
+  const OF: Record<string, string> = { bigint: 'scalar.bigint', boolean: 'scalar.bool', number: 'scalar.number', string: 'scalar.string', tagged: 'scalar.tagged', record: 'heap.record' };
   const { rules } = rulesFile();
   const found = rules.map(({ id, representation }) => [id, capabilitiesOf([id], []).capabilities.join(),
     OTHER_CAPABILITY[id]?.[0] ?? OF[representation ?? '']]);
@@ -617,7 +656,8 @@ Object.assign(NEIGHBORS, {
 });
 
 const TYPE_NEIGHBORS = ['literal-boolean', 'not', 'and', 'or', 'conditional', 'conditional-boolean', 'literal-bigint', 'less', 'less-equal', 'greater', 'greater-equal',
-  'conditional-record', 'initial-field-boolean', 'initial-field-number', 'conditional-number', 'add-number', 'divide-number', 'less-number', 'less-equal-number', 'greater-number', 'greater-equal-number'];
+  'conditional-record', 'initial-field-boolean', 'initial-field-number', 'conditional-number', 'add-number', 'divide-number', 'less-number', 'less-equal-number', 'greater-number', 'greater-equal-number',
+  'conditional-string', 'conditional-tagged', 'wrap-tagged', 'add-string'];
 
 for (const { id } of rulesFile().rules) {
   test(`${id}-neighbor`, LIMIT, async () => {
