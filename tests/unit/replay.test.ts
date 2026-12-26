@@ -349,6 +349,23 @@ test("a division by zero is a violation without a clause", LIMIT, async () => {
   assert.equal(got.record!.runs[0]!.violates, "division-by-zero");
 });
 
+// Node's message names no operator, so the violation counts only where the trace reaches a negative exponent.
+test("a negative exponent is a violation without a clause, when the trace of the input reaches one", LIMIT, async () => {
+  const power: FunctionIr = { ...fn, requires: [], ensures: [], body: [{ kind: "return", value: bin("**", lit(2n), X), span }] };
+  const message = "undefined must be positive";
+  const stand = container((value) => (value < 0n ? threw("RangeError", message) : returned(2n ** (value % 8n))));
+  const got = await replay({ run: stand.run, fn: power, counterexamples: [{ v0_x: "(- 3)" }] });
+  assert.deepEqual(got.replay, {
+    status: "violation_found", witness: [big(-3n)], concreteOutcome: { threw: { name: "RangeError", message } },
+    clauseId: null, executionIdentity: identity,
+  });
+  assert.equal(valid(got.record), null);
+  assert.equal(got.record!.runs[0]!.violates, "negative-exponent");
+  // The same error from a target without a power is none that the proof models.
+  const other = await replay({ run: stand.run, fn: { ...power, body: [{ kind: "return", value: X, span }] }, counterexamples: [{ v0_x: "(- 3)" }] });
+  assert.equal(other.replay.status, "failed");
+});
+
 test("an input without a usable result counts as failed, never as a violation", LIMIT, async () => {
   const bad: (Outcome | null)[] = [
     null, { returned: { type: "other" } }, { returned: { type: "boolean", value: false } },

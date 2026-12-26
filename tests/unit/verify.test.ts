@@ -257,6 +257,8 @@ const GATED = [
     source: "export function abs(x: bigint): bigint {\n  return x & 255n;\n}\n" },
   { closed: "scalar.number-remainder", by: "a rule", reasonCode: "UNSUPPORTED_SYNTAX", ensures: [], at: "x % 3",
     source: "export function abs(x: number): number {\n  return x % 3;\n}\n" },
+  { closed: "scalar.bigint-power", by: "a rule", reasonCode: "UNSUPPORTED_SYNTAX", ensures: [], at: "x ** 2n",
+    source: "export function abs(x: bigint): bigint {\n  return x ** 2n;\n}\n" },
   // The advice stays beside the gate.
   { closed: "function.inferred-result", by: "an unwritten result type", reasonCode: "UNSUPPORTED_TYPE", ensures: [],
     at: "export function abs(x: bigint) {\n  return x;\n}", advice: ["the result type must be written"],
@@ -300,6 +302,18 @@ for (const [body, said] of [["return x % 3;", true], ["let r = x; r %= 3; return
     assert.deepEqual(trusted.includes("the postconditions of js_num_rem in semantics/remainder.vpr"), said);
   });
 }
+
+// The obligations of `**` pass the checks of the decision and of the receipt.
+test("a proved target with ** lists an obligation for the exponent of each power", LIMIT, async (t) => {
+  const source = "export function abs(x: bigint): bigint {\n  let r = x ** 2n;\n  r **= 3n;\n  return r;\n}\n";
+  const s = setup(t, { files: { "src/abs.ts": source }, targets: [{ ensures: ["result === result ** 1n"] }] });
+  const { output, receipt } = await run({ ...s.options, openCapabilities: ALL_CAPABILITIES });
+  assert.ok(receipt !== undefined, JSON.stringify(output));
+  const [target] = receipt.targets;
+  assert.equal(target!.status, "PROVED", JSON.stringify(target));
+  assert.deepEqual(target!.obligations!.filter(({ kind }) => kind.endsWith("_exponent")).map(({ kind, state }) => [kind, state]).sort(),
+    [["contract_exponent", "PROVED"], ["source_exponent", "PROVED"], ["source_exponent", "PROVED"]]);
+});
 
 // The proof takes the bit-vector functions of bits.vpr as given, and the receipt says so for such a target only.
 for (const [body, profile, said] of [["return x & 1;", "m5", true], ["let r = x; r >>>= 1; return r;", "m5", true], ["return x + 1;", "m3", false]] as const) {
@@ -2314,7 +2328,7 @@ export function g(x: bigint): bigint { return f(x); }
 
 // Writing the result type of the caller would not help: what is refused is the callee.
 test("a caller without a written result type, of a refused function, names the refused callee", LIMIT, async (t) => {
-  const source = `export function g(x: bigint): bigint { return x ** 2n; }
+  const source = `export function g(x: bigint): bigint { return x | 1n; }
 export function direct(x: bigint) { return g(x); }
 export function held(x: bigint) { const a = g(x); return a; }
 `;

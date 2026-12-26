@@ -65,7 +65,10 @@ const BITS_PRELUDE = BITS.slice(0, BITS.indexOf('\nfunction ') + 1);
 const REMAINDER = readFileSync(new URL('../../semantics/remainder.vpr', import.meta.url), 'utf8');
 const REMAINDER_PRELUDE = REMAINDER.slice(0, REMAINDER.indexOf('\nfunction ') + 1);
 const AXIOM_AT = REMAINDER.indexOf('// Number::remainder.');
-const HELPERS = new Map([...`${semantics}${BIGINT_SHIFT}${NARROWING}${MATH}${BITS}${REMAINDER.slice(0, AXIOM_AT)}`.matchAll(/^function (\w+)\([^]*?^}\n/gm)].map((found) => [found[1]!, found[0]]));
+const POWER = readFileSync(new URL('../../semantics/power.vpr', import.meta.url), 'utf8');
+// The literal exponents that have a product of their own in power.vpr.
+const MAX_LITERAL_EXPONENT = 64n;
+const HELPERS = new Map([...`${semantics}${BIGINT_SHIFT}${POWER}${NARROWING}${MATH}${BITS}${REMAINDER.slice(0, AXIOM_AT)}`.matchAll(/^function (\w+)\([^]*?^}\n/gm)].map((found) => [found[1]!, found[0]]));
 HELPERS.set('js_num_rem', REMAINDER.slice(AXIOM_AT));
 
 // The prefixes v, c, m_, r_ and l_ keep every name away from Viper's reserved words.
@@ -159,6 +162,11 @@ function formOf(e: Operation, field = ''): { viper: string; helper: string | nul
   const rule = ruleOf(e);
   const written = { viper: rule.viper!, helper: rule.helper, operands: operandsOf(e, field) };
   if (e.kind !== 'binary' || e.type !== 'bigint') return written;
+  if (e.operator === '**') {
+    const k = integer(e.right);
+    if (k === undefined || k < 0n || k > MAX_LITERAL_EXPONENT) return written;
+    return { viper: `js_bigint_power_${k}({0})`, helper: `js_bigint_power_${k}`, operands: [e.left] };
+  }
   if (e.operator === '&') {
     const mask = integer(e.right);
     // The front end takes `&` only with a literal mask on one side.
@@ -585,7 +593,8 @@ class Writer {
     }
     if (throws(e)) {
       const clause = clauseId === undefined ? {} : { clauseId };
-      const kind = clauseId === undefined ? 'source_division' : 'contract_division';
+      const power = e.kind === 'binary' && e.operator === '**';
+      const kind = clauseId === undefined ? (power ? 'source_exponent' : 'source_division') : power ? 'contract_exponent' : 'contract_division';
       this.mark({ kind, ...clause, sourceSpan: e.span }, leftmost, e);
     }
     return leftmost;
@@ -948,7 +957,7 @@ class Writer {
     for (const [name, text] of used) {
       headers.push({ name, line: lines.length + 1 });
       block(text, NARROWING.includes(text) ? 'semantics/tagged.vpr' : MATH.includes(text) ? 'semantics/math.vpr'
-        : BITS.includes(text) ? 'semantics/bits.vpr' : REMAINDER.includes(text) ? 'semantics/remainder.vpr' : BIGINT_SHIFT.includes(text) ? 'semantics/bigint-shift.vpr' : 'semantics/bigint.vpr');
+        : BITS.includes(text) ? 'semantics/bits.vpr' : REMAINDER.includes(text) ? 'semantics/remainder.vpr' : BIGINT_SHIFT.includes(text) ? 'semantics/bigint-shift.vpr' : POWER.includes(text) ? 'semantics/power.vpr' : 'semantics/bigint.vpr');
     }
     for (const _ of this.target.fields.flatMap(({ name }) => this.parts(name))) lines.push({ span: this.target.span, origin: 'generated', reason: 'field-declaration' });
 

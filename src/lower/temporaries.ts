@@ -8,7 +8,7 @@ import { comparesLengths } from './lengths.ts';
 
 /** Whether JavaScript can throw on this operation itself. Dividing numbers never does. */
 export const throws = (e: Expression) =>
-  e.kind === 'binary' && (e.operator === '/' || e.operator === '%') && e.type === 'bigint';
+  e.kind === 'binary' && (e.operator === '/' || e.operator === '%' || e.operator === '**') && e.type === 'bigint';
 
 // Whether something in `e` must not be computed where JavaScript leaves it unread: an operation that can
 // throw, a field read, which has a check that could ask for an effect that the code does not use, or a call,

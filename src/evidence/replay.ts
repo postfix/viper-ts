@@ -12,7 +12,7 @@ import {
 } from "typescript/ast";
 import { serverFS, type FileSystemCallbacks } from "typescript/fs";
 import { clientOptions, type CompilerStart } from "../confine.ts";
-import { argumentsOf, clauseValue, isDivisionByZero, OutOfWork, resultOf, Work } from "../evaluate.ts";
+import { argumentsOf, clauseValue, isDivisionByZero, isNegativeExponent, OutOfWork, resultOf, Work } from "../evaluate.ts";
 import { PADDING } from "../frontend/precheck.ts";
 import { watched, type ProjectTarget } from "../frontend/project.ts";
 import { sha256 } from "../hash.ts";
@@ -20,6 +20,7 @@ import { canonicalInput, heapText, inputText, isTooLarge, toFile, type FileInput
 import { portableMessage } from "../terminal.ts";
 import type { FunctionIr, Statement } from "../lower/ir.ts";
 import type { Effects, Outcome, ReplayModules, ReplayRequest, ReplayResult } from "./container.ts";
+import { traceFunction } from "./trace.ts";
 import { readCounterexample, type ModelParameter } from "./model.ts";
 import type { Access, Replay, Value } from "./receipt.ts";
 import { candidates, satisfiesInTurns } from "./witness.ts";
@@ -406,6 +407,11 @@ export function judgeable(fn: FunctionIr, input: Input, outcome: Outcome): boole
 async function judge(fn: FunctionIr, input: Input, outcome: Outcome, work: Work): Promise<Judged | undefined> {
   if (!judgeable(fn, input, outcome)) return undefined;
   if ("threw" in outcome) {
+    // Node's message of a negative exponent names no operator: the violation counts only where the trace of the
+    // input raises to one.
+    if (isNegativeExponent(outcome.threw)) {
+      return traceFunction(fn, input, work).end === "negative-exponent" ? { violates: "negative-exponent" } : undefined;
+    }
     // Any other error is one that the proof does not model.
     return isDivisionByZero(outcome.threw) ? { violates: "division-by-zero" } : undefined;
   }
@@ -526,11 +532,11 @@ export async function replayTarget(options: ReplayOptions): Promise<ReplayReport
     const replay: Replay = {
       status: "violation_found",
       witness: input,
-      // Only a value of the result type or a division by zero is judged as a violation. A result of a target with
+      // Only a value of the result type, a division by zero or a negative exponent is judged as a violation. A result of a target with
       // records comes with its final heap and accesses, which are complete then.
       concreteOutcome: threw ? { threw }
         : { returned: returned as Value, ...(heap && { heap, accesses: accesses as Access[] }) },
-      // A division and an undeclared access break no clause.
+      // A thrown error and an undeclared access break no clause.
       clauseId: threw || effect ? null : violates,
       ...(effect && { effect }),
       executionIdentity: identity,

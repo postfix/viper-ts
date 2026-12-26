@@ -135,6 +135,7 @@ const MAX_FIELD_PATHS_LENGTH = 262_144;
 const OPERATORS = new Map<SyntaxKind, string>([
   [SyntaxKind.ExclamationToken, '!'], [SyntaxKind.MinusToken, '-'], [SyntaxKind.PlusToken, '+'],
   [SyntaxKind.AsteriskToken, '*'], [SyntaxKind.SlashToken, '/'], [SyntaxKind.PercentToken, '%'],
+  [SyntaxKind.AsteriskAsteriskToken, '**'],
   [SyntaxKind.LessThanToken, '<'], [SyntaxKind.LessThanEqualsToken, '<='],
   [SyntaxKind.GreaterThanToken, '>'], [SyntaxKind.GreaterThanEqualsToken, '>='],
   [SyntaxKind.EqualsEqualsEqualsToken, '==='], [SyntaxKind.ExclamationEqualsEqualsToken, '!=='],
@@ -149,6 +150,9 @@ const BIT_OPERATORS = new Set(['&', '|', '^', '~', '<<', '>>', '>>>']);
 
 const MASK_ONLY = 'the operator & on bigint values is supported only with a mask of the form 2^k - 1';
 const MAX_MASK_BITS = 1024n;
+// Number::exponentiate is approximated by the engine for most operands (design, "`**`").
+const NO_NUMBER_POWER = 'the operator ** on numbers is not supported: ECMAScript lets the engine approximate it, as Math.pow; ' +
+  'write a product such as x * x';
 
 // A bigint literal `2^k - 1`, with `k` up to 1024, also in parentheses.
 function isMask(node: Node): boolean {
@@ -313,7 +317,7 @@ export function objectName({ expression }: PropertyAccessExpression): Identifier
 
 // The compound assignments that doc/viper-ts-updates-design.md refuses wherever they stand.
 const UNSUPPORTED_COMPOUND = new Map<SyntaxKind, string>([
-  [SyntaxKind.AsteriskAsteriskEqualsToken, '**='], [SyntaxKind.QuestionQuestionEqualsToken, '??='],
+  [SyntaxKind.QuestionQuestionEqualsToken, '??='],
 ]);
 
 /** The message for such an operator; undefined for any other expression. */
@@ -357,6 +361,10 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
     if (tagged !== null) return tagged;
     // A tagged operand is used as its base type.
     const bases = kinds.map((kind) => (kind !== 'record' && kind !== 'nullish' && isTagged(kind) ? baseOf(kind) : kind));
+    if (syntax === '**' && bases.includes('number')) {
+      context.reject(node, NO_NUMBER_POWER);
+      return undefined;
+    }
     const found = ruleFor(syntax, bases);
     if (found && bases.some((base, i) => base !== kinds[i])) narrow();
     if (!found) {
@@ -371,7 +379,7 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
       return undefined;
     }
     context.used.add(found.rule.id, node);
-    if ((syntax === '/' || syntax === '%') && found.signature.result === 'bigint') context.checks.count += 1;
+    if ((syntax === '/' || syntax === '%' || syntax === '**') && found.signature.result === 'bigint') context.checks.count += 1;
     const { result } = found.signature;
     if (result !== 'record') return result;
     // Only `? :` has a record as its result.
@@ -996,6 +1004,7 @@ function checkUpdate(
     return walk.rejectType(expression, `${token} needs a bigint or a number, not ${aOrNone(kindOf(type))}${words(kindOf(type))}`);
   }
   const kinds = [type, other].map(baseKind);
+  if (operator === '**' && kinds.includes('number')) return walk.reject(at, NO_NUMBER_POWER);
   const found = ruleFor(operator, kinds);
   if (found && [type, other].some((of) => kindOf(of) !== baseKind(of))) walk.used.add('narrow', expression);
   if (!found) {

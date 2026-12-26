@@ -117,6 +117,7 @@ function joint(a: Expression, b: Expression): Type {
 const COMPOUND = new Map<SyntaxKind, BinaryOperator>([
   [SyntaxKind.PlusEqualsToken, '+'], [SyntaxKind.MinusEqualsToken, '-'], [SyntaxKind.AsteriskEqualsToken, '*'],
   [SyntaxKind.SlashEqualsToken, '/'], [SyntaxKind.PercentEqualsToken, '%'],
+  [SyntaxKind.AsteriskAsteriskEqualsToken, '**'],
   [SyntaxKind.AmpersandAmpersandEqualsToken, '&&'], [SyntaxKind.BarBarEqualsToken, '||'],
   [SyntaxKind.AmpersandEqualsToken, '&'], [SyntaxKind.BarEqualsToken, '|'], [SyntaxKind.CaretEqualsToken, '^'],
   [SyntaxKind.LessThanLessThanEqualsToken, '<<'], [SyntaxKind.GreaterThanGreaterThanEqualsToken, '>>'],

@@ -456,6 +456,7 @@ test('with one gate closed at a time, a function is read unless it needs that ca
     'scalar.number-shift': every,
     'scalar.bigint-bits': every,
     'scalar.number-remainder': every,
+    'scalar.bigint-power': every,
   };
   assert.deepEqual(Object.keys(without).sort(), [...ALL_CAPABILITIES].sort());
   for (const [closed, names] of Object.entries(without)) {
@@ -590,7 +591,7 @@ const NEIGHBORS: Record<string, string> = {
   negate: fn('return +x;'),
   add: fn('return x += y;'),
   subtract: fn('return x--;'),
-  multiply: fn('return x ** y;'),
+  multiply: fn('return x >>> y;'),
   divide: fn('return x /= y;'),
   remainder: fn('return x %= y;'),
   less: fn('return x < 5;', 'boolean'),
@@ -1176,7 +1177,7 @@ test('a refused statement or a misplaced literal says what is supported', LIMIT,
     'and ++, --, +=, -=, *=, /=, %=, &&=, ||=, &=, |=, ^=, <<=, >>= and >>>= on them';
   const literal = 'an object literal may only be the whole value of a variable or of an assignment to a variable';
   for (const [body, message] of [
-    ['a.value **= 2n; return 0n;', 'the operator **= is not supported'], ['(a.value++); return 0n;', statement],
+    ['a.value ??= 2n; return 0n;', 'the operator ??= is not supported'], ['(a.value++); return 0n;', statement],
     ['return { value: 1n };', literal], ['a.value = { value: 1n }; return 0n;', literal],
   ] as const) {
     const found = await rejected(cell(body), 'UNSUPPORTED_SYNTAX');
@@ -1427,7 +1428,7 @@ const IN_LOOPS: Record<string, [body: string, span: string]> = {
   'no condition': ['for (let i = 0n; ; i = i + 1n) { } return n;', 'for (let i = 0n; ; i = i + 1n) { }'],
   var: ['for (var i = 0n; q; ) { } return n;', 'var i = 0n'],
   increment: ['for (let i = 0n; q; n = i++) { } return n;', 'i++'],
-  compound: ['for (let i = 0n; q; i **= 2n) { } return n;', 'i **= 2n'],
+  compound: ['for (let i = 0n; q; i ??= 2n) { } return n;', 'i ??= 2n'],
   comma: ['for (let i = 0n; q; i = i + 1n, i = i + 1n) { } return n;', 'i = i + 1n, i = i + 1n'],
   'a call as the update': ['for (; q; g(n)) { } return n;', 'g(n)'],
   'a call as the init': ['for (g(n); q; ) { } return n;', 'g(n)'],

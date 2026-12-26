@@ -93,7 +93,7 @@ export interface ClaimCallee {
 }
 
 export type ObligationKind =
-  | "postcondition" | "frame" | "permission_return" | "read_effect" | "write_effect" | "source_division" | "contract_division" | "narrowing"
+  | "postcondition" | "frame" | "permission_return" | "read_effect" | "write_effect" | "source_division" | "contract_division" | "source_exponent" | "contract_exponent" | "narrowing"
   | "invariant_entry" | "invariant_kept" | "loop_permission_entry" | "loop_permission_kept" | "loop_frame_entry"
   | "loop_frame_kept" | "call_effect" | "call_requires" | "call_transfer"
   | "declared_type" | "declared_type_entry" | "declared_type_kept"
@@ -487,7 +487,7 @@ const hasStrings = (claim: Claim) => claim.features.includes("scalar.string");
 // Strings, tagged values and the forms of M5, which the profile m5 brings.
 // One pass over the features, however many forms there are.
 const M5_FEATURES: ReadonlySet<string> = new Set([
-  "scalar.string", "scalar.tagged", "function.inferred-result", "scalar.math", "module.constant", "scalar.bigint-bits", "scalar.number-remainder", ...BIT_FEATURES,
+  "scalar.string", "scalar.tagged", "function.inferred-result", "scalar.math", "module.constant", "scalar.bigint-bits", "scalar.number-remainder", "scalar.bigint-power", ...BIT_FEATURES,
 ]);
 const isM5 = (claim: Claim) => claim.features.some((feature) => M5_FEATURES.has(feature));
 const hasLoopOrCall = (claim: Claim) => hasLoop(claim) || hasCall(claim) || claim.invariants !== undefined || claim.callees !== undefined;
@@ -657,7 +657,7 @@ function checkEvidence(
 }
 
 const KINDS: readonly ObligationKind[] = [
-  "postcondition", "frame", "permission_return", "read_effect", "write_effect", "source_division", "contract_division", "narrowing",
+  "postcondition", "frame", "permission_return", "read_effect", "write_effect", "source_division", "contract_division", "source_exponent", "contract_exponent", "narrowing",
   "invariant_entry", "invariant_kept", "loop_permission_entry", "loop_permission_kept", "loop_frame_entry",
   "loop_frame_kept", "call_effect", "call_requires", "call_transfer", "declared_type", "declared_type_entry",
   "declared_type_kept",
@@ -1111,9 +1111,9 @@ function checkTarget(result: TargetResult, index: number, receipt: Receipt, dige
       continue;
     }
     if (clauseId === undefined) continue;
-    // A clause of an invariant has its two obligations and those of its divisions.
+    // A clause of an invariant has its two obligations and those of its divisions and powers.
     const known = kind === "invariant_entry" || kind === "invariant_kept" ? invariantClauses.has(clauseId)
-      : clauses.has(clauseId) || ((kind === "contract_division" || kind === "well_formed" || kind === "narrowing") && invariantClauses.has(clauseId));
+      : clauses.has(clauseId) || ((kind === "contract_division" || kind === "contract_exponent" || kind === "well_formed" || kind === "narrowing") && invariantClauses.has(clauseId));
     if (!known) return "an obligation names an unknown clause";
   }
   const wrongAdded = addedProblem(result, receipt.schemaVersion, [...clauses, ...invariantClauses]);

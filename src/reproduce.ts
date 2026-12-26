@@ -1,5 +1,6 @@
 // Repeats the run of a bundle and compares the two (design "`reproduce`"). A bundle can come from another
 // person: nothing in it chooses a program or an option, and nothing is written but into the temporary folder.
+import { isNegativeExponent } from "./evaluate.ts";
 import { LABEL } from "./evidence/redacted.ts";
 import { mkdtemp, realpath, writeFile, lstat, readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -153,7 +154,8 @@ function runsFit(runs: ReplayFileRun[], { claim, replay }: TargetResult): boolea
   const first = runs.find((run) => run.violates !== null);
   if (replay?.status !== "violation_found") return first === undefined;
   const { witness, concreteOutcome, clauseId, effect } = replay;
-  const violates = effect ? "undeclared-access" : (clauseId ?? "division-by-zero");
+  const threw = concreteOutcome && "threw" in concreteOutcome ? concreteOutcome.threw : undefined;
+  const violates = effect ? "undeclared-access" : (clauseId ?? (threw && isNegativeExponent(threw) ? "negative-exponent" : "division-by-zero"));
   const own = stableStringify(witness);
   return first !== undefined && first.violates === violates && stableStringify(first.input) === own &&
     Object.entries(concreteOutcome!).every(([name, value]) => isDeepStrictEqual(first[name], value));

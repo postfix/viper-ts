@@ -4,7 +4,7 @@
 // the Viper program or what Silicon and Z3 answered.
 import { setImmediate } from "node:timers/promises";
 import {
-  argumentsOf, CLAUSE_WORK, clauseEnvironment, evaluate, isDivisionByZero, OutOfWork, Work,
+  argumentsOf, CLAUSE_WORK, clauseEnvironment, evaluate, isDivisionByZero, isNegativeExponent, OutOfWork, Work,
   type Concrete, type Environment, type Operand, type RecordObject, JS_NULL, JS_UNDEFINED } from "../evaluate.ts";
 import { stableStringify } from "../json.ts";
 import type { Clause, Expression, FunctionIr, Statement, Variable } from "../lower/ir.ts";
@@ -28,8 +28,11 @@ export interface FalseClause {
   state: { name: string; value: Value }[];
 }
 
+// How a run of the body ends where JavaScript throws.
+type Thrown = 'division-by-zero' | 'negative-exponent';
+
 export type Trace = { end: 'returned'; value: Value; heap: InputObject[]; first?: FalseClause }
-  | { end: 'division-by-zero'; first?: FalseClause }
+  | { end: Thrown; first?: FalseClause }
   | { end: 'work' | 'too-large' | 'no-value'; first?: FalseClause };
 
 export interface TraceReport { status: 'clause_false' | 'nothing_found' | 'not_finished'; input?: FileInput; first?: FalseClause }
@@ -42,7 +45,7 @@ const MAX_LEVELS = 1_000;
 
 // Why a run of the body ends before it returns.
 class Stop extends Error {
-  readonly end: "division-by-zero" | "too-large" | "no-value" | "work";
+  readonly end: Thrown | "too-large" | "no-value" | "work";
   constructor(end: Stop["end"]) {
     super(end);
     this.end = end;
@@ -242,16 +245,20 @@ export function traceFunction(fn: FunctionIr, input: Input, work: Work): Trace {
   }
 }
 
-type Finished = Extract<Trace, { end: "returned" }> | { end: "division-by-zero"; first?: FalseClause };
+type Finished = Extract<Trace, { end: "returned" }> | { end: Thrown; first?: FalseClause };
+
+const RAISED: Record<Thrown, string> = { "division-by-zero": "divides by zero", "negative-exponent": "raises to a negative exponent" };
 
 // What differs between Node and the trace of one input, or undefined: nothing, or an error that says nothing
 // about the meaning of the source, such as one of Node's own limits.
 function difference(outcome: Outcome, trace: Finished): string | undefined {
   if ("threw" in outcome) {
-    if (!isDivisionByZero(outcome.threw)) return undefined;
-    return trace.end === "division-by-zero" ? undefined : "Node divides by zero, and the trace returns a value";
+    const threw: Thrown | undefined = isDivisionByZero(outcome.threw) ? "division-by-zero"
+      : isNegativeExponent(outcome.threw) ? "negative-exponent" : undefined;
+    if (threw === undefined || trace.end === threw) return undefined;
+    return `Node ${RAISED[threw]}, and the trace ${trace.end === "returned" ? "returns a value" : RAISED[trace.end]}`;
   }
-  if (trace.end !== "returned") return "Node returns a value, and the trace divides by zero";
+  if (trace.end !== "returned") return `Node returns a value, and the trace ${RAISED[trace.end]}`;
   if (stableStringify(outcome.returned) !== stableStringify(trace.value)) return "Node and the trace return different values";
   return stableStringify(outcome.heap ?? []) === stableStringify(trace.heap) ? undefined : "Node and the trace leave different fields";
 }

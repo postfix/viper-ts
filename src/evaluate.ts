@@ -26,6 +26,10 @@ export type Operand = Concrete | RecordObject;
 export const isDivisionByZero = ({ name, message }: { name: string; message: string }) =>
   name === "RangeError" && message === "Division by zero";
 
+// What Node says for `**` on bigint with a negative exponent. It names no operator, so replay also asks the trace.
+export const isNegativeExponent = ({ name, message }: { name: string; message: string }) =>
+  name === "RangeError" && message === "undefined must be positive";
+
 // The functions of Math as they are when the verifier starts: a replayed function can replace them.
 const { abs, sqrt, floor, ceil, trunc, round, sign, max, min } = Math;
 const MATH: Record<string, (x: number) => number> = {
@@ -96,6 +100,12 @@ function operationWork(operator: string, x: bigint, y: bigint): number {
     case "*": return Math.floor((Math.max(a, b) * root) / 8) + (nearLimit(a, b) ? a + b : 0);
     case "/":
     case "%": return Math.floor((a * root) / 4);
+    // The result is as long as `y` copies of `x`, and costs about as much as one product of that length.
+    case "**": {
+      if (y <= 1n || (x >= -1n && x <= 1n) || y > BigInt(MAX_BITS)) return 0;
+      const length = Math.min(bits(x) * Number(y), MAX_BITS) / 64;
+      return Math.floor((length * Math.sqrt(length)) / 8);
+    }
     // A left shift writes the result, which a count of one word can make long.
     case "<<": return y > 0n && y <= BigInt(MAX_BITS) ? a + Number(y / 64n) : a;
     case ">>": return y < 0n && -y <= BigInt(MAX_BITS) ? a + Number(-y / 64n) : a;
@@ -120,6 +130,16 @@ function shifted(x: bigint, n: bigint): bigint | undefined {
 // A longer string is not built: its code units take as much room as the largest bigint. Then there is no value.
 const MAX_UNITS = MAX_BITS / 16;
 
+// `x ** e` for `e` of at least 0, with a small result of a huge exponent answered without computing it.
+function power(x: bigint, e: bigint): bigint | undefined {
+  if (e === 0n) return 1n;
+  if (x === 0n || x === 1n) return x;
+  if (x === -1n) return e % 2n === 0n ? 1n : -1n;
+  // With |x| of at least 2, the result has more than (bits(x) - 1) * e bits.
+  if (BigInt(bits(x) - 1) * e >= BigInt(MAX_BITS)) return undefined;
+  return bounded(x ** e);
+}
+
 function binary(operator: Exclude<BinaryOperator, "&&" | "||">, a: Operand, b: Operand): Concrete | undefined {
   if (operator === "===") return a === b;
   if (operator === "!==") return a !== b;
@@ -137,6 +157,7 @@ function binary(operator: Exclude<BinaryOperator, "&&" | "||">, a: Operand, b: O
     case "/": return y === 0n ? undefined : x / y;
     case "%": return y === 0n ? undefined : x % y;
     case "&": return x & y;
+    case "**": return y < 0n ? undefined : power(x, y);
     case "<<": return shifted(x, y);
     case ">>": return shifted(x, -y);
     // TypeScript refuses `>>>` on bigint, and the front end refuses `|` and `^`.
@@ -180,7 +201,7 @@ export interface Environment {
   call?(callee: number, args: Operand[]): Concrete;
   allocate?(fields: ReadonlyMap<string, Concrete>): RecordObject;
   /** Told why an expression has no value. Left out, the expression is undefined. */
-  noValue?(why: "division-by-zero" | "too-large" | "no-value"): never;
+  noValue?(why: "division-by-zero" | "negative-exponent" | "too-large" | "no-value"): never;
 }
 
 // A clause reads only parameters and the result: `inputs` are the arguments in parameter order, `result` the
@@ -193,7 +214,7 @@ export const clauseEnvironment = (inputs: readonly Operand[], result?: Concrete)
 export function evaluate(expression: Expression, environment: Environment, work: Work = unlimited()): Operand | undefined {
   const value = (part: Expression) => evaluate(part, environment, work);
   // A value that is missing from here on. A part without a value only passes on what it was told.
-  const none = (why: "division-by-zero" | "too-large" | "no-value") => {
+  const none = (why: "division-by-zero" | "negative-exponent" | "too-large" | "no-value") => {
     environment.noValue?.(why);
     return undefined;
   };
@@ -247,6 +268,7 @@ export function evaluate(expression: Expression, environment: Environment, work:
       }
       const found = binary(operator, left, right);
       if (found !== undefined) return found;
+      if (operator === "**" && (right as bigint) < 0n) return none("negative-exponent");
       return none((operator === "/" || operator === "%") && right === 0n ? "division-by-zero" : "too-large");
     }
     case "field": {

@@ -617,7 +617,8 @@ export function addedOf(ir: FunctionIr, members: number): Needed[] {
   ];
 }
 
-// The bigint divisions and remainders, which throw on a zero divisor; dividing numbers never does. Not by the
+// The bigint divisions and remainders, which throw on a zero divisor, and the bigint powers, which throw on a
+// negative exponent; dividing numbers never does. Not by the
 // emitter's own test, so that a fault there does not hide a missing obligation.
 function dividing(e: Expression, clauseId?: string): Division[] {
   const all = (...operands: Expression[]) => operands.flatMap((operand) => dividing(operand, clauseId));
@@ -634,8 +635,10 @@ function dividing(e: Expression, clauseId?: string): Division[] {
     }
     case "binary": {
       const inside = all(e.left, e.right);
-      if (e.type !== "bigint" || (e.operator !== "/" && e.operator !== "%")) return inside;
-      const found = clauseId === undefined ? { kind: "source_division" as const } : { kind: "contract_division" as const, clauseId };
+      if (e.type !== "bigint" || (e.operator !== "/" && e.operator !== "%" && e.operator !== "**")) return inside;
+      const [source, contract] = e.operator === "**"
+        ? ["source_exponent", "contract_exponent"] as const : ["source_division", "contract_division"] as const;
+      const found = clauseId === undefined ? { kind: source } : { kind: contract, clauseId };
       return [...inside, { ...found, sourceSpan: e.span }];
     }
     case "conditional": return all(e.condition, e.whenTrue, e.whenFalse);
@@ -852,7 +855,7 @@ async function lowerTarget(run: TargetRun, { found, target, check, parsed, used,
     kind: contract.ensures.length > 0 ? "functional" : "safety-only",
     // A target without a loop or a call keeps the profile of M3, and so its receipt is that of M3. One with a
     // string has m5 (doc/viper-ts-strings-design.md, "Values in files").
-    profile: needs.capabilities.some((id) => id === "scalar.string" || id === "scalar.tagged" || id === "function.inferred-result" || id === "scalar.math" || id === "module.constant" || id === "scalar.number-bits" || id === "scalar.number-shift" || id === "scalar.bigint-bits" || id === "scalar.number-remainder") ? "m5" : check.loops.length > 0 || ir.callees.length > 0 ? "m4" : "m3",
+    profile: needs.capabilities.some((id) => id === "scalar.string" || id === "scalar.tagged" || id === "function.inferred-result" || id === "scalar.math" || id === "module.constant" || id === "scalar.number-bits" || id === "scalar.number-shift" || id === "scalar.bigint-bits" || id === "scalar.number-remainder" || id === "scalar.bigint-power") ? "m5" : check.loops.length > 0 || ir.callees.length > 0 ? "m4" : "m3",
     // The rules and their capabilities.
     features,
     inputDomain: check.parameters,

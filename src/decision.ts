@@ -3,7 +3,7 @@
 import { isDeepStrictEqual } from "node:util";
 import type { SyntaxKind } from "typescript/ast";
 import type { Outcome, RunnerError, RunnerRun } from "./backend/runner.ts";
-import { isDivisionByZero } from "./evaluate.ts";
+import { isDivisionByZero, isNegativeExponent } from "./evaluate.ts";
 import type { FileInput } from "./evidence/input.ts";
 import {
   effectObligationsFit, exitCode, explainObligation, ADDED_KINDS, sharedPosition,
@@ -383,7 +383,8 @@ export function decide(facts: Facts): Decision {
       if ("returned" in result && isReturned(result.returned as Value | undefined) &&
         clauseId === null && heap && accesses?.some((access) => isDeepStrictEqual(access, effect))) return end("EFFECT_VIOLATED");
     } else if (complete && "threw" in result) {
-      if (isDivisionByZero(result.threw as { name: string; message: string }) && clauseId === null) return end("RUNTIME_ERROR");
+      const threw = result.threw as { name: string; message: string };
+      if ((isDivisionByZero(threw) || isNegativeExponent(threw)) && clauseId === null) return end("RUNTIME_ERROR");
     } else if (complete && "returned" in result && isReturned(result.returned as Value | undefined) &&
       facts.postconditions.includes(clauseId!)) {
       return end("POSTCONDITION_VIOLATED");
@@ -405,7 +406,7 @@ export function decide(facts: Facts): Decision {
   const refused = obligations.filter(({ kind, state }) => state === "REJECTED" && kind !== "precondition_admission");
   if (refused.length > 0) {
     const ofClause = ({ kind, clauseId }: Obligation) =>
-      kind === "contract_division" || kind === "well_formed" || (kind === "narrowing" && clauseId !== undefined);
+      kind === "contract_division" || kind === "contract_exponent" || kind === "well_formed" || (kind === "narrowing" && clauseId !== undefined);
     if (refused.every(ofClause)) return end("CONTRACT_NOT_WELL_DEFINED");
     return { ...end("OBLIGATION_REJECTED"), diagnostics: trace ? weakInvariant(trace, refused) : [] };
   }
@@ -433,7 +434,8 @@ export function decide(facts: Facts): Decision {
   // The entries of the contract and the callees are all named, so this runs also for a target without either.
   const closure = closureProblem(facts, obligations);
   if (closure !== undefined) return disagree(closure);
-  const divided = obligations.filter(({ kind }) => kind === "source_division" || kind === "contract_division" || kind === "narrowing");
+  const divided = obligations.filter(({ kind }) => kind === "source_division" || kind === "contract_division" ||
+    kind === "source_exponent" || kind === "contract_exponent" || kind === "narrowing");
   if (!isDeepStrictEqual(sorted(divided), sorted(facts.divisions))) {
     return disagree("The obligations are not one for each division and remainder of the body and the clauses");
   }

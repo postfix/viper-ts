@@ -13,7 +13,7 @@ export type Type = ScalarType | 'record';
 // On numbers only; each converts its operands to 32 bits.
 export type BitOperator = '&' | '|' | '^' | '<<' | '>>' | '>>>';
 export type UnaryOperator = '!' | '-' | '~' | 'Math.abs' | 'Math.sqrt' | 'Math.floor' | 'Math.ceil' | 'Math.trunc' | 'Math.round' | 'Math.sign';
-export type BinaryOperator = '+' | '-' | '*' | '/' | '%' | BitOperator | '<' | '<=' | '>' | '>=' | '===' | '!==' | '&&' | '||' | 'Math.max' | 'Math.min';
+export type BinaryOperator = '+' | '-' | '*' | '/' | '%' | '**' | BitOperator | '<' | '<=' | '>' | '>=' | '===' | '!==' | '&&' | '||' | 'Math.max' | 'Math.min';
 
 /**
  * One object for each variable: every use holds the same object.

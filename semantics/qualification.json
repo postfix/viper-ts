@@ -62,6 +62,10 @@
   {
    "id": "scalar.number-remainder",
    "gate": "closed"
+  },
+  {
+   "id": "scalar.bigint-power",
+   "gate": "closed"
   }
  ],
  "evidence": {

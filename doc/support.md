@@ -4,7 +4,7 @@ Viper-TS checks that a TypeScript function meets a contract that you write. It p
 
 To install it, see [README.md](../README.md) and [toolchain.md](toolchain.md). It runs on Linux x64 only. The toolchain is pinned but not qualified yet.
 
-There are fifteen capabilities: `scalar.bool`, `scalar.bigint`, `scalar.number`, `scalar.string`, `scalar.tagged`, `heap.record`, `control.loop`, `call.closed`, `function.inferred-result`, `scalar.math`, `module.constant`, `scalar.number-bits`, `scalar.number-shift`, `scalar.bigint-bits` and `scalar.number-remainder`. A capability is open when each of its rules is qualified; `semantics/qualification.json` has the gate of each. What this document says about loops holds when `control.loop` is open, and what it says about calls when `call.closed` is open. What it says about strings holds when `scalar.string` is open, and about values that can be `null` or `undefined` when `scalar.tagged` is open. `scalar.string`, `scalar.tagged`, `function.inferred-result`, `scalar.math` and `module.constant` are closed in this version. A target that needs a closed capability ends with `UNSUPPORTED` and a message such as `the capability scalar.number is closed: its rules are not qualified, see semantics/qualification.json`. No setting opens a capability.
+There are sixteen capabilities: `scalar.bool`, `scalar.bigint`, `scalar.number`, `scalar.string`, `scalar.tagged`, `heap.record`, `control.loop`, `call.closed`, `function.inferred-result`, `scalar.math`, `module.constant`, `scalar.number-bits`, `scalar.number-shift`, `scalar.bigint-bits`, `scalar.number-remainder` and `scalar.bigint-power`. A capability is open when each of its rules is qualified; `semantics/qualification.json` has the gate of each. What this document says about loops holds when `control.loop` is open, and what it says about calls when `call.closed` is open. What it says about strings holds when `scalar.string` is open, and about values that can be `null` or `undefined` when `scalar.tagged` is open. `scalar.string`, `scalar.tagged`, `function.inferred-result`, `scalar.math` and `module.constant` are closed in this version. A target that needs a closed capability ends with `UNSUPPORTED` and a message such as `the capability scalar.number is closed: its rules are not qualified, see semantics/qualification.json`. No setting opens a capability.
 
 ## Example
 
@@ -572,6 +572,14 @@ Refused with `UNSUPPORTED_TYPE`, `the result type must be written`: returns of t
 This holds when `scalar.number-bits` (`&`, `|`, `^`, `~`) or `scalar.number-shift` (`<<`, `>>`, `>>>`) is open. `scalar.number-bits` and `scalar.number-shift` are closed in this version, where a target that uses one of these operators ends with `UNSUPPORTED`.
 
 The operators and their compound assignments are supported on two `number` values, as ECMAScript defines them: each operand is converted to 32 bits, and the count of a shift is its low 5 bits. The forms on `bigint` are the next section.
+
+## `**`
+
+This holds when `scalar.bigint-power` is open. `scalar.bigint-power` is closed in this version, where a target that uses `**` on `bigint` ends with `UNSUPPORTED`.
+
+`x ** e` and `x **= e` on `bigint` are BigInt::exponentiate. A negative exponent throws `RangeError`, so each `**` has an obligation that its exponent is not negative, and a run that raises to one is a violation. With a literal exponent from 0 to 64 the proof writes the product; with any other exponent it unfolds a recursive function one step, so a property of an unknown exponent mostly needs a loop invariant.
+
+`**` on `number` is not supported: ECMAScript lets the engine approximate it, as `Math.pow`. Write a product such as `x * x`.
 
 ## `%` on `number`
 

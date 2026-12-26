@@ -14,11 +14,12 @@ const strings = readFileSync(new URL('../../../semantics/string.vpr', import.met
 const lengths = readFileSync(new URL('../../../semantics/length.vpr', import.meta.url), 'utf8');
 const math = readFileSync(new URL('../../../semantics/math.vpr', import.meta.url), 'utf8');
 const bits = readFileSync(new URL('../../../semantics/bits.vpr', import.meta.url), 'utf8');
+const power = readFileSync(new URL('../../../semantics/power.vpr', import.meta.url), 'utf8');
 const remainder = readFileSync(new URL('../../../semantics/remainder.vpr', import.meta.url), 'utf8');
 const axiomAt = remainder.indexOf('// Number::remainder.');
 // The narrowing functions, those of Math, of the bit operators and of the bigint shifts, each of which a program has only if it uses it.
 const shifts = readFileSync(new URL('../../../semantics/bigint-shift.vpr', import.meta.url), 'utf8');
-const narrowing = [...(readFileSync(new URL('../../../semantics/tagged.vpr', import.meta.url), 'utf8') + math + bits + shifts + remainder.slice(0, axiomAt))
+const narrowing = [...(readFileSync(new URL('../../../semantics/tagged.vpr', import.meta.url), 'utf8') + math + bits + shifts + power + remainder.slice(0, axiomAt))
   .matchAll(/^function (\w+)\([^]*?^}\n/gm)].map((found) => [found[1]!, found[0]] as const)
   .concat([['js_num_rem', remainder.slice(axiomAt)]]);
 
