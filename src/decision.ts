@@ -437,7 +437,7 @@ export function decide(facts: Facts): Decision {
   if (!effectObligationsFit(obligations, facts.effects, facts.inputDomain ?? [])) return disagree("The obligations are not those of the effects");
   const found = obligations.filter(({ kind }) => ACCESSES.includes(kind));
   if (!isDeepStrictEqual(sorted(found), sorted(facts.needed.filter(({ kind }) => ACCESSES.includes(kind))))) {
-    return disagree("The obligations are not one for each read and write of a field or an element of the body");
+    return disagree("The obligations are not one for each field read and field write of the body, and each element read");
   }
   // The entries of the contract and the callees are all named, so this runs also for a target without either.
   const closure = closureProblem(facts, obligations);

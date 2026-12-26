@@ -42,14 +42,16 @@ const checkRedacted = loadSchema("redacted-report");
 
 // How the stand-in ends the proofs of a member: "gave_up" is a failed proof on which Z3 gave up, "stray" an
 // error that belongs to no obligation.
-type Answer = Outcome | "gave_up" | "stray";
+type Answer = Outcome | "gave_up" | "stray" | "outside";
 interface Answers { main?: (member: string) => Answer | undefined; precondition?: Outcome }
 
 // A runner that answers as Silicon would. A failed proof has an error at each `ensures` of the checked method.
 function standIn({ main = () => undefined, precondition }: Answers) {
   return async (input: RunnerInput): Promise<RunnerRun> => {
     const program = stripNodes(readFileSync(input.programPath, "utf8"));
-    const members = [...program.matchAll(/^(?:method|function) (\w+)/gm)].map((found) => found[1]!).filter((name) => !/^m\d/.test(name));
+    const members = [...program.matchAll(/^(?:method|function) (\w+)/gm)].map((found) => found[1]!)
+      // Silicon lists the members with a body; the fact functions of semantics/index.vpr have none.
+      .filter((name) => !/^m\d/.test(name) && !name.startsWith("js_ix_"));
     const member = members.at(-1)!;
     const probe = program.includes("assert false");
     const answer = probe ? precondition : members.map(main).find((one) => one !== undefined);
@@ -59,12 +61,18 @@ function standIn({ main = () => undefined, precondition }: Answers) {
       kind: "postcondition.violated", reason: "assertion.false", member, message: "",
       start: { line: n + 1, column: line.indexOf("(") + 2 }, end: { line: n + 1, column: line.length },
     }] : []));
+    // "outside": the bound of each element read with a constant index fails.
+    const bounds: RunnerError[] = lines.flatMap((line, n) => (/^  assert \d+ < js_length\(/.test(line) && n > header ? [{
+      kind: "assert.failed", reason: "assertion.false", member, message: "",
+      start: { line: n + 1, column: line.indexOf("assert ") + 8 }, end: { line: n + 1, column: line.length + 1 },
+    }] : []));
     const errors: RunnerError[] = probe && answer === undefined
       ? [{ kind: "assert.failed", reason: "assertion.false", member, start: null, end: null, message: "" }]
       : answer === "stray" ? [{ kind: "assert.failed", reason: "assertion.false", member, start: null, end: null, message: "" }]
+      : answer === "outside" ? bounds
       : !probe && (answer === "gave_up" || answer === "verification_failure")
         ? refused.map((error) => (answer === "gave_up" ? { ...error, reasonUnknown: "(incomplete (theory arithmetic))" } : error)) : [];
-    const outcome: Outcome = answer === "gave_up" || answer === "stray" ? "verification_failure"
+    const outcome: Outcome = answer === "gave_up" || answer === "stray" || answer === "outside" ? "verification_failure"
       : answer ?? (errors.length > 0 ? "verification_failure" : "success");
     const budget = Math.ceil(input.timeoutMs / 1000);
     const options = ["--exhaleMode=1"];
@@ -146,6 +154,11 @@ const CASES: Record<string, Case> = {
   falseCall: { bodies: { f: "return g(0n);", g: "return x;" }, contracts: { g: { requires: ["x > 0n"] } }, answers: only("f", "verification_failure"), expected: ["CALL_PRECONDITION_FALSE", "PROVED"] },
   typeError: { bodies: { f: "const y: bigint = 1; return x;" }, expected: ["TYPE_ERROR"] },
   contract: { contracts: { f: { ensures: ["result >="] } }, expected: ["INVALID_CONTRACT"] },
+  outOfBounds: {
+    source: "export function f(a: bigint[], x: bigint): bigint {\n  const y = a[0]!;\n  return x;\n}\n",
+    contracts: { f: { ensures: ["result === x"], effects: [{ root: "a", elements: true, mode: "read" }] } },
+    answers: all("outside"), expected: ["INDEX_NOT_IN_BOUNDS"],
+  },
   noTarget: { bodies: { f: "return x;" }, contracts: { f: { symbol: "gone" } }, expected: ["TARGET_NOT_FOUND"] },
 };
 
@@ -175,7 +188,9 @@ async function run(name: string, given: Case, receiptVersion?: 2) {
     `export function ${symbol}(x: bigint): bigint {\n  ${body}\n}\n`).join("");
   write("app/tsconfig.json", "{}");
   write("app/src/abs.ts", source);
-  write("app/contracts.json", JSON.stringify({ schemaVersion: 1, targets: Object.keys(bodies).map((symbol) => {
+  // An effect on elements stands only in a file of version 2.
+  const elements = JSON.stringify(given.contracts ?? {}).includes('"elements"');
+  write("app/contracts.json", JSON.stringify({ schemaVersion: elements ? 2 : 1, targets: Object.keys(bodies).map((symbol) => {
     const over = given.contracts?.[symbol];
     return { file: "src/abs.ts", symbol, requires: [], ensures: ["result === x"], effects: [], invariants: [],
       ...(typeof over === "function" ? over(source) : over) };

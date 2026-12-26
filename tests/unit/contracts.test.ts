@@ -81,7 +81,7 @@ test('a broken format is INVALID_CONTRACT', async () => {
     ['missing field', [{ file: 'a.ts', symbol: 'f', requires: [], ensures: [], effects: [] }]],
     ['unknown field', [target({ assume: ['false'] })]],
     ['unknown top field', [target()], { viper: 'inhale false' }],
-    ['other version', [target()], { schemaVersion: 2 }],
+    ['other version', [target()], { schemaVersion: 3 }],
     ['clause that is not text', [target({ ensures: [true] })]],
     ['empty symbol', [target({ symbol: '' })]],
     ['effect mode', [target({ effects: [{ root: 'a', field: 'b', mode: 'own' }] })]],
