@@ -256,7 +256,7 @@ const TRUSTED_STRINGS = "The same holds for the meaning of semantics/string.vpr 
 const ELEMENTS = "[]";
 
 // Added to trusted-tools for a target with an array (M6 design "Receipt and `reproduce`"), behind that of math.vpr.
-const TRUSTED_ARRAYS = "The same holds for the meaning of semantics/array.vpr and semantics/index.vpr, with the facts that relate array keys to numbers, and for the methods js_init_array_*, which give a new array its length and one permission for each element";
+const TRUSTED_ARRAYS = "The same holds for the meaning of semantics/array.vpr, semantics/element.vpr and semantics/index.vpr, with the facts that relate array keys to numbers, and for the methods js_init_array_*, which give a new array its length and one permission for each element";
 
 // The texts of a target with a record parameter (M3 design "Assumptions"). A target without one keeps all
 // its texts, because a stored receipt is compared with the texts of the running version.

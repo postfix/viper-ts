@@ -1889,3 +1889,9 @@ test("a receipt of version 2 has none of the files and fields of version 3", () 
     r.artifacts.find((of: any) => of.relativePath === "targets/0/obligations.json").sha256 = sha(obligationsFile(r.targets[0].obligations, 2));
   }), "nodeId", /nodeId exactly in version 3/);
 });
+
+test('a target with an array trusts the meaning of its three semantics files', () => {
+  const [trusted] = assumptionsOf('a.ts', [], [], [], { loops: [], imports: false }, false, true)
+    .filter(({ id }) => id === 'trusted-tools');
+  assert.ok(trusted!.text.includes('The same holds for the meaning of semantics/array.vpr, semantics/element.vpr and semantics/index.vpr, with the facts that relate array keys to numbers'), trusted!.text);
+});
