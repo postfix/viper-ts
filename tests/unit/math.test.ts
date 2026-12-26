@@ -76,7 +76,7 @@ const REFUSED: Record<string, [string, RegExp]> = {
   'an augmentation of Math': [`export {};\ndeclare global { interface Math { twice(x: number): number } }\n${body('Math.abs(x)', 'x: number')}`, /./],
   'a declared global Math': [`export {};\ndeclare global { var Math: Math }\n${body('Math.abs(x)', 'x: number')}`, /./],
   'a constant of an augmented Math': [`export {};\ndeclare global { interface Math { readonly tau: number } }\n${body('Math.PI', 'x: number')}`, /./],
-  '** beside Math': [body('Math.abs(x) ** 2', 'x: number'), /this operator is not supported|\*\*/],
+  '** beside Math': [body('Math.abs(x) ** 2', 'x: number'), /the operator \*\* on numbers is not supported/],
 };
 
 for (const [name, [source, message]] of Object.entries(REFUSED)) {
@@ -84,7 +84,8 @@ for (const [name, [source, message]] of Object.entries(REFUSED)) {
     const found = await checked(t, source, {}, {});
     assert.notEqual(found.reasonCode, null);
     assert.ok(found.rejections.some((one) => message.test(one.message)), JSON.stringify(found.rejections));
-    assert.ok(!found.rules.some((rule) => rule.startsWith('math-')), found.rules.join());
+    // Beside Math, the operator is what is refused: its operands are read first, as `**` of bigint values is supported.
+    if (name !== '** beside Math') assert.ok(!found.rules.some((rule) => rule.startsWith('math-')), found.rules.join());
   });
 }
 

@@ -156,7 +156,7 @@ test('names and calls', LIMIT, async () => {
 test('text that tries to add Viper code, or JavaScript that does something', LIMIT, async () => {
   await refusedClauses('ensures', ['p ==> false', 'forall i: Int :: true', 'assume false', 'true) ensures (false', 'acc(x.value)',
     'x = 0n', 'p || (x += 1n) > 0n', 'x++ > 0n', 'eval("1") === x', 'x as any', '(() => true)()', 'import("a") === x',
-    'x ** x === x', 'x == x', 'typeof x === "bigint"', 'x === 1', 'x === null', '+x === x', 'x?.y === x']);
+    '(x **= x) === x', 'x == x', 'typeof x === "bigint"', 'x === 1', 'x === null', '+x === x', 'x?.y === x']);
 });
 
 test('types are checked by rule, and a clause is boolean', LIMIT, async () => {
