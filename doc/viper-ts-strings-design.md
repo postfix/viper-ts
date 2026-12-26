@@ -1,6 +1,6 @@
 # Viper-TS: strings and tagged values
 
-**Status:** approved with changes, 25 December 2026; the changes are in. No product code of this design yet.
+**Status:** approved with changes, 25 December 2026; the changes are in. The design is in the code; `scalar.string` and `scalar.tagged` are closed in this version.
 **Base:** commit 661438c, which has one operand representation per rule ID. This document states only what is added or changed. It builds the open part of R-SEM-03: "`===` on strings and on tagged values".
 
 "The spec" is `doc/SPEC-DRAFT.md`. A **tagged value** is a value whose kind is known only at run time: here a value of one base type, `null` or `undefined`. A **literal union** is a type such as `"on" | "off"`.
