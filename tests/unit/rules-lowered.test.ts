@@ -48,7 +48,7 @@ async function targetsOf(project: OpenProject, contracts: TargetContract[]): Pro
     const result = await project.analyze(async () => {
       // The corpus runs with every gate open (tests/corpus/harness.ts).
       const check = await checkFunction(found.node.getSourceFile(), found.node, found.checker, contract, found, entries,
-        { inferResult: true, math: true });
+        { inferResult: true });
       assert.equal(check.reasonCode, null, key);
       const signature = {
         parameters: check.parameters, returnType: check.returnType!, fields: check.fields,

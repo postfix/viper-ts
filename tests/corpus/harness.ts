@@ -392,7 +392,7 @@ export async function compareWithTrace(c: CorpusCase, workspace: Workspace, foll
       const check = await project.analyze(() =>
         checkFunction(found.node.getSourceFile(), found.node, found.checker, contract, found, entries,
           // The corpus runs with every gate open.
-          { inferResult: true, math: true }));
+          { inferResult: true }));
       if (check.reasonCode !== null) throw new Error(`${contract.symbol}: ${check.rejections[0]?.message}`);
       const signature = {
       parameters: check.parameters, returnType: check.returnType!, fields: check.fields,

@@ -53,13 +53,13 @@ function nodesOf(root: Node, wanted: (node: Node) => boolean, skip: (node: Node)
   return found;
 }
 
-/** The positions of the identifiers `Math` under `root` that mean the `Math` of the library. */
-export async function libraryMaths(checker: Checker, isLibrary: IsLibrary, root: Node): Promise<Set<number>> {
+/** The identifiers `Math` under `root` that mean the `Math` of the library, by position and in source order. */
+export async function libraryMaths(checker: Checker, isLibrary: IsLibrary, root: Node): Promise<Map<number, Identifier>> {
   const found = nodesOf(root, (node) => node.kind === SyntaxKind.Identifier && (node as Identifier).text === 'Math') as Identifier[];
-  if (found.length === 0) return new Set();
+  if (found.length === 0) return new Map();
   const symbols = await checker.getSymbolAtLocation(found);
-  const result = new Set<number>();
-  for (const [i, node] of found.entries()) if (await isLibraryMath(symbols[i], isLibrary)) result.add(node.pos);
+  const result = new Map<number, Identifier>();
+  for (const [i, node] of found.entries()) if (await isLibraryMath(symbols[i], isLibrary)) result.set(node.pos, node);
   return result;
 }
 

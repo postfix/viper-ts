@@ -29,7 +29,7 @@ import { checkClauses, parseClauses, readContracts, type ParsedClause, type Targ
 import { openProject, ProjectError, type OpenProject, type ProjectTarget } from "./frontend/project.ts";
 import { readChecked } from "./frontend/snapshot.ts";
 import { checkEffects } from "./frontend/effects.ts";
-import { checkFunction, type CalleeEntry, type CalleeSignature, type FunctionCheck, type LoopCheck } from "./frontend/subset.ts";
+import { checkFunction, UNWRITTEN, type CalleeEntry, type CalleeSignature, type FunctionCheck, type LoopCheck } from "./frontend/subset.ts";
 import { sha256 } from "./hash.ts";
 import { structureOf } from "./json.ts";
 import type { Expression, FunctionIr, Statement } from "./lower/ir.ts";
@@ -290,13 +290,16 @@ const closedMessage = (id: CapabilityId) =>
 function gated(
   check: FunctionCheck, contract: TargetContract, open: ReadonlySet<CapabilityId>, position: (at: { start: number; end: number }) => SourcePosition,
 ): Diagnostic[] {
-  return LOOPS_AND_CALLS.flatMap((id) => {
+  const math = open.has("scalar.math") ? undefined
+    : check.places.get(check.rules.find((rule) => capabilityOf(rule) === "scalar.math") ?? "") ?? check.mathAt;
+  const ofMath = math ? [{ message: closedMessage("scalar.math"), span: position(math) }] : [];
+  return [...ofMath, ...LOOPS_AND_CALLS.flatMap((id) => {
     if (open.has(id)) return [];
     const used = check.rules.some((rule) => capabilityOf(rule) === id);
     if (!used && !(id === "control.loop" && contract.invariants.length > 0)) return [];
     const first = [...check.places].find(([of]) => capabilityOf(of) === id)?.[1];
     return [{ message: closedMessage(id), span: first ? position(first) : null }];
-  });
+  })];
 }
 
 // Design limit "Length of a target function": nothing in a longer one is read. checkFunction refuses it.
@@ -688,8 +691,7 @@ async function checkTargetSource(run: TargetRun): Promise<Ended | Checked> {
   entry.target = target;
   if (unparsed !== undefined) return { ended: rejected(target, "UNSUPPORTED_SYNTAX", [{ message: unparsed, span: null }]) };
   const check = await project.analyze(() => checkFunction(node.getSourceFile(), node, checker, contract, found, entries,
-    { inferResult: (options.openCapabilities ?? openCapabilities()).has("function.inferred-result"),
-      math: (options.openCapabilities ?? openCapabilities()).has("scalar.math") }));
+    { inferResult: (options.openCapabilities ?? openCapabilities()).has("function.inferred-result") }));
   // A callee has a signature when its parameters, result type and effects are accepted. A wrong clause or a
   // missing invariant, which are checked after its types, leave it.
   const reason = check.reasonCode as ReasonCode | null;
@@ -702,13 +704,16 @@ async function checkTargetSource(run: TargetRun): Promise<Ended | Checked> {
   const rejections = check.rejections.map(({ reasonCode, message, range }) => ({ reasonCode, message, span: range && position(range) }));
   const open: ReadonlySet<CapabilityId> = options.openCapabilities ?? openCapabilities();
   const atGate = gated(check, contract, open, position);
+  // Without a written result type, the advice to write it stays beside the gate that would make it needless.
+  const unwritten = open.has("function.inferred-result") ? undefined : rejections.find(({ message }) => message === UNWRITTEN);
+  const ofUnwritten = unwritten ? [{ message: closedMessage("function.inferred-result"), span: unwritten.span }] : [];
   if (atGate.length > 0) {
     // What else is refused, but nothing that only a loop or a call brings.
-    const syntax = rejections.filter(({ reasonCode }) => reasonCode === "UNSUPPORTED_SYNTAX");
-    return { ended: rejected(target, "UNSUPPORTED_SYNTAX", [...atGate, ...syntax.map(({ message, span }) => ({ message, span }))]) };
+    const syntax = rejections.filter(({ reasonCode, message }) => reasonCode === "UNSUPPORTED_SYNTAX" || message === UNWRITTEN);
+    return { ended: rejected(target, "UNSUPPORTED_SYNTAX", [...atGate, ...ofUnwritten, ...syntax.map(({ message, span }) => ({ message, span }))]) };
   }
   if (check.reasonCode !== null) {
-    return { ended: rejected(target, check.reasonCode, rejections.map(({ message, span }) => ({ message, span }))) };
+    return { ended: rejected(target, check.reasonCode, [...ofUnwritten, ...rejections.map(({ message, span }) => ({ message, span }))]) };
   }
   // A result type that is not written and that only a refused callee would give: nothing else can be judged.
   if (check.returnType === null) {
