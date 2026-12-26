@@ -255,6 +255,8 @@ const GATED = [
     source: "export function abs(x: number): number {\n  return x >>> 1;\n}\n" },
   { closed: "scalar.bigint-bits", by: "a rule", reasonCode: "UNSUPPORTED_SYNTAX", ensures: [], at: "x & 255n",
     source: "export function abs(x: bigint): bigint {\n  return x & 255n;\n}\n" },
+  { closed: "scalar.number-remainder", by: "a rule", reasonCode: "UNSUPPORTED_SYNTAX", ensures: [], at: "x % 3",
+    source: "export function abs(x: number): number {\n  return x % 3;\n}\n" },
   // The advice stays beside the gate.
   { closed: "function.inferred-result", by: "an unwritten result type", reasonCode: "UNSUPPORTED_TYPE", ensures: [],
     at: "export function abs(x: bigint) {\n  return x;\n}", advice: ["the result type must be written"],
@@ -283,6 +285,19 @@ for (const { closed, by, reasonCode, ensures, at, source, ...row } of GATED) {
     assert.equal(text.slice(span!.startUtf16, span!.endUtf16), inClause ? JSON.stringify(at) : at);
     // No program is written for it.
     assert.equal(receipt!.targets[0]!.claim, undefined);
+  });
+}
+
+// The one function without a body is taken as given, and the receipt says so for a target with `%` on numbers only.
+for (const [body, said] of [["return x % 3;", true], ["let r = x; r %= 3; return r;", true], ["return x / 3;", false]] as const) {
+  test(`the receipt of ${body} ${said ? "names" : "does not name"} the postconditions of js_num_rem`, LIMIT, async (t) => {
+    const source = `export function abs(x: number): number {\n  ${body}\n}\n`;
+    const s = setup(t, { files: { "src/abs.ts": source }, targets: [{ ensures: [] }] });
+    const { output, receipt } = await run({ ...s.options, openCapabilities: ALL_CAPABILITIES });
+    assert.ok(receipt !== undefined, JSON.stringify(output));
+    const claim = receipt.targets[0]!.claim!;
+    const trusted = claim.assumptions.find(({ id }) => id === "trusted-tools")!.text;
+    assert.deepEqual(trusted.includes("the postconditions of js_num_rem in semantics/remainder.vpr"), said);
   });
 }
 

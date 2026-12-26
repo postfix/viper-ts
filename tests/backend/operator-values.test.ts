@@ -1,4 +1,4 @@
-// The rules of the bitwise operators and shifts against Node, the whole way: parser, typed form, Viper,
+// The rules of `%`, of the bitwise operators and of the shifts on numbers against Node, the whole way: parser, typed form, Viper,
 // Silicon. number-values.test.ts covers the rules of semantics/rules.json; these stand in rules-closed.json.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -17,7 +17,8 @@ const why = (got: RunnerRun) => got.log.toString() + JSON.stringify(got.result?.
 
 interface Rule { id: string; capability: string; syntax: string; viper: string | null; signatures: { operands: string[] }[] }
 const closed = (JSON.parse(readFileSync(new URL('../../semantics/rules-closed.json', import.meta.url), 'utf8')) as { rules: Rule[] }).rules;
-const RULES = closed.filter((rule) => rule.capability === 'scalar.number-bits' || rule.capability === 'scalar.number-shift');
+const CAPABILITIES = ['scalar.number-remainder', 'scalar.number-bits', 'scalar.number-shift'];
+const RULES = closed.filter((rule) => CAPABILITIES.includes(rule.capability));
 const OPERATORS = RULES.filter((rule) => rule.viper !== null);
 const UPDATES = RULES.filter((rule) => rule.viper === null);
 
@@ -82,9 +83,9 @@ async function rejected(name: string, programs: FunctionIr[]): Promise<string[]>
   return judged.obligations.flatMap((o, i) => (o.state === 'REJECTED' ? [obligations[i]!.member] : []));
 }
 
-test('the cases cover every rule of the bitwise operators and shifts', () => {
-  assert.equal(OPERATORS.length, 7);
-  assert.equal(UPDATES.length, 6);
+test('the cases cover every rule of %, of the bitwise operators and of the shifts', () => {
+  assert.equal(OPERATORS.length, 8);
+  assert.equal(UPDATES.length, 7);
 });
 
 for (const rule of RULES) {

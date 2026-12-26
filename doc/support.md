@@ -4,7 +4,7 @@ Viper-TS checks that a TypeScript function meets a contract that you write. It p
 
 To install it, see [README.md](../README.md) and [toolchain.md](toolchain.md). It runs on Linux x64 only. The toolchain is pinned but not qualified yet.
 
-There are fourteen capabilities: `scalar.bool`, `scalar.bigint`, `scalar.number`, `scalar.string`, `scalar.tagged`, `heap.record`, `control.loop`, `call.closed`, `function.inferred-result`, `scalar.math`, `module.constant`, `scalar.number-bits`, `scalar.number-shift` and `scalar.bigint-bits`. A capability is open when each of its rules is qualified; `semantics/qualification.json` has the gate of each. What this document says about loops holds when `control.loop` is open, and what it says about calls when `call.closed` is open. What it says about strings holds when `scalar.string` is open, and about values that can be `null` or `undefined` when `scalar.tagged` is open. `scalar.string`, `scalar.tagged`, `function.inferred-result`, `scalar.math` and `module.constant` are closed in this version. A target that needs a closed capability ends with `UNSUPPORTED` and a message such as `the capability scalar.number is closed: its rules are not qualified, see semantics/qualification.json`. No setting opens a capability.
+There are fifteen capabilities: `scalar.bool`, `scalar.bigint`, `scalar.number`, `scalar.string`, `scalar.tagged`, `heap.record`, `control.loop`, `call.closed`, `function.inferred-result`, `scalar.math`, `module.constant`, `scalar.number-bits`, `scalar.number-shift`, `scalar.bigint-bits` and `scalar.number-remainder`. A capability is open when each of its rules is qualified; `semantics/qualification.json` has the gate of each. What this document says about loops holds when `control.loop` is open, and what it says about calls when `call.closed` is open. What it says about strings holds when `scalar.string` is open, and about values that can be `null` or `undefined` when `scalar.tagged` is open. `scalar.string`, `scalar.tagged`, `function.inferred-result`, `scalar.math` and `module.constant` are closed in this version. A target that needs a closed capability ends with `UNSUPPORTED` and a message such as `the capability scalar.number is closed: its rules are not qualified, see semantics/qualification.json`. No setting opens a capability.
 
 ## Example
 
@@ -316,7 +316,7 @@ export function twice(n: bigint): bigint {
 `x++`, `++x`, `x--`, `--x`, `x += e`, `x -= e`, `x *= e`, `x /= e`, `x %= e`, `x &&= e`, `x ||= e` and, where their operators are supported, `x &= e`, `x |= e`, `x ^= e`, `x <<= e`, `x >>= e` and `x >>>= e` mean the same as the long form with `=`, such as `x = x + e`. The target is a `let` variable, a parameter or a field `a.f`.
 
 - **Where:** as a statement of its own, or as the last part of a `for`. As a value, such as `return x++` or `y = (x += 1n)`, it is refused.
-- **Types:** those of the operator. `%=` is for `bigint` only, `&&=` and `||=` for `boolean`, and the bitwise and shift forms are those of the two sections on bit operators below.
+- **Types:** those of the operator. `%=` on `number` needs `scalar.number-remainder`, `&&=` and `||=` for `boolean`, and the bitwise and shift forms are those of the two sections on bit operators below.
 - **Order:** the old value of the target is read before `e` is evaluated. In `a.f += g(a)`, the field is read before the call.
 - **Effects:** an update of `a.f` needs the `write` effect on it, also `a.f ||= e` when JavaScript would not write.
 - **Division:** `/=` and `%=` on `bigint` need a right side that is not zero, as `/` and `%` do.
@@ -572,6 +572,12 @@ Refused with `UNSUPPORTED_TYPE`, `the result type must be written`: returns of t
 This holds when `scalar.number-bits` (`&`, `|`, `^`, `~`) or `scalar.number-shift` (`<<`, `>>`, `>>>`) is open. `scalar.number-bits` and `scalar.number-shift` are closed in this version, where a target that uses one of these operators ends with `UNSUPPORTED`.
 
 The operators and their compound assignments are supported on two `number` values, as ECMAScript defines them: each operand is converted to 32 bits, and the count of a shift is its low 5 bits. The forms on `bigint` are the next section.
+
+## `%` on `number`
+
+This holds when `scalar.number-remainder` is open. `scalar.number-remainder` is closed in this version, where a target that uses `%` on `number` ends with `UNSUPPORTED`.
+
+`a % b` and `a %= b` are Number::remainder. The proof does not compute it: it takes postconditions about its range, its sign and, for integral operands up to 2^53, its value as given, and the receipt says so. A value that no postcondition gives, such as `7.5 % 2 === 1.5`, is not proved.
 
 ## Bit operators on `bigint`
 

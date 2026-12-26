@@ -1,8 +1,8 @@
 // Writes one Viper program for a target, and its precondition program (design "Lowering and Viper
 // output"). The forms of expressions come from semantics/rules.json. The program must never contain
 // `assume`, `inhale`, a domain other than the unchanged texts of semantics/number.vpr,
-// string.vpr, length.vpr, math.vpr and bits.vpr, a function without a
-// body, or a call to the method that is checked: with any of these, Silicon can report success for a false
+// string.vpr, length.vpr, math.vpr, bits.vpr and remainder.vpr, a function without a
+// body other than js_num_rem of remainder.vpr, or a call to the method that is checked: with any of these, Silicon can report success for a false
 // contract. A method without a body stands only for a callee in `fn.callees`, which `decide` wants proved in
 // the same run (M4 design "Calls").
 import { readFileSync } from 'node:fs';
@@ -59,7 +59,14 @@ const MATH_PRELUDE = MATH.slice(0, MATH.indexOf('\nfunction ') + 1);
 // The domains and functions of the bitwise operators on numbers, in the same way as those of Math.
 const BITS = readFileSync(new URL('../../semantics/bits.vpr', import.meta.url), 'utf8');
 const BITS_PRELUDE = BITS.slice(0, BITS.indexOf('\nfunction ') + 1);
-const HELPERS = new Map([...`${semantics}${BIGINT_SHIFT}${NARROWING}${MATH}${BITS}`.matchAll(/^function (\w+)\([^]*?^}\n/gm)].map((found) => [found[1]!, found[0]]));
+// The domains of `%` on numbers and its functions. The last one, js_num_rem, has no body: it is the one function
+// whose postconditions a program takes as given (design "`%`"), so its text is read by itself, apart from the
+// functions that have a body.
+const REMAINDER = readFileSync(new URL('../../semantics/remainder.vpr', import.meta.url), 'utf8');
+const REMAINDER_PRELUDE = REMAINDER.slice(0, REMAINDER.indexOf('\nfunction ') + 1);
+const AXIOM_AT = REMAINDER.indexOf('// Number::remainder.');
+const HELPERS = new Map([...`${semantics}${BIGINT_SHIFT}${NARROWING}${MATH}${BITS}${REMAINDER.slice(0, AXIOM_AT)}`.matchAll(/^function (\w+)\([^]*?^}\n/gm)].map((found) => [found[1]!, found[0]]));
+HELPERS.set('js_num_rem', REMAINDER.slice(AXIOM_AT));
 
 // The prefixes v, c, m_, r_ and l_ keep every name away from Viper's reserved words.
 const plain = (name: string) => name.replace(/[^A-Za-z0-9_]/gu, '_');
@@ -280,6 +287,7 @@ class Writer {
   usesLength = false;
   usesMath = false;
   usesBits = false;
+  usesRemainder = false;
   /** The function whose text is written: the target, or the callee whose header is written. */
   fn: FunctionIr;
   private readonly fields: string;
@@ -557,6 +565,7 @@ class Writer {
     if (helper !== null) this.helpers.add(helper);
     this.usesMath ||= rule.capability === 'scalar.math' && rule.viper !== null && e.kind !== 'literal';
     this.usesBits ||= helper !== null && BITS.includes(`function ${helper}(`);
+    this.usesRemainder ||= helper !== null && REMAINDER.includes(`function ${helper}(`);
     // Behind the form's own bracket, which Silicon leaves out.
     const start = this.text.length + (viper.startsWith('(') ? 1 : 0);
     let leftmost = start;
@@ -916,7 +925,7 @@ class Writer {
     // The conversion takes a string's length as a number, so it needs both.
     const prefix = (this.usesNumber || this.usesLength ? `${PRELUDE}\n` : '')
       + (this.usesString || this.usesLength ? `${STRING_PRELUDE}\n` : '') + (this.usesLength ? `${LENGTH_PRELUDE}\n` : '')
-      + (this.usesMath ? `${MATH_PRELUDE}\n` : '') + (this.usesBits ? `${BITS_PRELUDE}\n` : '') + used.map(([, text]) => `${text}\n`).join('') + this.fields;
+      + (this.usesMath ? `${MATH_PRELUDE}\n` : '') + (this.usesBits ? `${BITS_PRELUDE}\n` : '') + (this.usesRemainder ? `${REMAINDER_PRELUDE}\n` : '') + used.map(([, text]) => `${text}\n`).join('') + this.fields;
     const members = [...used.map(([name]) => name), method];
     if (prefix.length + this.text.length > this.limit) throw new ProgramLimitError(this.limit);
 
@@ -935,10 +944,11 @@ class Writer {
     if (this.usesLength) block(LENGTH_PRELUDE, 'semantics/length.vpr');
     if (this.usesMath) block(MATH_PRELUDE, 'semantics/math.vpr');
     if (this.usesBits) block(BITS_PRELUDE, 'semantics/bits.vpr');
+    if (this.usesRemainder) block(REMAINDER_PRELUDE, 'semantics/remainder.vpr');
     for (const [name, text] of used) {
       headers.push({ name, line: lines.length + 1 });
       block(text, NARROWING.includes(text) ? 'semantics/tagged.vpr' : MATH.includes(text) ? 'semantics/math.vpr'
-        : BITS.includes(text) ? 'semantics/bits.vpr' : BIGINT_SHIFT.includes(text) ? 'semantics/bigint-shift.vpr' : 'semantics/bigint.vpr');
+        : BITS.includes(text) ? 'semantics/bits.vpr' : REMAINDER.includes(text) ? 'semantics/remainder.vpr' : BIGINT_SHIFT.includes(text) ? 'semantics/bigint-shift.vpr' : 'semantics/bigint.vpr');
     }
     for (const _ of this.target.fields.flatMap(({ name }) => this.parts(name))) lines.push({ span: this.target.span, origin: 'generated', reason: 'field-declaration' });
 

@@ -309,9 +309,11 @@ const INTRINSIC_MATH = "`Math` and the functions that the target takes from it a
 const TRUSTED_MATH = "The same holds for the meaning of semantics/math.vpr";
 // Added for a target with a bitwise operator or a shift on numbers.
 const TRUSTED_BITS = "The same holds for the meaning of semantics/bits.vpr, Z3's bit-vector theory and its fp.to_ieee_bv";
+// Added for a target with `%` on numbers: the one function without a body.
+const TRUSTED_REMAINDER = "The same holds for the postconditions of js_num_rem in semantics/remainder.vpr, which the proof takes as given and does not prove, and for Z3's bvurem and its fp.to_ieee_bv";
 const BIT_FEATURES: ReadonlySet<string> = new Set(["scalar.number-bits", "scalar.number-shift"]);
 
-export interface Closure { loops: readonly string[]; more?: number; imports: boolean; constants?: boolean; math?: boolean; bits?: boolean }
+export interface Closure { loops: readonly string[]; more?: number; imports: boolean; constants?: boolean; math?: boolean; bits?: boolean; remainder?: boolean }
 const MAX_LOOPS_NAMED = 100;
 
 export interface ClosureMember { file: string; symbol: string; claim?: Pick<Claim, "constants" | "invariants" | "callees"> & { features?: readonly string[] } | undefined }
@@ -325,6 +327,7 @@ export function closureOf(index: number, member: (index: number) => ClosureMembe
   let math: boolean = false;
   let constants: boolean = false;
   let bits: boolean = false;
+  let remainder: boolean = false;
   const seen = new Set<number>();
   const own = member(index)?.file;
   const walk = (at: number) => {
@@ -338,6 +341,7 @@ export function closureOf(index: number, member: (index: number) => ClosureMembe
     imports ||= found.file !== own || constants;
     math ||= found.claim?.features?.includes("scalar.math") === true;
     bits ||= found.claim?.features?.some((feature) => BIT_FEATURES.has(feature)) === true;
+    remainder ||= found.claim?.features?.includes("scalar.number-remainder") === true;
     const invariants = found.claim?.invariants ?? [];
     const named = invariants.slice(0, MAX_LOOPS_NAMED - loops.length);
     for (const { loop } of named) loops.push(`${found.file}:${loop.startLine} in ${found.symbol}`);
@@ -345,7 +349,7 @@ export function closureOf(index: number, member: (index: number) => ClosureMembe
     for (const { target } of found.claim?.callees ?? []) walk(target);
   };
   walk(index);
-  return { loops, more, imports, ...(constants ? { constants } : {}), ...(math ? { math } : {}), ...(bits ? { bits } : {}) };
+  return { loops, more, imports, ...(constants ? { constants } : {}), ...(math ? { math } : {}), ...(bits ? { bits } : {}), ...(remainder ? { remainder } : {}) };
 }
 
 // The contract of a function, as the claim of a caller links it.
@@ -378,7 +382,7 @@ export function assumptionsOf(
 ): Assumption[] {
   const records = domain.some(({ type }) => type === "record");
   const written = new Set(effects.flatMap(({ root, field, mode }) => (mode === "write" ? [key(root, field)] : [])));
-  const trusted = [...(strings ? [TRUSTED_STRINGS] : []), ...(closure.math ? [TRUSTED_MATH] : []), ...(closure.bits ? [TRUSTED_BITS] : [])];
+  const trusted = [...(strings ? [TRUSTED_STRINGS] : []), ...(closure.math ? [TRUSTED_MATH] : []), ...(closure.bits ? [TRUSTED_BITS] : []), ...(closure.remainder ? [TRUSTED_REMAINDER] : [])];
   return [
     ...ASSUMPTIONS.map((assumption) =>
       (records && assumption.id === "typed-callers" ? { ...assumption, text: TYPED_RECORD_CALLERS }
@@ -483,7 +487,7 @@ const hasStrings = (claim: Claim) => claim.features.includes("scalar.string");
 // Strings, tagged values and the forms of M5, which the profile m5 brings.
 // One pass over the features, however many forms there are.
 const M5_FEATURES: ReadonlySet<string> = new Set([
-  "scalar.string", "scalar.tagged", "function.inferred-result", "scalar.math", "module.constant", "scalar.bigint-bits", ...BIT_FEATURES,
+  "scalar.string", "scalar.tagged", "function.inferred-result", "scalar.math", "module.constant", "scalar.bigint-bits", "scalar.number-remainder", ...BIT_FEATURES,
 ]);
 const isM5 = (claim: Claim) => claim.features.some((feature) => M5_FEATURES.has(feature));
 const hasLoopOrCall = (claim: Claim) => hasLoop(claim) || hasCall(claim) || claim.invariants !== undefined || claim.callees !== undefined;

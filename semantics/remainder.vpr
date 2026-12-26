@@ -1,0 +1,60 @@
+domain JSRemTests interpretation (SMTLIB: "(_ FloatingPoint 11 53)") {
+  function js_rem_abs(a: JSNumber): JSNumber interpretation "fp.abs"
+  function js_rem_truncate(a: JSNumber): JSNumber interpretation "fp.roundToIntegral RTZ"
+  function js_rem_negative(a: JSNumber): Bool interpretation "fp.isNegative"
+  function js_rem_nan(a: JSNumber): Bool interpretation "fp.isNaN"
+  function js_rem_infinite(a: JSNumber): Bool interpretation "fp.isInfinite"
+}
+domain JSRemWord interpretation (SMTLIB: "(_ BitVec 64)") {
+  function js_rem_word_of(a: JSNumber): JSBits64 interpretation "fp.to_ieee_bv"
+  function js_rem_and(a: JSBits64, b: JSBits64): JSBits64 interpretation "bvand"
+  function js_rem_or(a: JSBits64, b: JSBits64): JSBits64 interpretation "bvor"
+  function js_rem_shl(a: JSBits64, b: JSBits64): JSBits64 interpretation "bvshl"
+  function js_rem_lshr(a: JSBits64, b: JSBits64): JSBits64 interpretation "bvlshr"
+  function js_rem_sub(a: JSBits64, b: JSBits64): JSBits64 interpretation "bvsub"
+  function js_rem_uge(a: JSBits64, b: JSBits64): Bool interpretation "bvuge"
+  function js_rem_urem(a: JSBits64, b: JSBits64): JSBits64 interpretation "bvurem"
+}
+domain JSRemNumber interpretation (SMTLIB: "(_ FloatingPoint 11 53)") {
+  function js_rem_of_word(a: JSBits64): JSNumber interpretation "(_ to_fp_unsigned 11 53) RNE"
+}
+
+// The magnitude of an integral number up to 2^53, as an unsigned integer of 64 bits, from its bits.
+function js_rem_magnitude(a: JSNumber): JSBits64
+{
+  let b == (js_rem_word_of(js_rem_abs(a))) in
+  let e == (js_rem_and(js_rem_lshr(b, js_bits64(52)), js_bits64(2047))) in
+  let m == (js_rem_or(js_rem_and(b, js_bits64(4503599627370495)), js_bits64(4503599627370496))) in
+  js_rem_uge(e, js_bits64(1075)) ? js_rem_shl(m, js_rem_sub(e, js_bits64(1075)))
+    : (js_rem_uge(e, js_bits64(1023)) ? js_rem_lshr(m, js_rem_sub(js_bits64(1075), e)) : js_bits64(0))
+}
+
+// The exact value of `a % b` for integral operands up to 2^53, and the one place that the trial M1 decides
+// (doc/viper-ts-operators-design.md): the unsigned remainder of the magnitudes, negated where the dividend is
+// negative. The other candidate is a - b * trunc(a / b).
+function js_num_rem_integers(a: JSNumber, b: JSNumber): JSNumber
+{
+  let r == (js_rem_of_word(js_rem_urem(js_rem_magnitude(a), js_rem_magnitude(b)))) in
+  js_rem_negative(a) ? js_num_neg(r) : r
+}
+
+// Number::remainder. No body: the proof takes these postconditions as given. Each follows from the steps of
+// ECMAScript, and tests/unit/remainder.test.ts holds each to what Node computes.
+function js_num_rem(a: JSNumber, b: JSNumber): JSNumber
+  // Finite operands, a divisor that is not zero.
+  ensures !js_rem_nan(a) && !js_rem_infinite(a) && !js_rem_nan(b) && !js_rem_infinite(b) && !js_num_eq(b, js_num(js_bits64(0))) ==>
+    !js_rem_nan(result) && !js_rem_infinite(result) && js_num_lt(js_rem_abs(result), js_rem_abs(b)) && js_num_leq(js_rem_abs(result), js_rem_abs(a)) && js_rem_negative(result) == js_rem_negative(a)
+  // The same, and a dividend below the divisor.
+  ensures !js_rem_nan(a) && !js_rem_infinite(a) && !js_rem_nan(b) && !js_rem_infinite(b) && !js_num_eq(b, js_num(js_bits64(0))) && js_num_lt(js_rem_abs(a), js_rem_abs(b)) ==> result == a
+  // The same, and a quotient of one.
+  ensures !js_rem_nan(a) && !js_rem_infinite(a) && !js_rem_nan(b) && !js_rem_infinite(b) && !js_num_eq(b, js_num(js_bits64(0))) && js_num_leq(js_rem_abs(b), js_rem_abs(a)) && js_num_lt(js_num_sub(js_rem_abs(a), js_rem_abs(b)), js_rem_abs(b)) ==>
+    js_rem_abs(result) == js_num_sub(js_rem_abs(a), js_rem_abs(b))
+  // The same, and integral operands.
+  ensures !js_rem_nan(a) && !js_rem_infinite(a) && !js_rem_nan(b) && !js_rem_infinite(b) && !js_num_eq(b, js_num(js_bits64(0))) && js_num_eq(js_rem_truncate(a), a) && js_num_eq(js_rem_truncate(b), b) ==> js_num_eq(js_rem_truncate(result), result)
+  // The same, both up to 2^53.
+  ensures !js_rem_nan(a) && !js_rem_infinite(a) && !js_rem_nan(b) && !js_rem_infinite(b) && !js_num_eq(b, js_num(js_bits64(0))) && js_num_eq(js_rem_truncate(a), a) && js_num_eq(js_rem_truncate(b), b) && js_num_leq(js_rem_abs(a), js_num(js_bits64(4845873199050653696))) && js_num_leq(js_rem_abs(b), js_num(js_bits64(4845873199050653696))) ==>
+    js_num_eq(result, js_num_rem_integers(a, b))
+  // A finite dividend, an infinite divisor.
+  ensures !js_rem_nan(a) && !js_rem_infinite(a) && js_rem_infinite(b) ==> result == a
+  // A dividend that is NaN or infinite, a divisor that is NaN or zero.
+  ensures js_rem_nan(a) || js_rem_infinite(a) || js_rem_nan(b) || js_num_eq(b, js_num(js_bits64(0))) ==> js_rem_nan(result)

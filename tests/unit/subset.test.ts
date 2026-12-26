@@ -455,6 +455,7 @@ test('with one gate closed at a time, a function is read unless it needs that ca
     'scalar.number-bits': every,
     'scalar.number-shift': every,
     'scalar.bigint-bits': every,
+    'scalar.number-remainder': every,
   };
   assert.deepEqual(Object.keys(without).sort(), [...ALL_CAPABILITIES].sort());
   for (const [closed, names] of Object.entries(without)) {
@@ -619,7 +620,7 @@ const NEIGHBORS: Record<string, string> = {
   'add-number': num('return x + 1n;'),
   'subtract-number': num('return x -= y;'),
   'multiply-number': num('return x ** y;'),
-  'divide-number': num('return x % y;'),
+  'divide-number': num('return x / 1n;'),
   'less-number': num('return x < 5n;', 'boolean'),
   'less-equal-number': num('return x <= 5n;', 'boolean'),
   'greater-number': num('return x > 5n;', 'boolean'),
@@ -1189,7 +1190,6 @@ const UPDATE_REFUSALS: [body: string, reasonCode: string, span: string, message:
   ['let q = a.open; q++; return 0n;', 'UNSUPPORTED_TYPE', 'q++', '++ needs a bigint or a number, not a boolean'],
   ['a.open--; return 0n;', 'UNSUPPORTED_TYPE', 'a.open--', '-- needs a bigint or a number, not a boolean'],
   ['let c = a; c++; return 0n;', 'UNSUPPORTED_TYPE', 'c++', '++ needs a bigint or a number, not a record'],
-  ['let y = 1; y %= 2; return 0n;', 'UNSUPPORTED_TYPE', 'y %= 2', 'remainder does not accept number and number'],
   ['let x = 1n; x &&= a.open; return x;', 'UNSUPPORTED_TYPE', 'x &&= a.open', 'and does not accept bigint and boolean'],
   ['let q = a.open; q += q; return 0n;', 'UNSUPPORTED_TYPE', 'q += q', 'add does not accept boolean and boolean'],
   ['a.value += 1; return 0n;', 'UNSUPPORTED_TYPE', 'a.value += 1', 'add does not accept bigint and number'],
@@ -1315,7 +1315,7 @@ test('gives the number rules and types', LIMIT, async () => {
 
 // Everything under "Still refused" of the M2 design.
 const REFUSED: [string, 'UNSUPPORTED_SYNTAX' | 'UNSUPPORTED_TYPE' | 'UNSUPPORTED_CALL', string][] = [
-  ...['x % y', 'x + 1n', 'x - 1n', 'x * true', 'x / 1n', 'x === 1n', 'x !== false', 'x < true', '1n < x', 'x ? 1 : 2']
+  ...['x + 1n', 'x - 1n', 'x * true', 'x / 1n', 'x === 1n', 'x !== false', 'x < true', '1n < x', 'x ? 1 : 2']
     .map((e): [string, 'UNSUPPORTED_TYPE', string] => [e, 'UNSUPPORTED_TYPE', num(`const a = ${e}; return x;`)]),
   ...['!x', 'x && y', 'x || y']
     .map((e): [string, 'UNSUPPORTED_TYPE', string] => [e, 'UNSUPPORTED_TYPE', num(`const a = ${e}; return x;`)]),
@@ -1327,7 +1327,6 @@ const REFUSED: [string, 'UNSUPPORTED_SYNTAX' | 'UNSUPPORTED_TYPE' | 'UNSUPPORTED
   ...['+=', '-=', '*=', '/=', '%=']
     .map((o): [string, 'UNSUPPORTED_SYNTAX', string] => [o, 'UNSUPPORTED_SYNTAX', num(`const a = (x ${o} y); return x;`)]),
   ['**=', 'UNSUPPORTED_SYNTAX', num('x **= y; return x;')],
-  ['%= on number', 'UNSUPPORTED_TYPE', num('x %= y; return x;')],
   ['a call of a global', 'UNSUPPORTED_CALL', num('const a = parseFloat(x); return x;')],
   // A string literal is in the subset, so only the call is refused.
   ['parseFloat("1")', 'UNSUPPORTED_CALL', num('const a = parseFloat("1"); return x;')],

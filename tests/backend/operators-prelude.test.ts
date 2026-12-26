@@ -90,3 +90,17 @@ for (const [i, [fault, name, from, to]] of FAULTS.entries()) {
     assert.ok(got.result!.errors.every((error) => error.kind === 'postcondition.violated'), why(got));
   });
 }
+
+// The postconditions of js_num_rem are taken as given: where two of them contradicted each other, `false` would be
+// provable after the call. One method for each shape of operands (trial M1 of the design).
+const remainder = read('remainder');
+const CALLS: [number, number][] = [[-6, 3], [5000, 2 ** 64 + 4096], [-0, 5], [7, 7], [-7, -7], [5, -Infinity], [NaN, 3], [5.5, 3], [-5.5, 2]];
+
+test('Silicon does not prove false after a call of js_num_rem', LIMIT, async () => {
+  const methods = CALLS.map(([a, b], i) =>
+    `method call${i}() returns (r: JSNumber)\n  ensures false\n{\n  r := js_num_rem(${literal(a)}, ${literal(b)})\n}\n`).join('');
+  const got = await run(folder, 'remainder_vacuity', `${prelude}${remainder}\n${methods}`);
+  assert.equal(got.outcome, 'verification_failure', why(got));
+  assert.equal(got.result!.errors.length, CALLS.length, why(got));
+  assert.ok(got.result!.errors.every((error) => error.kind === 'postcondition.violated'), why(got));
+});

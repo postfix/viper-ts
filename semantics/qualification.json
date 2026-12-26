@@ -58,6 +58,10 @@
   {
    "id": "scalar.bigint-bits",
    "gate": "closed"
+  },
+  {
+   "id": "scalar.number-remainder",
+   "gate": "closed"
   }
  ],
  "evidence": {

@@ -57,5 +57,7 @@
 {"id": "shift-right", "syntax": ">>", "ecmascript": "sec-signed-right-shift-operator", "capability": "scalar.bigint-bits", "representation": "bigint", "signatures": [{"operands": ["bigint", "bigint"], "result": "bigint"}], "viper": "js_bigint_shl({0}, -{1})", "helper": "js_bigint_shl"},
 {"id": "bit-and-mask-assign", "syntax": "&=", "ecmascript": "sec-assignment-operators", "capability": "scalar.bigint-bits", "representation": "bigint", "signatures": [], "viper": null, "helper": null},
 {"id": "shift-left-assign", "syntax": "<<=", "ecmascript": "sec-assignment-operators", "capability": "scalar.bigint-bits", "representation": "bigint", "signatures": [], "viper": null, "helper": null},
-{"id": "shift-right-assign", "syntax": ">>=", "ecmascript": "sec-assignment-operators", "capability": "scalar.bigint-bits", "representation": "bigint", "signatures": [], "viper": null, "helper": null}
+{"id": "shift-right-assign", "syntax": ">>=", "ecmascript": "sec-assignment-operators", "capability": "scalar.bigint-bits", "representation": "bigint", "signatures": [], "viper": null, "helper": null},
+{"id": "remainder-number", "syntax": "%", "ecmascript": "sec-multiplicative-operators", "capability": "scalar.number-remainder", "representation": "number", "signatures": [{"operands": ["number", "number"], "result": "number"}], "viper": "js_num_rem({0}, {1})", "helper": "js_num_rem"},
+{"id": "remainder-assign-number", "syntax": "%=", "ecmascript": "sec-assignment-operators", "capability": "scalar.number-remainder", "representation": "number", "signatures": [], "viper": null, "helper": null}
 ] }

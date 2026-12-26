@@ -150,6 +150,7 @@ function binary(operator: Exclude<BinaryOperator, "&&" | "||">, a: Operand, b: O
 
 function numberBinary(operator: string, x: number, y: number): number | boolean {
   switch (operator) {
+    case "%": return x % y;
     case "+": return x + y;
     case "-": return x - y;
     case "*": return x * y;
