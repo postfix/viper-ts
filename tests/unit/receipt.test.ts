@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
-import { ADDED_KINDS, assumptionsOf, PERMISSION_POLICY, exitCode, explained, obligationsFile, validateReceipt, type Obligation, type ObligationKind, type ReasonCode, type Receipt, type Status, type TargetResult } from "../../src/evidence/receipt.ts";
+import { ADDED_KINDS, assumptionsOf, closureOf, contractDigestOf, PERMISSION_POLICY, exitCode, explained, obligationsFile, validateReceipt, type Obligation, type ObligationKind, type ReasonCode, type Receipt, type Status, type TargetResult } from "../../src/evidence/receipt.ts";
 import { fileListDigest } from "../../src/hash.ts";
 import { stableStringify } from "../../src/json.ts";
 import { loadSchema } from "../../src/json.ts";
@@ -34,7 +34,7 @@ function abs(): TargetResult {
     target: { relativePath: "src/abs.ts", symbol: "abs", sourceSha256: hash, utf16Span: { start: 0, end: 68 }, byteSpan: { start: 0, end: 68 } },
     status: "PROVED", reasonCode: null, diagnostics: [],
     claim: {
-      kind: "functional", permissionPolicy: PERMISSION_POLICY, profile: "m2", features: ["negate", "return"], inputDomain: [{ name: "x", type: "bigint" }],
+      kind: "functional", permissionPolicy: PERMISSION_POLICY, profile: "m2", features: ["negate", "return", "scalar.bigint"], inputDomain: [{ name: "x", type: "bigint" }],
       assumptions: [...ASSUMPTIONS], conditionalOn: "external-callers",
       preconditions: [], postconditions: [{ id: "ensures[0]", text: "result >= 0n" }], effects: [],
     },
@@ -546,7 +546,9 @@ test("members and features are each read a few times, however many there are", (
     const { list, count } = counted(field === "features" ? names : [...names].reverse());
     if (field === "features") receipt.targets[0]!.claim!.features = list;
     else receipt.targets[0]!.backend!.observedMembers = list;
-    accepted(receipt);
+    // The long list of features names no rule, which is said after the list was read.
+    if (field === "features") assert.match(validateReceipt(receipt) ?? "accepted", /no rule and no capability/);
+    else accepted(receipt);
     assert.ok(count.reads < 20 * names.length, `${field}: ${count.reads} reads`);
   }
 });
@@ -676,6 +678,7 @@ test("a number can be a parameter, a witness and a returned value", () => {
   const nan = { type: "number", value: "7ff8000000000000" } as const;
   const target = violation();
   target.claim!.inputDomain = [{ name: "x", type: "number" }];
+  target.claim!.features = ["negate", "return", "scalar.bigint", "scalar.number"];
   target.claim!.assumptions = [...ASSUMPTIONS.slice(0, 4), { ...ASSUMPTIONS[4]!, text: "x is a value of type number" }];
   target.nonVacuity!.witness = [nan];
   target.replay = { ...target.replay!, witness: [nan], concreteOutcome: { returned: nan } };
@@ -882,7 +885,7 @@ function update(): TargetResult {
   return {
     ...base,
     claim: {
-      ...base.claim!, profile: "m3", features: ["heap.record", "read-field", "write-field"], inputDomain: domain,
+      ...base.claim!, profile: "m3", features: ["heap.record", "read-field", "scalar.bigint", "write-field"], inputDomain: domain,
       assumptions: assumptionsOf("src/abs.ts", domain, [], EFFECTS), effects: structuredClone(EFFECTS),
     },
     obligations: [
@@ -930,7 +933,7 @@ test("PROVED is refused without one permission_return for each effect and one fr
 
 test("a receipt has a write_effect exactly with the feature write-field, and a read_effect only with read-field", () => {
   const without = (kind: ObligationKind) => (t: any) => (t.obligations = t.obligations.filter((o: Obligation) => o.kind !== kind));
-  const features = (...list: string[]) => (t: any) => (t.claim.features = list);
+  const features = (...list: string[]) => (t: any) => (t.claim.features = [...list, "scalar.bigint"].sort());
   refused(updated(without("write_effect")), "a write without its obligation", /write-field/);
   refused(updated(features("heap.record", "read-field")), "a write_effect without a write", /write-field/);
   refused(updated(features("heap.record", "write-field")), "a read_effect without a read", /read-field/);
@@ -940,11 +943,11 @@ test("a receipt has a write_effect exactly with the feature write-field, and a r
 });
 
 test("the rules for a field of a boolean or a number are those of a write and of a read too", () => {
-  const features = (...list: string[]) => (t: any) => (t.claim.features = list);
-  for (const type of ["boolean", "number"]) {
-    accepted(updated(features("heap.record", `read-field-${type}`, `write-field-${type}`)));
-    refused(updated(features("heap.record", `read-field-${type}`)), "a write_effect without a write", /write-field/);
-    refused(updated(features("heap.record", `write-field-${type}`)), "a read_effect without a read", /read-field/);
+  const features = (...list: string[]) => (t: any) => (t.claim.features = [...list, "scalar.bigint"].sort());
+  for (const [type, of] of [["boolean", "scalar.bool"], ["number", "scalar.number"]] as const) {
+    accepted(updated(features("heap.record", of, `read-field-${type}`, `write-field-${type}`)));
+    refused(updated(features("heap.record", of, `read-field-${type}`)), "a write_effect without a write", /write-field/);
+    refused(updated(features("heap.record", of, `write-field-${type}`)), "a read_effect without a read", /read-field/);
   }
 });
 
@@ -1551,7 +1554,7 @@ function closed(): any {
   const g: any = abs();
   g.target.symbol = "g";
   Object.assign(g.claim, {
-    profile: "m4", features: ["control.loop", "negate", "return", "while"], preconditions: [{ id: "requires[0]", text: "x >= 0n" }],
+    profile: "m4", features: ["control.loop", "negate", "return", "scalar.bigint", "while"], preconditions: [{ id: "requires[0]", text: "x >= 0n" }],
     invariants: [{ id: "invariants[0]", loop: { startByte: 10, endByte: 30, startLine: 2 }, sourceSha256: hash, clauses: [{ id: CLAUSE, text: "i <= x" }] }],
   });
   g.claim.assumptions = assumptionsOf("src/abs.ts", g.claim.inputDomain, g.claim.preconditions, [], LOOPS);
@@ -1560,7 +1563,7 @@ function closed(): any {
   const f: any = abs();
   f.target.symbol = "f";
   Object.assign(f.claim, {
-    profile: "m4", features: ["call", "call.closed", "return"],
+    profile: "m4", features: ["call", "call.closed", "return", "scalar.bigint"],
     callees: [{ file: "src/abs.ts", symbol: "g", target: 0, contractSha256: digestOf(g.claim) }],
     assumptions: assumptionsOf("src/abs.ts", f.claim.inputDomain, [], [], LOOPS),
   });
@@ -1620,7 +1623,7 @@ test("a caller is accepted only with its callee PROVED, with the same contract, 
   assert.equal(validateReceipt(run), null);
   // Each calls the other.
   broken("a cycle", (g, f) => {
-    g.claim.features = ["call", "control.loop", "negate", "return", "while"];
+    g.claim.features = ["call", "call.closed", "control.loop", "negate", "return", "scalar.bigint", "while"];
     g.claim.callees = [{ file: "src/abs.ts", symbol: "f", target: 1, contractSha256: digestOf(f.claim) }];
     g.claim.assumptions = f.claim.assumptions = assumptionsOf("src/abs.ts", g.claim.inputDomain, [], [], LOOPS);
     g.claim.preconditions = [];
@@ -1685,6 +1688,7 @@ test("the assumptions of a closure with a loop or a callee in another file", () 
     const [g, f] = r.targets;
     g.target.relativePath = "src/g.ts";
     f.claim.callees[0].file = "src/g.ts";
+    f.claim.features = ["call", "call.closed", "import-function", "return", "scalar.bigint"];
     const list = { loops: ["src/g.ts:2 in g"], imports: false };
     g.claim.assumptions = assumptionsOf("src/g.ts", g.claim.inputDomain, g.claim.preconditions, [], list);
     f.claim.assumptions = assumptionsOf("src/abs.ts", f.claim.inputDomain, [], [], { ...list, imports: true });
@@ -1888,4 +1892,113 @@ test("a receipt of version 2 has none of the files and fields of version 3", () 
     delete first.absent.nodeId;
     r.artifacts.find((of: any) => of.relativePath === "targets/0/obligations.json").sha256 = sha(obligationsFile(r.targets[0].obligations, 2));
   }), "nodeId", /nodeId exactly in version 3/);
+});
+
+// The features of a claim are those of its rules, of the types of its inputs and of the rules that its callees
+// bring. A forger also adjusts the assumptions, so they are written again here for the forged claims.
+function forged(edit: (g: any, f: any) => void, base: (g: any, f: any) => void = () => {}): unknown {
+  return changedClosed(({ targets }: any) => {
+    base(targets[0], targets[1]);
+    edit(targets[0], targets[1]);
+    for (const target of targets) target.claim.features.sort();
+    targets[1].claim.callees[0].contractSha256 = contractDigestOf(targets[0].claim);
+    const member = (at: number) => ({ file: targets[at].target.relativePath, symbol: targets[at].target.symbol, claim: targets[at].claim });
+    for (const [i, { target, claim }] of targets.entries()) {
+      claim.assumptions = assumptionsOf(target.relativePath, claim.inputDomain, claim.preconditions, claim.effects,
+        closureOf(i, member), claim.features.includes("scalar.string"));
+    }
+  });
+}
+const adds = (claim: any, ...features: string[]) => claim.features.push(...features);
+const drops = (claim: any, ...features: string[]) => (claim.features = claim.features.filter((one: string) => !features.includes(one)));
+const constFunctions = (g: any, f: any) => {
+  for (const { claim } of [g, f]) {
+    adds(claim, "function-value", "function.value");
+    claim.profile = "m5";
+  }
+};
+const withMath = (g: any) => {
+  adds(g.claim, "math-abs-number", "scalar.math", "scalar.number");
+  g.claim.profile = "m5";
+};
+function forgery(why: string, edit: (g: any, f: any) => void, message: RegExp, base?: (g: any, f: any) => void) {
+  if (base) assert.equal(validateReceipt(forged(() => {}, base)), null, `${why}: before the change`);
+  refused(forged(edit, base), why, message);
+}
+
+test("a claim cannot leave out what a function value brings", () => {
+  forgery("a caller without both", (_, f) => {
+    drops(f.claim, "function-value", "function.value");
+    f.claim.profile = "m4";
+  }, /function-value/, constFunctions);
+  forgery("a callee without the capability", (g) => {
+    drops(g.claim, "function.value");
+    g.claim.profile = "m4";
+  }, /features/, constFunctions);
+});
+
+test("a claim cannot leave out the capability of one of its rules or input types", () => {
+  forgery("Math", (g) => {
+    drops(g.claim, "scalar.math");
+    g.claim.profile = "m4";
+  }, /features/, withMath);
+  forgery("bigint", (g) => drops(g.claim, "scalar.bigint"), /features/);
+  forgery("the loop", (g) => drops(g.claim, "control.loop"), /features/);
+});
+
+test("a claim cannot have a feature that nothing in it brings", () => {
+  forgery("Math without a rule of it", (g) => {
+    adds(g.claim, "scalar.math");
+    g.claim.profile = "m5";
+  }, /features/);
+  forgery("calls without a call", (g) => adds(g.claim, "call.closed"), /features/);
+  forgery("no such rule", (g) => adds(g.claim, "no-such-rule"), /no rule and no capability/);
+});
+
+test("profile m4 is only that of a target with a loop or a call", () => {
+  refused(plainWith("m4", WRITTEN), "m4 without a loop or a call", /profile m4/);
+});
+
+test("the rule import-function stands with each callee in another file, and only with a callee", () => {
+  forgery("an import without a callee", (g) => adds(g.claim, "import-function"), /import-function/);
+  // An import can lead back to the own file, so beside a callee of it the rule is accepted.
+  assert.equal(validateReceipt(forged((_, f) => adds(f.claim, "import-function"))), null);
+});
+
+test("the constant rules are those of the types of claim.constants", () => {
+  const constant = (g: any) => {
+    g.claim.constants = [{ name: "K", file: "src/abs.ts", value: { type: "bigint", value: "1" }, span: inSource }];
+    adds(g.claim, "constant-bigint", "module.constant");
+    g.claim.profile = "m5";
+  };
+  forgery("another type", (g) => {
+    drops(g.claim, "constant-bigint");
+    adds(g.claim, "constant-string", "scalar.string");
+  }, /constant-/, constant);
+});
+
+test("a stored receipt of version 2 cannot gain a rule of the profile m5", () => {
+  const receipt = JSON.parse(readFileSync(new URL("fixtures/m3-bundles/proved/receipt.json", import.meta.url), "utf8"));
+  assert.equal(validateReceipt(receipt), null);
+  const claim = receipt.targets[0].claim;
+  claim.features = [...claim.features, "math-abs-number"].sort();
+  assert.match(validateReceipt(receipt) ?? "accepted", /version 2/);
+});
+
+test("with a tagged value a claim may name a base type that no other field of it names", () => {
+  const tagged = (g: any) => {
+    adds(g.claim, "return-tagged", "scalar.tagged", "scalar.string");
+    g.claim.profile = "m5";
+  };
+  assert.equal(validateReceipt(forged(() => {}, tagged)), null);
+});
+
+test("a claim has the capability of the type that each of its rules works on", () => {
+  forgery("a call that gives a string", (_, f) => {
+    drops(f.claim, "scalar.string");
+    f.claim.profile = "m4";
+  }, /capabilities/, (_, f) => {
+    adds(f.claim, "call-string", "scalar.string");
+    f.claim.profile = "m5";
+  });
 });

@@ -7,6 +7,15 @@ import { assumptionsOf, PERMISSION_POLICY, explained, obligationsFile, validateR
 import { decide, readMainProof, readPrecondition, runDecision, statusOf, type Facts, type UnjudgedObligation } from "../../src/decision.ts";
 import type { Input } from "../../src/evidence/input.ts";
 import type { ObligationKind } from "../../src/evidence/receipt.ts";
+import { capabilitiesOf, inputTypes, RULE_IDS } from "../../src/frontend/capabilities.ts";
+import type { Parameter } from "../../src/frontend/subset.ts";
+
+// The features of a claim with these rules. A name that is no rule, which a case gives as one that is not
+// enabled, is left out of the claim.
+function featuresOf(names: readonly string[], domain: readonly Parameter[]): string[] {
+  const rules = names.filter((name) => RULE_IDS.has(name));
+  return [...rules, ...capabilitiesOf(rules, inputTypes(domain)).capabilities].sort();
+}
 
 const MEMBERS = ["js_bigint_div", "m_f"];
 const SPAN = { file: "src/f.ts", startByte: 0, endByte: 5, startUtf16: 0, endUtf16: 5 };
@@ -462,7 +471,7 @@ test("every decision can be written to a receipt", () => {
         target: { relativePath: "src/f.ts", symbol: "f", sourceSha256: sha, utf16Span: { start: 0, end: 1 }, byteSpan: { start: 0, end: 1 } },
         status, reasonCode, diagnostics, obligations,
         claim: {
-          kind: "functional", permissionPolicy: PERMISSION_POLICY, profile: "m3", features: claimed.length > 0 ? ["read-field", "return", "write-field"] : given.rules, inputDomain,
+          kind: "functional", permissionPolicy: PERMISSION_POLICY, profile: "m3", features: featuresOf(claimed.length > 0 ? ["read-field", "return", "write-field"] : given.rules, inputDomain), inputDomain,
           assumptions: assumptionsOf("src/f.ts", inputDomain, [], claimed), conditionalOn: "external-callers",
           preconditions: [], postconditions: [{ id: "ensures[0]", text: "result >= 0n" }], effects: claimed,
         },

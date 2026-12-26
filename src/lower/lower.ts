@@ -4,7 +4,6 @@
 // error would count as a failure of the compiler.
 import { isGlobalUndefined } from '../frontend/global-undefined.ts';
 import { baseOf, isTagged, type Nullable, type Nullish, type ScalarType } from '../values.ts';
-import { readFileSync } from 'node:fs';
 import {
   NodeFlags, SyntaxKind, tokenToString, type BigIntLiteral, type BinaryExpression, type Block, type CallExpression,
   type ConditionalExpression, type Expression as Expression_, type ExpressionStatement, type FunctionExpression, type ForStatement, type Identifier, type IfStatement, type Node,
@@ -22,44 +21,18 @@ import { numberLiteralValue } from '../frontend/number-literal.ts';
 import { stringLiteralValue } from '../frontend/string-literal.ts';
 import type { ProjectTarget } from '../frontend/project.ts';
 import { staticType, type Declared, type Field, type LoopCheck, type Parameter } from '../frontend/subset.ts';
-import { loadSchema, parseJson } from '../json.ts';
+import { RULES, type Rule, type Signature } from './rules.ts';
 import { numberBits } from '../values.ts';
 import type {
   BinaryOperator, Clause, Effect, Expression, FunctionIr, State, Statement, Type, ValueType, Variable,
 } from './ir.ts';
 
-export interface Signature { operands: Type[]; result: Type }
-
 /** A function that a target calls: where it is, its index among the targets, and its typed form. */
 export interface Callee { file: string; symbol: string; target: number; fn: FunctionIr }
 
-export interface Rule {
-  id: string;
-  syntax: string | null;
-  ecmascript: string;
-  capability: CapabilityId;
-  /** The type of the value that the rule works on; null for a rule that reads no value. */
-  representation: Type | null;
-  /** Of the rule's definition, see semantics/qualification.json. */
-  digest: string;
-  signatures: Signature[];
-  viper: string | null;
-  helper: string | null;
-  cases: { true: string[]; false: string[] };
-}
-
-const rulesOf = <Entry>(name: string) => parseJson<{ rules: Entry[] }>(
-  readFileSync(new URL(`../../semantics/${name}.json`, import.meta.url)),
-  { maxBytes: 1 << 20, validate: loadSchema(name) },
-).rules;
-
-// The rules of a type whose gate is closed stand apart, without a digest and without cases: the corpus cannot
-// run them. They move to rules.json before the gate opens (doc/viper-ts-strings-design.md, "Order of work").
-export const { rules } = { rules: [
-  ...rulesOf<Rule>('rules'),
-  ...rulesOf<Omit<Rule, 'digest' | 'cases'>>('rules-closed')
-    .map((rule): Rule => ({ ...rule, digest: '', cases: { true: [], false: [] } })),
-] };
+export type { Rule, Signature };
+// Every rule, those of a closed gate too.
+export const { rules } = { rules: [...RULES] };
 
 /**
  * The rule of an expression that is not a variable, and its signature, which gives the type of the
