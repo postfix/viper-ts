@@ -318,9 +318,11 @@ describe("harness", { concurrency: true }, () => {
     assert.deepEqual(counted(manifest.cases), []);
     const others = manifest.cases.filter((c) =>
       !marked.includes(c) && !c.categories?.some((category) => category === "floating-point" || category === "real-world"));
-    // Where the others are too few, the last of the floating-point cases go too: far more stay than are asked for.
+    // Keep one floating-point case from each group when trimming the manifest.
+    const floatingGroups = new Set(["true", "false", "rejected", "open"].map((group) =>
+      manifest.cases.find((c) => c.group === group && c.categories?.includes("floating-point"))));
     const floating = manifest.cases.filter((c) => !marked.includes(c) && c.categories?.includes("floating-point")
-      && !c.categories.includes("real-world"));
+      && !c.categories.includes("real-world") && !floatingGroups.has(c));
     const removed = new Set([...others, ...floating.reverse()].slice(0, manifest.cases.length - 199));
     const fewer = manifest.cases.filter((c) => !removed.has(c));
     assert.deepEqual(counted(fewer), ["Only 199 cases"]);
@@ -533,11 +535,10 @@ test("each copy in tests/backend/fixtures/heap.ts is its corpus case", () => {
     const written = target.effects.map(({ root, field, mode }: Record<string, string>) => `${mode![0]} ${root}.${field}`);
     assert.deepEqual([effects, requires, ensures], [written, target.requires, target.ensures], id);
   }
-  // Every true case of the design's table with a record parameter has its copy: the two shorthand cases
-  // have none, and a Test262 case is not in that table.
+  // The design's ordinary record cases have copies here. Arrays of records have their own backend tests.
   const recordRules = new Set(rules.filter((rule) => rule.capability === "heap.record").map((rule) => rule.id));
   const listed = manifest.cases.filter((c) => c.group === "true" && c.categories?.includes("heap")
-    && c.rules.some((id) => recordRules.has(id)) && !c.id.startsWith("t262-"))
+    && c.rules.some((id) => recordRules.has(id)) && !c.rules.includes("record-array-domain") && !c.id.startsWith("t262-"))
     .map((c) => c.id).filter((id) => !id.startsWith("true-heap-shorthand"));
   assert.deepEqual(TRUE_CASES.map((c) => c.id).sort(), listed.sort());
 });
