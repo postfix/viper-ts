@@ -3,7 +3,7 @@
 // What it throws is a TypeError: analyze() passes that on as a fault of this program, while another
 // error would count as a failure of the compiler.
 import { isGlobalUndefined } from '../frontend/global-undefined.ts';
-import { arrayOf, baseOf, isArray, elementOf, isTagged, type Nullable, type Nullish, type ScalarType } from '../values.ts';
+import { arrayOf, baseOf, isArray, elementOf, elementTypeOf, isTagged, type Nullable, type Nullish, type ScalarType } from '../values.ts';
 import {
   NodeFlags, SyntaxKind, tokenToString, type ArrayLiteralExpression, type BigIntLiteral, type BinaryExpression, type Block, type CallExpression,
   type ConditionalExpression, type Expression as Expression_, type ExpressionStatement, type FunctionExpression, type ForStatement, type Identifier, type IfStatement, type Node,
@@ -308,7 +308,7 @@ function expression(node: Node, names: Names): Expression {
       const element = node as ElementAccessExpression;
       const array = operand(element.expression);
       if (!isArray(array.type)) break;
-      return { kind: 'element', type: elementOf(array.type), array, index: based(operand(element.argumentExpression)), state: names.state, span };
+      return { kind: 'element', type: elementTypeOf(array.type), array, index: based(operand(element.argumentExpression)), state: names.state, span };
     }
     // Only on an element, which the frontend checks: it changes nothing that is stored.
     case SyntaxKind.NonNullExpression: return operand((node as NonNullExpression).expression);
@@ -412,8 +412,8 @@ export async function lowerFunction(
     const variable = { kind: 'parameter' as const, index, name: parameter.name };
     if (parameter.type === 'record') return { ...variable, type: parameter.type, fields: parameter.fields.map(({ name }) => name) };
     if (parameter.type === 'array') {
-      const { element, literals, length } = parameter;
-      return { ...variable, type: arrayOf(element, literals), ...(literals && { literals }), ...(length !== undefined && { length }) };
+      const { element, literals, nullable, length } = parameter;
+      return { ...variable, type: arrayOf(element, literals, nullable), ...(literals && { literals }), ...(nullable && { nullable }), ...(length !== undefined && { length }) };
     }
     const { type, nullable, literals } = parameter;
     return { ...variable, type: staticType(type, nullable), ...(nullable && { nullable }), ...(literals && { literals }) };
@@ -603,11 +603,11 @@ export async function lowerFunction(
   // The values of a literal as the element type of its variable, or as the type of the first one.
   function arrayLiteral(node: ArrayLiteralExpression, wanted: Type | undefined): Expression {
     const values = [...node.elements].map((member) => expression(member, inBody));
-    const element = wanted && isArray(wanted) ? elementOf(wanted) : values[0] && based(values[0]).type as ValueType;
+    const element = wanted && isArray(wanted) ? elementTypeOf(wanted) : values[0] && based(values[0]).type as ValueType;
     if (element === undefined) throw new TypeError('cannot lower an array literal without a type');
     const elements = values.map((value) => coerce(value, element));
     if (elements.some((value) => value.type !== element)) throw new TypeError('cannot lower an array literal of two types');
-    return { kind: 'array-literal', type: wanted && isArray(wanted) ? wanted : arrayOf(element), elements, span: position(node) };
+    return { kind: 'array-literal', type: wanted && isArray(wanted) ? wanted : arrayOf(baseOf(element) as ValueType), elements, span: position(node) };
   }
 
   function list(statements: Iterable<SyntaxStatement>, out: Statement[]): Statement[] {
@@ -695,7 +695,7 @@ export async function lowerFunction(
   // The variables of a literal union that the body can assign.
   function literalScope(check: LoopCheck): Variable[] {
     return check.scope.flatMap(({ name, type, assigned, hidden }) => {
-      if (typeof type !== 'string' || !assigned) return [];
+      if (typeof type !== 'string' || isArray(type) || !assigned) return [];
       const variable = hidden ? variables.get(symbolOf(hidden)) : named(name);
       return variable?.literals || variable?.nullable ? [variable] : [];
     }).sort((a, b) => a.index - b.index);

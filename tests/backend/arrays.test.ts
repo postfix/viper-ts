@@ -435,3 +435,17 @@ export function bad(a: [string]): string { return step(a); }
   bad!.parameters[0]!.literals = ['0078', '0079'];
   assert.deepEqual(await rejected('literal-domain-call', programs, 'kind'), ['m_bad call_requires']);
 });
+
+test('a nullable element needs a proved tag before it is read as bigint', LIMIT, async () => {
+  const programs = await lower(`
+export function good(a: [bigint | null]): bigint {
+  const x = a[0];
+  return x === null ? 0n : x + 1n;
+}
+export function bad(a: [bigint | null]): bigint { return a[0]!; }
+`, [
+    { symbol: 'good', effects: ['r a.[]'] },
+    { symbol: 'bad', effects: ['r a.[]'] },
+  ], { taggedArrays: true });
+  assert.deepEqual(await rejected('nullable-element-narrowing', programs, 'kind'), ['m_bad narrowing']);
+});

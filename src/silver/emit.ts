@@ -17,7 +17,7 @@ import { ruleFor, type Rule } from '../lower/lower.ts';
 import { countersOf, type Compared, type CounterValue, type Counters } from '../lower/counters.ts';
 import { inTemporaries, throws } from '../lower/temporaries.ts';
 import { SEMANTICS_FILES, type Mapped, type Origin, type Reason } from './map.ts';
-import { baseOf, isArray, elementOf, type ArrayKind, isTagged, numberBits, stringOf, type Nullish, type ScalarType } from '../values.ts';
+import { baseOf, isArray, elementTypeOf, type ArrayKind, type ElementType, isTagged, numberBits, stringOf, type Nullish, type ScalarType } from '../values.ts';
 const staticType = (type: string, nullable?: readonly Nullish[]) => (nullable ? `${type}?` : type) as ScalarType;
 import { listObligations, type Listed, type QuantifiedPermissionSite, type Site } from './obligations.ts';
 
@@ -294,11 +294,17 @@ function total(e: unknown): boolean {
   return Object.values(e).every(total);
 }
 
-const elementField = (type: ValueType) => `js_el_${type}`;
-const locations = (type: ValueType) => `js_locs_${type}`;
+const elementKey = (type: ElementType) => type.replace('?', '_tagged');
+const elementField = (type: ElementType) => `js_el_${elementKey(type)}`;
+const elementTag = (type: ElementType) => isTagged(type) ? `js_el_tag_${baseOf(type)}` : undefined;
+const elementFields = (type: ElementType): string[] => {
+  const tag = elementTag(type);
+  return tag ? [elementField(type), tag] : [elementField(type)];
+};
+const locations = (type: ElementType) => `js_locs_${elementKey(type)}`;
 // The same set in a method that allocates arrays of the type, which grows; and the set as it was before a loop.
-const grownSet = (type: ValueType) => `js_set_${type}`;
-const setBefore = (loop: number, type: ValueType) => `js_old${loop}_${type}`;
+const grownSet = (type: ElementType) => `js_set_${elementKey(type)}`;
+const setBefore = (loop: number, type: ElementType) => `js_old${loop}_${elementKey(type)}`;
 
 // That the location `l` is no element of the array. A test of `js_slot_a(l)` alone would say nothing about a
 // location of the entry whose array Silicon cannot tell from a new one; that it is no element of the new one
@@ -307,24 +313,23 @@ const noElementOf = (array: string) =>
   ` && !(l == js_slot(${array}, js_slot_k(l)) && 0 <= js_slot_k(l) && js_slot_k(l) < js_length(${array}))`;
 
 /** What a method keeps of the locations that it was given: all but the elements of the arrays that it writes. */
-function keptSinceEntry(fn: FunctionIr, type: ValueType): string {
+function keptSinceEntry(fn: FunctionIr, type: ElementType, field: string): string {
   const written = (fn.elementEffects ?? []).filter(({ parameter, mode }) =>
     mode === 'write' && arraysOf(fn, type).includes(fn.parameters[parameter]!));
   const unless = written.map(({ parameter }) => noElementOf(viperName(fn.parameters[parameter]!))).join('');
-  const field = elementField(type);
   return `forall l: Ref :: {l.${field}} l in ${locations(type)}${unless} ==> l.${field} == old(l.${field})`;
 }
 
 /** The method without a body that gives a new array its length and one permission for each element. */
-export const initialiser = (type: string, length: number) => `method js_init_array_${type}_${length}(c: Ref)\n`
+export const initialiser = (type: ElementType, length: number) => `method js_init_array_${elementKey(type)}_${length}(c: Ref)\n`
   + `  ensures js_length(c) == ${length}\n`
-  + Array.from({ length }, (_, k) => `  ensures acc(js_slot(c, ${k}).js_el_${type})\n`).join('');
-const typeOfElements = (array: Type) => elementOf(array as ArrayKind);
-const everyLocation = (type: ValueType, set = locations(type)) =>
-  `forall l: Ref :: {l.${elementField(type)}} l in ${set} ==> acc(l.${elementField(type)})`;
+  + Array.from({ length }, (_, k) => elementFields(type).map((field) => `  ensures acc(js_slot(c, ${k}).${field})\n`).join('')).join('');
+const typeOfElements = (array: Type) => elementTypeOf(array as ArrayKind);
+const everyLocation = (type: ElementType, set = locations(type)) => elementFields(type).map((field) =>
+  `forall l: Ref :: {l.${field}} l in ${set} ==> acc(l.${field})`);
 
 // The array parameters with elements of the type.
-const arraysOf = (fn: FunctionIr, type: ValueType) =>
+const arraysOf = (fn: FunctionIr, type: ElementType) =>
   fn.parameters.filter((parameter) => isArray(parameter.type) && typeOfElements(parameter.type) === type);
 
 // The name of the field that holds the tag of the field `name`, of a field that can be `null` or `undefined`.
@@ -417,7 +422,7 @@ class Writer {
   private silent = false;
 
   // The element types of which the method that is proved makes arrays, and the initialisers that it calls.
-  grown: ReadonlySet<ValueType> = new Set();
+  grown: ReadonlySet<ElementType> = new Set();
   private readonly initialisers = new Set<string>();
 
   private readonly limit: number;
@@ -436,7 +441,10 @@ class Writer {
     this.target = fn;
     this.fields = fn.fields.map(({ name, type, nullable }) => (nullable ? `field ${tagField(this.fieldName(name))}: Int\n` : '')
       + `field ${this.fieldName(name)}: ${this.type(type)}\n`).join('')
-      + elementTypesOf(fn).map((type) => `field ${elementField(type)}: ${this.type(type)}\n`).join('');
+      + elementTypesOf(fn).map((type) => {
+        const tag = elementTag(type);
+        return (tag ? `field ${tag}: Int\n` : '') + `field ${elementField(type)}: ${this.type(type)}\n`;
+      }).join('');
   }
 
   // What is written from here on is there for this reason.
@@ -543,8 +551,11 @@ class Writer {
   // The literal domain holds of every index inside the array.
   elementDomainOf(variable: Variable, array = viperName(variable)): string {
     const slot = `js_slot(${array}, k)`;
-    const cell = `${slot}.${elementField(typeOfElements(variable.type))}`;
-    return `(forall k: Int :: {${slot}} 0 <= k && k < js_length(${array}) ==> ${this.domain(cell, variable.literals)})`;
+    const type = typeOfElements(variable.type);
+    const cell = `${slot}.${elementField(type)}`;
+    const tag = elementTag(type);
+    const condition = this.domain(cell, variable.literals, variable.nullable, tag && `${slot}.${tag}`);
+    return `(forall k: Int :: {${slot}} 0 <= k && k < js_length(${array}) ==> ${condition})`;
   }
 
   // The names of the Viper variables of a variable: of a tagged one, the tag and then the payload.
@@ -929,7 +940,10 @@ class Writer {
   element(target: Variable, { array, index, span }: Extract<Expression, { kind: 'element' }>, indent: string): void {
     const location = this.location(array, index, 'read', span, indent);
     this.from(span, 'assignment', 'source');
-    this.write(`${viperName(target)} := ${location}`);
+    const type = typeOfElements(array.type);
+    const tag = elementTag(type);
+    if (tag) this.write(`${tagName(target)} := ${location}.${tag}\n${indent}`);
+    this.write(`${viperName(target)} := ${location}.${elementField(type)}`);
   }
 
   /** `a[e] = v`, with the checks of a read and the effect in the mode `write`. */
@@ -938,8 +952,14 @@ class Writer {
   ): void {
     const location = this.location(array, index, 'write', targetSpan, indent);
     this.from(span, 'assignment', 'source');
-    this.write(`${location} := `);
-    this.expression(value);
+    const type = typeOfElements(array.type);
+    const tag = elementTag(type);
+    const cell = `${location}.${elementField(type)}`;
+    if (tag) this.tagged(cell, `${location}.${tag}`, value, type, indent);
+    else {
+      this.write(`${cell} := `);
+      this.expression(value);
+    }
   }
 
   // The field of the element `array[index]`, behind the check of the effect, the facts about the key and the
@@ -974,7 +994,7 @@ class Writer {
       // One obligation: Silicon would give the error of a conjunction at the part that fails.
       bounds(`!(!js_num_eq(${at}, js_of_index(${key})) || 0 > ${key} || ${key} >= ${length})`);
     }
-    return `js_slot(${name}, ${key}).${elementField(type)}`;
+    return `js_slot(${name}, ${key})`;
   }
 
   /**
@@ -1118,7 +1138,7 @@ class Writer {
   }
 
   /** The set of locations of the type in the body of the method. */
-  private set(type: ValueType): string {
+  private set(type: ElementType): string {
     return this.grown.has(type) ? grownSet(type) : locations(type);
   }
 
@@ -1131,17 +1151,20 @@ class Writer {
         return;
       }
       if (line.kind === 'element-permission') {
-        this.line('loop_permission', span, everyLocation(line.type, this.set(line.type)), 0, indent);
+        for (const permission of everyLocation(line.type, this.set(line.type))) {
+          this.line('loop_permission', span, permission, 0, indent);
+        }
         return;
       }
-      const field = elementField(line.type);
-      if (line.kind === 'element-kept') {
-        this.line('loop_frame', span, keptSinceEntry(this.target, line.type), 0, indent);
-        return;
+      for (const field of elementFields(line.type)) {
+        if (line.kind === 'element-kept') {
+          this.line('loop_frame', span, keptSinceEntry(this.target, line.type, field), 0, indent);
+        } else {
+          const unwritten = line.written.map((variable) => noElementOf(viperName(variable))).join('');
+          this.line('loop_frame', span,
+            `forall l: Ref :: {l.${field}} l in ${line.since ? setBefore(index, line.type) : this.set(line.type)}${unwritten} ==> l.${field} == old[l_loop${index}](l.${field})`, 0, indent);
+        }
       }
-      const unwritten = line.written.map((variable) => noElementOf(viperName(variable))).join('');
-      this.line('loop_frame', span,
-        `forall l: Ref :: {l.${field}} l in ${line.since ? setBefore(index, line.type) : this.set(line.type)}${unwritten} ==> l.${field} == old[l_loop${index}](l.${field})`, 0, indent);
       return;
     }
     const name = viperName(line.variable);
@@ -1281,12 +1304,12 @@ class Writer {
   allocateArray(target: Variable, { elements, type, span }: Extract<Expression, { kind: 'array-literal' }>, indent: string): void {
     this.usesArrays = true;
     const name = viperName(target);
-    const element = elementOf(type);
+    const element = elementTypeOf(type);
     this.usesNumber ||= element === 'number';
     this.usesString ||= element === 'string';
     const count = elements.length;
     this.initialisers.add(initialiser(element, count));
-    this.write(`${name} := ${newRef([])}\n${indent}js_init_array_${element}_${count}(${name})\n${indent}`);
+    this.write(`${name} := ${newRef([])}\n${indent}js_init_array_${elementKey(element)}_${count}(${name})\n${indent}`);
     this.fact(span, () => this.write(`js_ix_literal(${count})`));
     const slots = elements.map((_, k) => `js_slot(${name}, ${k})`);
     // True of a new object. Silicon shows it from the permissions at this place, not at a later frame line.
@@ -1301,12 +1324,17 @@ class Writer {
     }
     for (const [k, value] of elements.entries()) {
       const cell = `${slots[k]}.${elementField(element)}`;
-      this.write(`\n${indent}${cell} := `);
-      this.expression(value);
-      if (target.literals) {
+      const tag = elementTag(element);
+      this.write(`\n${indent}`);
+      if (tag) this.tagged(cell, `${slots[k]}.${tag}`, value, element, indent);
+      else {
+        this.write(`${cell} := `);
+        this.expression(value);
+      }
+      if (target.literals || target.nullable) {
         this.write(`\n${indent}assert `);
         const start = this.text.length;
-        this.write(this.domain(cell, target.literals));
+        this.write(this.domain(cell, target.literals, target.nullable, tag && `${slots[k]}.${tag}`));
         this.record({ kind: 'declared_type', sourceSpan: value.span, start: start + 1, end: this.text.length - 1 });
       }
     }
@@ -1628,7 +1656,7 @@ class Writer {
         : ELEMENT.includes(text) ? 'semantics/element.vpr'
         : text === QUANTIFIER_PRELUDE ? 'semantics/quantifier.vpr' : 'semantics/bigint.vpr');
     }
-    const declared = [...this.target.fields.flatMap(({ name }) => this.parts(name)), ...elementTypesOf(this.target)];
+    const declared = [...this.target.fields.flatMap(({ name }) => this.parts(name)), ...elementTypesOf(this.target).flatMap(elementFields)];
     for (const _ of declared) lines.push({ span: this.target.span, origin: 'generated', reason: 'field-declaration' });
     for (const text of [...this.initialisers].sort()) {
       for (let i = text.split('\n').length - 1; i > 0; i--) lines.push({ span: this.target.span, origin: 'generated', reason: 'field-declaration' });
@@ -1719,7 +1747,7 @@ function requires(out: Writer, bounded: boolean): void {
   }
   for (const type of elementTypesOf(out.fn)) {
     out.from(out.fn.span, 'permission');
-    out.write(`\n  requires ${everyLocation(type)}`);
+    for (const permission of everyLocation(type)) out.write(`\n  requires ${permission}`);
     for (const parameter of arraysOf(out.fn, type)) {
       const array = viperName(parameter);
       out.write(`\n  requires forall k: Int :: {js_slot(${array}, k)} 0 <= k && k < js_length(${array}) ==> js_slot(${array}, k) in ${locations(type)}`);
@@ -1822,16 +1850,18 @@ function returnedElements(out: Writer): void {
   for (const type of elementTypesOf(fn)) {
     // The one obligation of the line is that of the first effect on elements of this type.
     const first = effects.find((effect) => typeOfElements(rootOf(effect).type) === type);
-    if (first) ensures(out, 'permission_return', first, everyLocation(type));
-    else {
-      elementLine(out, 'element_return', 'permission-return', everyLocation(type));
-    }
+    const [payload, tag] = everyLocation(type);
+    if (first) ensures(out, 'permission_return', first, payload!);
+    else elementLine(out, 'element_return', 'permission-return', payload!);
+    if (tag) out.write(`\n  ensures ${tag}`);
   }
   // A caller passes the set with the locations of all its arrays, so the method says that each of them stays but
   // those of the arrays that it writes.
   for (const type of elementTypesOf(fn)) {
     if (arraysOf(fn, type).length === 0) continue;
-    elementLine(out, 'element_frame', 'frame', keptSinceEntry(fn, type));
+    const [payload, tag] = elementFields(type);
+    elementLine(out, 'element_frame', 'frame', keptSinceEntry(fn, type, payload!));
+    if (tag) out.write(`\n  ensures ${keptSinceEntry(fn, type, tag)}`);
   }
   for (const effect of effects.filter(({ mode }) => mode === 'read')) {
     const array = viperName(rootOf(effect));
@@ -1871,7 +1901,7 @@ function signature(out: Writer, name: string, bounded = false): void {
   }
   for (const { parameter, mode } of out.fn.elementEffects ?? []) {
     const root = out.fn.parameters[parameter]!;
-    if (mode === 'write' && root.literals) declared(out.elementDomainOf(root));
+    if (mode === 'write' && (root.literals || root.nullable)) declared(out.elementDomainOf(root));
   }
   for (const clause of out.fn.ensures) {
     out.from(clause.span, 'ensures', 'contract', clause.id);

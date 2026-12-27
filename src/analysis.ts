@@ -16,7 +16,7 @@ import {
   type Claim, type ClosureMember, type Diagnostic, type ReasonCode, type ReceiptTrace, type Replay, type SourcePosition,
   type Status, type TargetResult, type ClaimConstant, type Value,
 } from "./evidence/receipt.ts";
-import { elementOf, isArray, numberText, stringText, type ArrayKind } from "./values.ts";
+import { elementTypeOf, isArray, numberText, stringText, type ArrayKind } from "./values.ts";
 import { elementTypesOf } from "./lower/loops.ts";
 import { MAX_CONTENT_MARKS, MAX_FILE_MARKS, MAX_TOTAL_BYTES } from "./evidence/bundle.ts";
 import { fitBundle } from "./evidence/fit.ts";
@@ -622,8 +622,8 @@ function resolvedContract(ir: FunctionIr, claim: Claim, file: string, symbol: st
 
 /** The lines of elements that a method needs and that no effect and no clause has (M6 design "Loops"). */
 export function elementLinesOf(ir: FunctionIr): ("element_frame" | "element_return")[] {
-  const typeOf = (parameter: number) => elementOf(ir.parameters[parameter]!.type as ArrayKind);
-  const given = new Set(ir.parameters.flatMap((parameter) => isArray(parameter.type) ? [elementOf(parameter.type)] : []));
+  const typeOf = (parameter: number) => elementTypeOf(ir.parameters[parameter]!.type as ArrayKind);
+  const given = new Set(ir.parameters.flatMap((parameter) => isArray(parameter.type) ? [elementTypeOf(parameter.type)] : []));
   const named = new Set((ir.elementEffects ?? []).map(({ parameter }) => typeOf(parameter)));
   return elementTypesOf(ir).flatMap((type) => [
     ...(given.has(type) ? ["element_frame" as const] : []), ...(named.has(type) ? [] : ["element_return" as const]),

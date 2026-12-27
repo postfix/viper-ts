@@ -3,7 +3,7 @@
 // the state `entry`.
 import type { SourcePosition } from '../evidence/receipt.ts';
 import type { ValueType } from '../frontend/subset.ts';
-import type { ArrayKind, Nullable, Nullish, ScalarType } from '../values.ts';
+import type { ArrayKind, ElementType, Nullable, Nullish, ScalarType } from '../values.ts';
 import type { Callee } from './lower.ts';
 
 export type { ValueType };
@@ -60,7 +60,7 @@ export type Expression = Node & { type: Type } & (
   /** `.length` of an array. */
   | { kind: 'array-length'; type: 'number'; operand: Expression; state: State }
   // `a[e]`, with or without `!`, which the lowering drops (M6 design D10).
-  | { kind: 'element'; type: ValueType; array: Expression; index: Expression; state: State }
+  | { kind: 'element'; type: ElementType; array: Expression; index: Expression; state: State }
   /** A tagged value used as its base type: an obligation proves that it holds a value. */
   | { kind: 'narrow'; type: ValueType; operand: Expression }
   | { kind: 'variable'; variable: Variable }

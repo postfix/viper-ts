@@ -63,6 +63,7 @@
               "scalar.number-shift", "scalar.bigint-bits", "scalar.number-remainder", "scalar.bigint-power",
               "scalar.builtins",
               "heap.array",
+              "heap.array.tagged",
               "contract.quantifier"
             ]
           },

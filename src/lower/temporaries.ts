@@ -175,8 +175,9 @@ export function inTemporaries(body: Statement[]): { body: Statement[]; temporari
         // Also of a write, whose object is a variable: no expression assigns one, so it is the same
         // object before and after the value.
         const computed = value(s.value, out);
-        if (s.kind === 'assign' && s.value.kind === 'array-literal' && computed.kind === 'variable' && s.variable.literals) {
-          computed.variable.literals = s.variable.literals;
+        if (s.kind === 'assign' && s.value.kind === 'array-literal' && computed.kind === 'variable') {
+          if (s.variable.literals) computed.variable.literals = s.variable.literals;
+          if (s.variable.nullable) computed.variable.nullable = s.variable.nullable;
         }
         out.push({ ...s, value: computed });
       }

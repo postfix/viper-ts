@@ -3,6 +3,7 @@
 // out, not negated or in a branch, behind which everything would be proved, and an assignment that is left out.
 // It takes nothing from emit.ts but the names of the variables, and does not see a line at the wrong place or
 // with a wrong value.
+import type { ElementType } from "../values.ts";
 import { readFileSync } from 'node:fs';
 import type { FunctionIr, Statement } from '../lower/ir.ts';
 import { initialiser, viperName } from './emit.ts';
@@ -22,10 +23,10 @@ function assumedProblem(text: string, fn: FunctionIr): string | undefined {
     const found = /^(function|method) (\w+)/.exec(declaration);
     if (!found) continue;
     if (declaration.trimEnd() === REMAINDER_AXIOM) continue;
-    const init = found[1] === 'method' ? /^js_init_array_(bigint|boolean|number|string)_([0-9]|[12][0-9]|3[0-2])$/.exec(found[2]!) : null;
+    const init = found[1] === 'method' ? /^js_init_array_((?:bigint|boolean|number|string)(?:_tagged)?)_([0-9]|[12][0-9]|3[0-2])$/.exec(found[2]!) : null;
     // The initialiser of an array stands only as the emitter writes it, without a body.
     if (init) {
-      if (declaration.trimEnd() !== initialiser(init[1]!, Number(init[2])).trimEnd()) return `${found[2]} is not the initialiser`;
+      if (declaration.trimEnd() !== initialiser(init[1]!.replace("_tagged", "?") as ElementType, Number(init[2])).trimEnd()) return `${found[2]} is not the initialiser`;
       continue;
     }
     if (/^\{/m.test(declaration)) continue;
