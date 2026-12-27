@@ -1296,8 +1296,15 @@ class Writer {
       }
     }
     for (const [k, value] of elements.entries()) {
-      this.write(`\n${indent}${slots[k]}.${elementField(element)} := `);
+      const cell = `${slots[k]}.${elementField(element)}`;
+      this.write(`\n${indent}${cell} := `);
       this.expression(value);
+      if (target.literals) {
+        this.write(`\n${indent}assert `);
+        const start = this.text.length;
+        this.write(this.domain(cell, target.literals));
+        this.record({ kind: 'declared_type', sourceSpan: value.span, start: start + 1, end: this.text.length - 1 });
+      }
     }
     if (count > 0) this.write(`\n${indent}${grownSet(element)} := ${grownSet(element)} union Set(${slots.join(', ')})`);
   }

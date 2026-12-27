@@ -406,3 +406,16 @@ export function bad(a: [string], once: boolean): string {
   for (const fn of programs) fn.parameters[0]!.literals = ['0078', '0079'];
   assert.deepEqual(await rejected('literal-domain-loop', programs, 'kind'), ['m_bad declared_type_kept']);
 });
+
+test('an array literal proves each value belongs to its declared element domain', LIMIT, async () => {
+  const programs = await lower(`
+export function good(): string { const a: string[] = ["x", "y"]; return a[0]!; }
+export function bad(): string { const a: string[] = ["x", "z"]; return a[0]!; }
+`, [{ symbol: 'good' }, { symbol: 'bad' }]);
+  for (const fn of programs) {
+    const statement = fn.body.find((statement) => statement.kind === 'assign' && statement.value.kind === 'array-literal');
+    assert.ok(statement?.kind === 'assign');
+    statement.variable.literals = ['0078', '0079'];
+  }
+  assert.deepEqual(await rejected('literal-domain-allocation', programs, 'kind'), ['m_bad declared_type']);
+});

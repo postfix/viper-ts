@@ -51,7 +51,7 @@ const ERRORS: Record<Obligation['kind'], { error: string; reason?: string }> = {
   call_requires: { error: 'assert.failed', reason: 'assertion.false' },
   // The checks in front of the call come first, so this error has no expected cause.
   call_transfer: { error: 'call.precondition' },
-  // The domain of a literal union: at the end, and at a loop.
+  // The domain of a literal union: at the end, at a loop, or an assertion immediately after allocation.
   declared_type: { error: 'postcondition.violated', reason: 'assertion.false' },
   declared_type_entry: { error: 'invariant.not.established', reason: 'assertion.false' },
   declared_type_kept: { error: 'invariant.not.preserved', reason: 'assertion.false' },
@@ -85,7 +85,8 @@ export function listObligations(sites: Site[]): Listed[] {
 }
 
 const rejects = ({ kind, reason }: RunnerError, of: Obligation['kind']) =>
-  kind === ERRORS[of].error && (ERRORS[of].reason === undefined || reason === ERRORS[of].reason);
+  (kind === ERRORS[of].error || (of === 'declared_type' && kind === 'assert.failed')) &&
+  (ERRORS[of].reason === undefined || reason === ERRORS[of].reason);
 
 const QUANTIFIED_PERMISSION_ERRORS: Record<QuantifiedPermissionSite['kind'], string> = {
   invariant_entry: 'invariant.not.established',
