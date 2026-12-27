@@ -1369,6 +1369,12 @@ function checkTarget(result: TargetResult, index: number, receipt: Receipt, dige
   if (recordFrames !== recordReturns || (!closure.recordArrays && recordFrames > 0)) {
     return "the record-frame and permission obligations do not fit the claim";
   }
+  if (closure.recordArrays) {
+    const recordedFields = new Map(claim.inputDomain.flatMap((parameter) => "fields" in parameter ? parameter.fields : [])
+      .map(({ name, nullable }) => [name, nullable ? 2 : 1] as const));
+    const least = [...recordedFields.values()].reduce<number>((sum, cells) => sum + cells, 0);
+    if (recordFrames < least || recordFrames > 2 * MAX_RECORD_FIELDS) return "the record-frame count does not cover the modeled fields";
+  }
   // The body is not here. The features say whether it writes a field, and whether it or a clause reads one.
   const has = (kind: ObligationKind) => obligations.some((o) => o.kind === kind);
   if (has("write_effect") !== usesAny(claim, "write-field", "write-element")) {

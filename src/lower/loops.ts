@@ -351,14 +351,20 @@ export function allocatedTypes(root: unknown): ElementType[] {
 // The variables that only ever hold arrays that are made below `root`: each value that they get there is a literal
 // or another of these. `before` marks a variable that holds a value from elsewhere, which is none of these.
 function madeArrays(root: unknown, before: (variable: Variable) => boolean): Set<Variable> {
-  // What each variable gets: true for a literal, or the variable that it copies.
+  // What each variable can receive: a new literal, a copy, or an array of unknown origin.
   const sources = new Map<Variable, (Variable | boolean)[]>();
+  const origins = (value: Expression): (Variable | boolean)[] => {
+    if (value.kind === 'conditional') return [...origins(value.whenTrue), ...origins(value.whenFalse)];
+    if (value.kind === 'variable') return [value.variable];
+    return [value.kind === 'array-literal'];
+  };
   // A temporary counts as a variable: one that two branches assign can hold what either of them gave it.
   visit(root, (node) => {
     const s = node as Extract<Statement, { kind: 'assign' }>;
     if (s.kind !== 'assign' || !isArray(s.variable.type)) return;
-    const from = s.value.kind === 'array-literal' ? true : s.value.kind !== 'variable' ? false : s.value.variable;
-    sources.set(s.variable, [...sources.get(s.variable) ?? [], from]);
+    const prior = sources.get(s.variable) ?? [];
+    prior.push(...origins(s.value));
+    sources.set(s.variable, prior);
   });
   const made = new Set([...sources.keys()].filter((variable) => !before(variable)));
   for (let changed = true; changed;) {

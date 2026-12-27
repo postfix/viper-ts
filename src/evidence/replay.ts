@@ -388,7 +388,8 @@ function completeEffects(fn: FunctionIr, input: Input, { heap, accesses, agree }
     const before = objects[n]!;
     if (after.id !== before.id) return false;
     if (before.elements) {
-      return "length" in after && followsFrom(before, after, elements.get(before.id)!, written.get(before.id)!, entry);
+      const domain = elements.get(before.id);
+      return "length" in after && domain !== undefined && followsFrom(before, after, domain, written.get(before.id)!, entry);
     }
     const { fields } = after;
     if (!fields) return false;

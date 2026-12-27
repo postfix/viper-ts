@@ -179,23 +179,23 @@ export function traceFunction(fn: FunctionIr, input: Input, work: Work): Trace {
       if (top && !first) {
         // The objects as they are at the call, which is what "old" would mean there too. One object stays one.
         const present = new Map<RecordObject | ArrayObject, RecordObject | ArrayObject>();
-        const viewOf = (one: Operand | undefined): Operand | undefined => {
+        const viewOf = (one: Operand | undefined, recordArray = false): Operand | undefined => {
           if (typeof one !== "object") return one;
           const known = present.get(one);
           if (known) return known;
           const current = one.current;
           let view: RecordObject | ArrayObject;
-          if (Array.isArray(current)) {
+          if (recordArray && Array.isArray(current)) {
             work.charge(Object.keys(current).length);
-            const elements = current.map(viewOf) as ArrayObject["current"];
+            const elements = current.map((element) => viewOf(element)) as ArrayObject["current"];
             view = { entry: elements, current: elements };
           } else {
-            view = { entry: current, current } as RecordObject;
+            view = { entry: current, current } as RecordObject | ArrayObject;
           }
           present.set(one, view);
           return view;
         };
-        const seen = given.map((one) => viewOf(one)!);
+        const seen = given.map((one, i) => viewOf(one, called.parameters[i]?.type === "record[]")!);
         const broken = falseClause(called.requires, clauseEnvironment(seen));
         if (broken) {
           const state = called.parameters.flatMap(({ name }, i) => {

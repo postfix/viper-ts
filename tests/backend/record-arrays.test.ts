@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { stripTypeScriptTypes } from "node:module";
 import { test } from 'node:test';
 import { judgeProof } from '../../src/silver/obligations.ts';
 import { lowerControl } from '../unit/fixtures/controlled.ts';
@@ -150,4 +151,47 @@ export function f(p: Cell, choose: boolean): bigint {
   const { text } = together(programs);
   const result = await run(folder, 'record-array-local-allocation', text);
   assert.equal(result.outcome, 'success', JSON.stringify(result.result?.errors));
+});
+
+test('record-array reads, writes and literals agree with Node and reject changed references', LIMIT, async () => {
+  const source = `
+type Cell = { value: bigint };
+export function read(a: [Cell], p: Cell): bigint { return a[0].value; }
+export function write(a: [Cell], p: Cell, q: Cell): bigint { a[0] = p; return a[0].value; }
+export function initial(p: Cell, q: Cell): bigint { const a: [Cell] = [p]; return a[0].value; }
+`;
+  const javascript = stripTypeScriptTypes(source).replace(/\bexport /g, '');
+  const functions = new Function(`${javascript}\nreturn {read, write, initial};`)() as Record<string, (...args: unknown[]) => unknown>;
+  const p = { value: 5n };
+  const q = { value: 7n };
+  const a = [{ value: 8n }];
+  assert.equal(functions.read!(a, p), 8n);
+  assert.equal(functions.write!(a, p, q), 5n);
+  assert.equal(a[0], p);
+  assert.equal(functions.initial!(p, q), 5n);
+  const programs = await lower(source, [
+    { symbol: 'read', requires: ['a[0].value === 8n', 'p.value === 5n'], ensures: ['result === 8n'],
+      effects: ['r a.[].value', 'r p.value'] },
+    { symbol: 'write', requires: ['p.value === 5n', 'q.value === 7n'], ensures: ['result === 5n'],
+      effects: ['w a.[]', 'r p.value', 'r q.value'] },
+    { symbol: 'initial', requires: ['p.value === 5n', 'q.value === 7n'], ensures: ['result === 5n'],
+      effects: ['r p.value', 'r q.value'] },
+  ], { recordArrays: true });
+  const clean = await run(folder, 'record-array-node', together(programs).text);
+  assert.equal(clean.outcome, 'success', JSON.stringify(clean.result?.errors));
+  const wrong = together(programs, (method, fn) => {
+    const changed = fn.name === 'read'
+      ? method.replace(/^(  t\d+ := )js_slot\([^\n]+\.js_el_record$/m, '$1v1_p')
+      : method.replace(/^(  js_slot\([^\n]+\.js_el_record := )v(\d+)_p$/m, (_, prefix: string, index: string) =>
+        `${prefix}v${Number(index) + 1}_q`);
+    assert.notEqual(changed, method, fn.name);
+    return changed;
+  });
+  const broken = await run(folder, 'record-array-node-changed', wrong.text);
+  assert.equal(broken.outcome, 'verification_failure');
+  const judged = judgeProof(wrong.obligations, broken);
+  assert.deepEqual(judged.unmatched, [], JSON.stringify(broken.result?.errors));
+  assert.deepEqual(judged.obligations.flatMap(({ kind, state }, i) => state === 'REJECTED'
+    ? [[wrong.obligations[i]!.member, kind]] : []).sort(),
+  [['m_initial', 'postcondition'], ['m_read', 'postcondition'], ['m_write', 'postcondition']]);
 });
