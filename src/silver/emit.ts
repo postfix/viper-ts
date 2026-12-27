@@ -1278,6 +1278,9 @@ class Writer {
     // True of a new object. Silicon shows it from the permissions at this place, not at a later frame line.
     if (arraysOf(this.fn, element).length > 0) {
       for (const slot of slots) {
+        // State the new permission explicitly for the disjointness proof.
+        this.write(`\n${indent}`);
+        this.fact(span, () => this.write(`acc(${slot}.${elementField(element)})`));
         this.write(`\n${indent}`);
         this.fact(span, () => this.write(`!(${slot} in ${locations(element)})`));
       }

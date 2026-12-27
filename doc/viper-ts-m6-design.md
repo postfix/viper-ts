@@ -325,12 +325,16 @@ Trials: `p.value = 1; return a[0].value;` is proved with the case `a[0] === p` a
 ```viper
 c := new()
 js_init_array_<type>_<n>(c)     // abstract method: ensures js_length(c) == n and one acc for each slot
+assert js_ix_literal(n)
+                               // For each slot when a parameter has the same element type
+assert acc(js_slot(c, 0).js_el_<type>)
+assert !(js_slot(c, 0) in js_locs)
 js_slot(c, 0).js_el_<type> := t1
 ...
 js_locs := js_locs union Set(js_slot(c, 0), ...)
 ```
 
-`new()` gives a reference that differs from all references that the method knows, so the array is a new object. A loop that allocates gets the automatic line `js_locs0 subset js_locs`, where `js_locs0` is the value before the loop. Its frame lines are over `js_locs0`. When the only elements that it writes are of arrays that it allocates, the line is `forall l :: {l.f} l in js_locs0 ==> l.f == old[l_loopN](l.f)`. Trial: a loop that allocates and writes an array in each round keeps the elements of a parameter, and `assert false` behind it is rejected (`U-loopalloc`, 4 s).
+`new()` gives a reference that differs from all references that the method knows, so the array is a new object. The permission assertion checks the initializer's postcondition before the disjointness check. A loop that allocates gets the automatic line `js_locs0 subset js_locs`, where `js_locs0` is the value before the loop. Its frame lines are over `js_locs0`. When the only elements that it writes are of arrays that it allocates, the line is `forall l :: {l.f} l in js_locs0 ==> l.f == old[l_loopN](l.f)`. Trial: a loop that allocates and writes an array in each round keeps the elements of a parameter, and `assert false` behind it is rejected (`U-loopalloc`, 4 s).
 
 ## Effects
 
