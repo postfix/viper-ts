@@ -305,7 +305,6 @@ The `commit` of the evidence is the one that the runs started from. `semantics/q
 
 The digest of a rule covers its definition, not the code of the translator. A change to `src/` or to a test leaves a rule unqualified until the runs are recorded again. The program itself reads only the gates, so the test is what refuses a gate that stays open after such a change.
 
-`heap.array.tagged` is closed in this version.
 
 ### Milestones
 

@@ -854,6 +854,10 @@ for (const [id] of COVERAGE) {
   });
 }
 
+const TAGGED_ARRAY_RULES = ['tagged-array-domain', 'read-element-tagged', 'write-element-tagged', 'initial-element-tagged'];
+
+const RECORD_ARRAY_RULES = ['record-array-domain', 'read-element-record', 'write-element-record', 'initial-element-record'];
+
 const QUALIFICATION_RULES = [
     'function-value', 'default-import', 'bit-and-number', 'bit-or-number', 'bit-xor-number', 'bit-not-number',
     'shift-left-number', 'shift-right-number', 'shift-right-unsigned-number', 'bit-and-assign-number',
@@ -867,6 +871,7 @@ const QUALIFICATION_RULES = [
     'read-element', 'read-element-boolean', 'read-element-number', 'read-element-string', 'write-element',
     'write-element-boolean', 'write-element-number', 'write-element-string', 'allocate-array', 'initial-element',
     'initial-element-boolean', 'initial-element-number', 'initial-element-string', 'argument-array', 'forall', 'exists',
+    ...TAGGED_ARRAY_RULES, ...RECORD_ARRAY_RULES,
 ];
 
 const PROMOTED_CAPABILITY_GROUPS: Partial<Record<CapabilityId, string[]>> = {
@@ -879,13 +884,15 @@ const PROMOTED_CAPABILITY_GROUPS: Partial<Record<CapabilityId, string[]>> = {
   'scalar.builtins': ['global-nan', 'global-infinity', 'number-is-nan', 'number-is-finite', 'number-is-integer', 'number-is-safe-integer', 'number-max-safe-integer', 'object-is-bigint', 'object-is-boolean', 'object-is-number', 'object-is-record', 'object-is-string', 'object-is-tagged'],
   'heap.array': ['array-length', 'equal-array', 'not-equal-array', 'conditional-array', 'declare-array', 'assign-array', 'read-element', 'read-element-boolean', 'read-element-number', 'read-element-string', 'write-element', 'write-element-boolean', 'write-element-number', 'write-element-string', 'allocate-array', 'initial-element', 'initial-element-boolean', 'initial-element-number', 'initial-element-string', 'argument-array'],
   'contract.quantifier': ['forall', 'exists'],
+  'heap.array.tagged': TAGGED_ARRAY_RULES,
+  'heap.array.record': RECORD_ARRAY_RULES,
 };
 
 const PROMOTED_REPRESENTATION_GROUPS: Record<string, string[]> = {
-  null: ['function-value', 'default-import', 'global-nan', 'global-infinity', 'number-max-safe-integer', 'forall', 'exists'],
+  null: ['function-value', 'default-import', 'global-nan', 'global-infinity', 'number-max-safe-integer', 'forall', 'exists', 'tagged-array-domain', 'record-array-domain'],
   bigint: ['bit-not', 'bit-and-mask', 'shift-left', 'shift-right', 'bit-and-mask-assign', 'shift-left-assign', 'shift-right-assign', 'power', 'power-assign', 'object-is-bigint'],
   number: ['bit-and-number', 'bit-or-number', 'bit-xor-number', 'bit-not-number', 'shift-left-number', 'shift-right-number', 'shift-right-unsigned-number', 'bit-and-assign-number', 'bit-or-assign-number', 'bit-xor-assign-number', 'shift-left-assign-number', 'shift-right-assign-number', 'shift-right-unsigned-assign-number', 'remainder-number', 'remainder-assign-number', 'number-is-nan', 'number-is-finite', 'number-is-integer', 'number-is-safe-integer', 'object-is-number'],
-  boolean: ['object-is-boolean'], record: ['object-is-record'], string: ['object-is-string'], tagged: ['object-is-tagged'],
+  boolean: ['object-is-boolean'], record: ['object-is-record', ...RECORD_ARRAY_RULES.slice(1)], string: ['object-is-string'], tagged: ['object-is-tagged', ...TAGGED_ARRAY_RULES.slice(1)],
   array: ['array-length', 'equal-array', 'not-equal-array', 'conditional-array', 'declare-array', 'assign-array', 'read-element', 'read-element-boolean', 'read-element-number', 'read-element-string', 'write-element', 'write-element-boolean', 'write-element-number', 'write-element-string', 'allocate-array', 'initial-element', 'initial-element-boolean', 'initial-element-number', 'initial-element-string', 'argument-array'],
 };
 
@@ -909,7 +916,9 @@ test('all rule IDs are explicitly covered, with promoted rule representation and
   }
   for (const [capability, group] of Object.entries(PROMOTED_CAPABILITY_GROUPS) as [CapabilityId, string[]][]) {
     for (const id of group) {
-      const expectedCapabilities = capability === 'heap.array' ? ['heap.array', 'scalar.number'] : [capability];
+      const expectedCapabilities = capability === 'heap.array' ? ['heap.array', 'scalar.number']
+        : capability === 'heap.array.tagged' ? ['heap.array', 'heap.array.tagged', 'scalar.number', 'scalar.tagged']
+        : capability === 'heap.array.record' ? ['heap.array', 'heap.array.record', 'heap.record', 'scalar.number'] : [capability];
       assert.deepEqual(capabilitiesOf([id], []).capabilities, expectedCapabilities.sort(), id);
     }
   }
@@ -930,7 +939,7 @@ test('staged rules have one explicit refused neighbor each', () => {
   const staged = JSON.parse(readFileSync(new URL('../../semantics/rules-closed.json', import.meta.url), 'utf8')) as { rules: Rule[] };
   const all = [...rulesFile().rules, ...staged.rules];
   assert.deepEqual(all.map(({ id }) => id).filter((id) => QUALIFICATION_RULES.includes(id)), QUALIFICATION_RULES);
-  assert.deepEqual(Object.keys(QUALIFICATION_NEIGHBORS), QUALIFICATION_RULES.filter((id) => id !== 'forall' && id !== 'exists'));
+  assert.deepEqual(Object.keys(QUALIFICATION_NEIGHBORS), QUALIFICATION_RULES.filter((id) => id !== 'forall' && id !== 'exists' && !TAGGED_ARRAY_RULES.includes(id) && !RECORD_ARRAY_RULES.includes(id)));
 });
 
 for (const [id, neighbor] of Object.entries(QUALIFICATION_NEIGHBORS)) {

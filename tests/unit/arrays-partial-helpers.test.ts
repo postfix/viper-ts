@@ -42,7 +42,12 @@ test('the table names every helper that has a precondition', () => {
   // js_bigint_two_to has a precondition, but only js_bigint_shl calls it after checking its branch.
   // Quantifier range emission and tagged-context refusal are exercised in the quantifier tests.
   assert.ok(partial.includes('js_ix_bound'));
-  assert.deepEqual(Object.keys(CALLS).sort(), partial.filter((name) => name !== 'js_bigint_two_to' && name !== 'js_ix_bound').sort());
+  // The record-array field-read helper is checked by the record-array evidence and backend tests.
+  assert.ok(partial.includes('js_record_readable'));
+  // The tagged slot helper is checked separately because a direct tagged read binds the checked slot once.
+  assert.ok(partial.includes('js_ix_slot_checked'));
+  const separate = new Set(['js_bigint_two_to', 'js_ix_bound', 'js_ix_slot_checked', 'js_record_readable']);
+  assert.deepEqual(Object.keys(CALLS).sort(), partial.filter((name) => !separate.has(name)).sort());
 });
 
 test('a clause calls each helper where no tag stands over it', LIMIT, async () => {
@@ -68,3 +73,14 @@ for (const [helper, [base, call]] of Object.entries(CALLS)) {
     }
   });
 }
+
+test('a direct tagged element binds its bounds check, but one inside a tagged conditional is refused', LIMIT, async () => {
+  const source = 'export function f(a: (bigint | null)[], n: bigint | undefined): boolean { return true; }';
+  const checked = (text: string) => lower(source,
+    [{ symbol: 'f', effects: ['r a.[]'], ensures: [text] }], { taggedArrays: true });
+  const [fn] = await checked('a[0] === null');
+  const { text } = emitProgram(fn!);
+  const method = text.slice(text.indexOf('method m_f('));
+  assert.equal([...method.matchAll(/js_ix_slot_checked\(/g)].length, 1);
+  await assert.rejects(checked('((a[0] === null) ? n : undefined) === n'), /a division, a read of an element/);
+});

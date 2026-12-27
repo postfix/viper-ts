@@ -2669,6 +2669,91 @@
    "id": "false-not-whole",
    "sha256": "c296ceaf70a21774f6944f33d7240c5db0041e666cc787c3c45df39e931dfbc7",
    "reason": "Isolate the fractional body-index safety obligation from contract definedness"
+  },
+  {
+   "id": "manifest",
+   "sha256": "f25f764d81a0fd3219b704d6ad380b625044a760029eae2e1387ffe204fa54a5",
+   "reason": "Add independently reviewed tagged-array qualification cases"
+  },
+  {
+   "id": "true-tagged-array-read-guarded",
+   "sha256": "66aacd8edf4553ee7bf08704d16676a89e87d6dccd29a3683cbd7f0df0b5f3af",
+   "reason": "Add independently reviewed tagged-array qualification cases"
+  },
+  {
+   "id": "true-tagged-array-write-null",
+   "sha256": "dba19afddcadf1a3cb06e6c2e6a85485e7bbca279f81a8c51e0283899de10f5b",
+   "reason": "Add independently reviewed tagged-array qualification cases"
+  },
+  {
+   "id": "true-tagged-array-literal-nullable",
+   "sha256": "3a91832d6f901ee7751b1837c1668997e0f374f1f23f9180ea9766932980d5ff",
+   "reason": "Add independently reviewed tagged-array qualification cases"
+  },
+  {
+   "id": "true-tagged-array-literal-union",
+   "sha256": "ac410b566bb2c419530c1554050e85552d142b1c9539e2994c0c7c5946b0245b",
+   "reason": "Add independently reviewed tagged-array qualification cases"
+  },
+  {
+   "id": "false-tagged-array-read-contract",
+   "sha256": "0ac273a8537a73ddc02f9ba3997371e0de1af9eac0c137925921290e67915f20",
+   "reason": "Add independently reviewed tagged-array qualification cases"
+  },
+  {
+   "id": "false-tagged-array-write-old",
+   "sha256": "6307896f3db7a891b2f14021426c431df87ff9f7492291f51c76bd6102f8328f",
+   "reason": "Add independently reviewed tagged-array qualification cases"
+  },
+  {
+   "id": "false-tagged-array-literal-nullable",
+   "sha256": "48998016bc0c4a00d31b9c5578eea6c411646e3d6ee12ae06cfca4f8cdb5f803",
+   "reason": "Add independently reviewed tagged-array qualification cases"
+  },
+  {
+   "id": "reject-tagged-array-overlap",
+   "sha256": "372c030c4e9cd832687d38b62506d46f4564340e426461f957913b68ee6246b5",
+   "reason": "Add independently reviewed tagged-array qualification cases"
+  },
+  {
+   "id": "manifest",
+   "sha256": "dba77f91dfd282e519a37bd75911ef0613de9cffd0bd25c20dbaa9cad75e8460",
+   "reason": "Add independently reviewed record-array qualification cases"
+  },
+  {
+   "id": "false-record-array-initialize",
+   "sha256": "a98a2ddf61a5c09e9449705c805fbf1d7ddcca1dc7ade87100ba685dfe545e31",
+   "reason": "Add independently reviewed record-array qualification cases"
+  },
+  {
+   "id": "false-record-array-read-field",
+   "sha256": "3b5bff8db33518eb93ee225237066b1eced97aa7057894781145e5e3ae127bfb",
+   "reason": "Add independently reviewed record-array qualification cases"
+  },
+  {
+   "id": "false-record-array-write-slot",
+   "sha256": "8d946cb29c1ff373e406cfd64287c69eb4ad43fe304d5c1a6369e653ab45b654",
+   "reason": "Add independently reviewed record-array qualification cases"
+  },
+  {
+   "id": "reject-record-array-nested",
+   "sha256": "b1a24c1ec3e72a6f55da60b34f87497051f17184c4ed03c37c30fd774b9e24d8",
+   "reason": "Add independently reviewed record-array qualification cases"
+  },
+  {
+   "id": "true-record-array-alias-field",
+   "sha256": "c8537ca19de2d04a821f0f7d7e339706d1d4033fb7bac7998fb84807d990cd8f",
+   "reason": "Add independently reviewed record-array qualification cases"
+  },
+  {
+   "id": "true-record-array-initialize",
+   "sha256": "9f4481e6e21cacc51cf409b75fc504e203de2429ffbd942624e96657dfea02c8",
+   "reason": "Add independently reviewed record-array qualification cases"
+  },
+  {
+   "id": "true-record-array-write-slot",
+   "sha256": "83ef84b11768386c65931bcc67968cb72d5cc740d2f7903a0ad4ff18182ea9f0",
+   "reason": "Add independently reviewed record-array qualification cases"
   }
  ]
 }

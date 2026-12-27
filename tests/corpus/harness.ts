@@ -62,7 +62,9 @@ export interface Rule {
 // The cases whose claim holds because a loop never ends, each with that loop (M4 design "Assumptions").
 const ENDLESS: Record<string, string> = { "true-loop-endless": "src.ts:2 in f", "true-call-endless": "src.ts:2 in endless" };
 
-const REPRODUCED = ["true-abs", "false-abs-positive", "true-number-abs", "false-number-abs-nan", "true-heap-update", "false-heap-update"];
+const REPRODUCED = ["true-abs", "false-abs-positive", "true-number-abs", "false-number-abs-nan", "true-heap-update", "false-heap-update",
+  "false-tagged-array-read-contract", "false-tagged-array-write-old",
+  "false-record-array-initialize", "false-record-array-read-field", "false-record-array-write-slot"];
 
 // The mark of section 11 of the spec that an expected result stands for. A refused case is
 // marked with the name of its rejection, which is the reason code. A tool error has no mark.

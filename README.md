@@ -5,7 +5,7 @@ Viper-ts is a prototype verifier for TypeScript programs, based on the Viper ver
 
 Viper-TS is designed to make formal verification practical for ordinary TypeScript functions. It translates a supported subset of TypeScript into the [Viper](https://www.pm.inf.ethz.ch/research/viper.html) intermediate verification language, then uses [Silicon](https://github.com/viperproject/silicon) and Z3 to check preconditions, postconditions, loop invariants, and heap effects against the actual source implementation.
 
-> **All twenty capability gates are open for the pinned toolchain.** [The support guide](doc/support.md) describes the supported TypeScript subset, including dense scalar arrays and bounded quantifiers in contracts. [The qualification record](semantics/qualification.json) lists the evidence for each rule. There is no published package or runner. [The development specification](doc/SPEC-DRAFT.md) defines the release requirements.
+> **The qualification record lists the open capability gates for the pinned toolchain.** [The support guide](doc/support.md) describes the supported TypeScript subset, including dense arrays of scalars or records and bounded quantifiers in contracts. [The qualification record](semantics/qualification.json) lists the evidence for each rule. There is no published package or runner. [The development specification](doc/SPEC-DRAFT.md) defines the release requirements.
 
 ## Why Viper-TS?
 
@@ -108,7 +108,7 @@ A search in 58 open-source projects gave 306 functions to `verify`, in the versi
 | Remainder of numbers | `%` and `%=` on `number` |
 | Powers of `bigint` | `**` and `**=` on `bigint` |
 | Bit operators on `bigint` | `~`, `&` with a mask `2^k - 1`, `<<` and `>>`, and their compound forms |
-| Dense, fixed-length scalar arrays | Reference identity and permissions for each index |
+| Dense, fixed-length arrays of scalars or records | Reference identity and permissions for each index |
 | `forall` and `exists` in contracts | Claims over bounded ranges of array indexes |
 
 [Arrays and quantifiers in the support guide](doc/support.md#arrays) describes accepted forms and includes a worked example.
@@ -156,7 +156,6 @@ The [qualification record](semantics/qualification.json) identifies the pinned t
 - [x] Freeze an independently reviewed, source-connected qualification corpus and publish a [reproducibility report](corpus/report.json).
 - [x] Extend qualified support to UTF-16 strings, tagged unions and fixed-length dense scalar arrays with indexed permissions and bounded contract quantifiers.
 
-`heap.array.tagged` is closed in this version.
 
 ## Development specification
 
