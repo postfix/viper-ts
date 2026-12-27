@@ -540,6 +540,14 @@ class Writer {
     return this.domain(viperName(variable), variable.literals, variable.nullable, tag);
   }
 
+  // The literal domain holds of every index inside the array.
+  elementDomainOf(variable: Variable): string {
+    const array = viperName(variable);
+    const slot = `js_slot(${array}, k)`;
+    const cell = `${slot}.${elementField(typeOfElements(variable.type))}`;
+    return `(forall k: Int :: {${slot}} 0 <= k && k < js_length(${array}) ==> ${this.domain(cell, variable.literals)})`;
+  }
+
   // The names of the Viper variables of a variable: of a tagged one, the tag and then the payload.
   names(variable: Variable): string[] {
     return isTagged(variable.type) ? [tagName(variable), viperName(variable)] : [viperName(variable)];
@@ -1706,8 +1714,10 @@ function requires(out: Writer, bounded: boolean): void {
   }
   for (const parameter of out.fn.parameters) {
     if (!parameter.literals && !parameter.nullable) continue;
+    const array = isArray(parameter.type);
+    if (array && !elementTypesOf(out.fn).includes(elementOf(parameter.type as ArrayKind))) continue;
     out.from(out.fn.span, 'requires');
-    out.write(`\n  requires ${out.domainOf(parameter)}`);
+    out.write(`\n  requires ${array ? out.elementDomainOf(parameter) : out.domainOf(parameter)}`);
   }
   for (const effect of layout(out.fn).effects) {
     const { literals, nullable } = out.fn.fields[fieldIndex(out.fn, effect.field)]!;

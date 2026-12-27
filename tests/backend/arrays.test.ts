@@ -362,3 +362,15 @@ test('array rules match Node and Silicon rejects each wrong emitted translation'
   assert.deepEqual(rejectedMembers.sort(), [...mutations.keys()].map((name) =>
     `m_${name} postcondition`).sort());
 });
+
+test('a string array element proof is bounded by its declared literal domain', LIMIT, async () => {
+  const examples = [
+    { symbol: 'choice', ensures: ['result === "x" || result === "y"'] },
+    { symbol: 'wrong', ensures: ['result === "x"'] },
+  ];
+  const programs = await lower(examples.map(({ symbol }) =>
+    `export function ${symbol}(a: [string]): string { return a[0]; }`).join('\n'),
+  examples.map((example) => ({ ...example, effects: ['r a.[]'] })));
+  for (const fn of programs) fn.parameters[0]!.literals = ['0078', '0079'];
+  assert.deepEqual(await rejected('literal-domain', programs), ['m_wrong ensures[0]']);
+});
