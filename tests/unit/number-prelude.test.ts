@@ -24,7 +24,10 @@ test('the number rules use exactly the functions of the prelude', () => {
   const length = readFileSync(new URL('../../semantics/length.vpr', import.meta.url), 'utf8');
   const declared = [...`${prelude()}${length}`.matchAll(/function (js_\w+)/g)].map((found) => found[1]!).concat('js_str_len');
   // The rules of Math have the functions of math.vpr: math.test.ts has the same check for them.
-  const numbers = rules.filter((rule) => rule.capability !== 'scalar.math' &&
+  // Those of arrays have the functions of array.vpr and index.vpr.
+  // Built-ins and bit operators have their own prelude checks.
+  // Quantifier range conversion is in the separate quantifier emitter test.
+  const numbers = rules.filter((rule) => !['scalar.math', 'scalar.builtins', 'scalar.number-bits', 'scalar.number-shift', 'scalar.number-remainder', 'heap.array', 'contract.quantifier'].includes(rule.capability) &&
     rule.signatures.some((s) => s.result === 'number' || s.operands.includes('number')));
   const named = numbers.flatMap((rule) => rule.viper!.match(/js_\w+/g) ?? []);
   assert.deepEqual([...new Set(named)].sort(), declared.sort());

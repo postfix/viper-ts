@@ -42,14 +42,17 @@ const checkRedacted = loadSchema("redacted-report");
 
 // How the stand-in ends the proofs of a member: "gave_up" is a failed proof on which Z3 gave up, "stray" an
 // error that belongs to no obligation.
-type Answer = Outcome | "gave_up" | "stray";
+type Answer = Outcome | "gave_up" | "stray" | "outside" | "unread";
 interface Answers { main?: (member: string) => Answer | undefined; precondition?: Outcome }
 
 // A runner that answers as Silicon would. A failed proof has an error at each `ensures` of the checked method.
 function standIn({ main = () => undefined, precondition }: Answers) {
   return async (input: RunnerInput): Promise<RunnerRun> => {
     const program = stripNodes(readFileSync(input.programPath, "utf8"));
-    const members = [...program.matchAll(/^(?:method|function) (\w+)/gm)].map((found) => found[1]!).filter((name) => !/^m\d/.test(name));
+    const members = [...program.matchAll(/^(?:method|function) (\w+)/gm)].map((found) => found[1]!)
+      // Silicon lists the members with a body; the fact functions of semantics/index.vpr and the initialisers of
+      // arrays have none.
+      .filter((name) => !/^m\d/.test(name) && !/^js_ix_(literal|length|whole|compare|add|sub)$/.test(name) && !/^js_init_array_/.test(name));
     const member = members.at(-1)!;
     const probe = program.includes("assert false");
     const answer = probe ? precondition : members.map(main).find((one) => one !== undefined);
@@ -59,12 +62,25 @@ function standIn({ main = () => undefined, precondition }: Answers) {
       kind: "postcondition.violated", reason: "assertion.false", member, message: "",
       start: { line: n + 1, column: line.indexOf("(") + 2 }, end: { line: n + 1, column: line.length },
     }] : []));
+    // "outside": the bound of each element read with a constant index fails.
+    const bounds: RunnerError[] = lines.flatMap((line, n) => (/^  assert \d+ < js_length\(/.test(line) && n > header ? [{
+      kind: "assert.failed", reason: "assertion.false", member, message: "",
+      start: { line: n + 1, column: line.indexOf("assert ") + 8 }, end: { line: n + 1, column: line.length + 1 },
+    }] : []));
+    // "unread": each element read of a clause is outside the array.
+    const unread: RunnerError[] = lines.flatMap((line, n) => [...line.matchAll(/js_ix_get_\w+\(\w+, \d+\)/g)]
+      .filter(() => n > header).map((found) => ({
+        kind: "application.precondition", reason: "assertion.false", member, message: "",
+        start: { line: n + 1, column: found.index + 1 }, end: { line: n + 1, column: found.index + found[0].length + 1 },
+      })));
     const errors: RunnerError[] = probe && answer === undefined
       ? [{ kind: "assert.failed", reason: "assertion.false", member, start: null, end: null, message: "" }]
       : answer === "stray" ? [{ kind: "assert.failed", reason: "assertion.false", member, start: null, end: null, message: "" }]
+      : answer === "outside" ? bounds
+      : answer === "unread" ? unread
       : !probe && (answer === "gave_up" || answer === "verification_failure")
         ? refused.map((error) => (answer === "gave_up" ? { ...error, reasonUnknown: "(incomplete (theory arithmetic))" } : error)) : [];
-    const outcome: Outcome = answer === "gave_up" || answer === "stray" ? "verification_failure"
+    const outcome: Outcome = answer === "gave_up" || answer === "stray" || answer === "outside" || answer === "unread" ? "verification_failure"
       : answer ?? (errors.length > 0 ? "verification_failure" : "success");
     const budget = Math.ceil(input.timeoutMs / 1000);
     const options = ["--exhaleMode=1"];
@@ -131,7 +147,7 @@ const CASES: Record<string, Case> = {
   stray: { answers: all("stray"), expected: ["RESULT_INCONSISTENT"] },
   vacuous: { contracts: { f: { requires: ["x > 0n && x < 0n"] } }, answers: { precondition: "success" }, expected: ["VACUOUS_CONTRACT"] },
   unknownInput: { contracts: { f: { requires: ["x * x === 2n"] } }, answers: { precondition: "timeout" }, expected: ["PRECONDITION_INHABITATION_UNKNOWN"] },
-  syntax: { bodies: { f: "const y = [x]; return x;" }, expected: ["UNSUPPORTED_SYNTAX"] },
+  syntax: { bodies: { f: "const y = [...[x]]; return x;" }, expected: ["UNSUPPORTED_SYNTAX"] },
   type: { source: "export function f(x: symbol): symbol {\n  return x;\n}\n", expected: ["UNSUPPORTED_TYPE"] },
   noReturn: { bodies: { f: "while (true) { x = x + 1n; }" }, expected: ["MISSING_RETURN"] },
   calls: { bodies: CALL, expected: ["PROVED", "PROVED"] },
@@ -146,12 +162,67 @@ const CASES: Record<string, Case> = {
   falseCall: { bodies: { f: "return g(0n);", g: "return x;" }, contracts: { g: { requires: ["x > 0n"] } }, answers: only("f", "verification_failure"), expected: ["CALL_PRECONDITION_FALSE", "PROVED"] },
   typeError: { bodies: { f: "const y: bigint = 1; return x;" }, expected: ["TYPE_ERROR"] },
   contract: { contracts: { f: { ensures: ["result >="] } }, expected: ["INVALID_CONTRACT"] },
+  outOfBounds: {
+    source: "export function f(a: bigint[], x: bigint): bigint {\n  const y = a[0]!;\n  return x;\n}\n",
+    contracts: { f: { ensures: ["result === x"], effects: [{ root: "a", elements: true, mode: "read" }] } },
+    answers: all("outside"), expected: ["INDEX_NOT_IN_BOUNDS"],
+  },
+  unreadClause: {
+    source: "export function f(a: bigint[], x: bigint): bigint {\n  return x;\n}\n",
+    contracts: { f: { ensures: ["a[0] > 0n || result === x"], effects: [{ root: "a", elements: true, mode: "read" }] } },
+    answers: all("unread"), expected: ["CONTRACT_NOT_WELL_DEFINED"],
+  },
+  // A write and an update: the obligations of the receipt are those that the statements need.
+  arrayWritten: {
+    source: "export function f(a: bigint[], x: bigint): bigint {\n  a[0] = x;\n  a[1]! += 1n;\n  return x;\n}\n",
+    contracts: { f: { requires: ["a.length > 1"], ensures: ["result === x"], effects: [{ root: "a", elements: true, mode: "write" }] } },
+    expected: ["PROVED"],
+    older: null,
+  },
+  // A literal, also in a loop: a new array needs no effect, and the loop has its own lines.
+  arrayMade: {
+    source: "export function f(x: bigint): bigint {\n  const c = [x, 2n];\n  for (let i = 0; i < 2; i++) {\n    const d = [c[0]!];\n    d[0] = x;\n  }\n  return c[1]!;\n}\n",
+    contracts: {
+      f: (source: string) => {
+        const loop = "for (let i = 0; i < 2; i++) {\n    const d = [c[0]!];\n    d[0] = x;\n  }";
+        const startByte = source.indexOf(loop);
+        return { ensures: ["result === 2n"], invariants: [{ loop: { startByte, endByte: startByte + loop.length }, clauses: ["i >= 0"] }] };
+      },
+    },
+    expected: ["PROVED"],
+    older: null,
+  },
+  // A read of an element beside a division, a narrowing and a loop counter: their obligations have one order.
+  arrayDivided: {
+    source: "export function f(a: bigint[], b: bigint, n: bigint | null): bigint {\n  if (n === null) return 0n;\n  return a[0]! / b + n;\n}\n",
+    contracts: { f: { requires: ["a.length > 0", "b !== 0n", "a[0] / b === a[0] / b"], ensures: ["a.length > 0"], effects: [{ root: "a", elements: true, mode: "read" }] } },
+    expected: ["PROVED"],
+    older: null,
+  },
+  // The receipt holds the witness's array, the array after the call and the accesses.
+  arrayViolated: {
+    source: "export function f(a: bigint[], x: bigint): bigint {\n  return x;\n}\n",
+    contracts: { f: { requires: ["a.length > 0"], ensures: ["result === a[0]"], effects: [{ root: "a", elements: true, mode: "read" }] } },
+    answers: all("verification_failure"),
+    options: { replay: replayOf((input: { arguments: object[]; objects: { id: string; elements: object[] }[] }) => ({
+      returned: input.arguments[1], agree: true, accesses: [{ operation: "read", object: "o0", field: "length" }],
+      heap: input.objects.map(({ id, elements }) => ({ id, length: elements.length, elements: Object.fromEntries(elements.entries()) })),
+    })) },
+    expected: ["POSTCONDITION_VIOLATED"],
+    older: null,
+  },
+  // The accesses of the clauses count to the limit of those of the body.
+  arrayAccesses: {
+    source: `export function f(a: bigint[]): bigint {\n  let s = 0n;\n  ${"s = a[0]!; ".repeat(199)}\n  return s;\n}\n`,
+    contracts: { f: { requires: ["a.length > 0 && a[0] === a[0]"], ensures: [], effects: [{ root: "a", elements: true, mode: "read" }] } },
+    expected: ["INVALID_CONTRACT"],
+    older: null,
+  },
   noTarget: { bodies: { f: "return x;" }, contracts: { f: { symbol: "gone" } }, expected: ["TARGET_NOT_FOUND"] },
 };
 
 // The reasons of the receipt's schema that no case here ends with, and why.
 const ELSEWHERE: Record<string, string> = {
-  CONTRACT_NOT_WELL_DEFINED: "needs the error of a division in a clause",
   UNSUPPORTED_PLATFORM: "another computer", UNSUPPORTED_COMPILER_VERSION: "another TypeScript",
   UNSUPPORTED_COMPILER_OPTIONS: "a run of verify.test.ts", INVALID_ARGUMENTS: "the command line", INVALID_PROJECT: "the project's configuration",
   INVALID_WITNESS_FILE: "verify.test.ts", PATH_NOT_ALLOWED: "verify.test.ts", SOURCE_CHANGED: "a change during the run",
@@ -162,7 +233,7 @@ const ELSEWHERE: Record<string, string> = {
 };
 
 // Writes the project, runs verify and returns the reasons of the run and its targets.
-async function run(name: string, given: Case, receiptVersion?: 2) {
+async function run(name: string, given: Case, receiptVersion?: 2 | 3) {
   const dir = mkdtempSync(join(root, "p-"));
   const at = (path: string) => join(dir, path);
   const write = (path: string, content: string) => {
@@ -175,7 +246,9 @@ async function run(name: string, given: Case, receiptVersion?: 2) {
     `export function ${symbol}(x: bigint): bigint {\n  ${body}\n}\n`).join("");
   write("app/tsconfig.json", "{}");
   write("app/src/abs.ts", source);
-  write("app/contracts.json", JSON.stringify({ schemaVersion: 1, targets: Object.keys(bodies).map((symbol) => {
+  // An effect on elements stands only in a file of version 2.
+  const elements = JSON.stringify(given.contracts ?? {}).includes('"elements"');
+  write("app/contracts.json", JSON.stringify({ schemaVersion: elements ? 2 : 1, targets: Object.keys(bodies).map((symbol) => {
     const over = given.contracts?.[symbol];
     return { file: "src/abs.ts", symbol, requires: [], ensures: ["result === x"], effects: [], invariants: [],
       ...(typeof over === "function" ? over(source) : over) };
@@ -206,7 +279,7 @@ async function run(name: string, given: Case, receiptVersion?: 2) {
     if (!entry.isFile() || !relative.endsWith(".json") || relative.startsWith("source/")) continue;
     const check = SCHEMAS[entry.name as keyof typeof SCHEMAS];
     assert.ok(check, `${name}: no schema is known for ${relative}`);
-    assert.equal(check(JSON.parse(readFileSync(path, "utf8"))), null, `${name}, version ${receiptVersion ?? 3}: ${relative}`);
+    assert.equal(check(JSON.parse(readFileSync(path, "utf8"))), null, `${name}, version ${receiptVersion ?? 4}: ${relative}`);
     written.push(entry.name);
   }
   // `report` reads version 2 and 3.
@@ -215,7 +288,7 @@ async function run(name: string, given: Case, receiptVersion?: 2) {
   assert.equal(reported.output.status, "WRITTEN", `${name}: ${JSON.stringify(reported.output)}`);
   assert.equal(checkRedacted(JSON.parse(readFileSync(redacted, "utf8"))), null, `${name}: the redacted report`);
   const receipt = JSON.parse(readFileSync(join(out, "receipt.json"), "utf8"));
-  assert.equal(receipt.schemaVersion, receiptVersion ?? 3, name);
+  assert.equal(receipt.schemaVersion, receiptVersion ?? 4, name);
   const targets: { status: string; reasonCode: string | null }[] = receipt.scope === "targets" ? receipt.targets : [receipt];
   return { reasons: targets.map((one) => one.reasonCode ?? one.status), written };
 }

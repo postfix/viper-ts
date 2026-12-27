@@ -3,17 +3,17 @@
 import { isDeepStrictEqual } from "node:util";
 import type { SyntaxKind } from "typescript/ast";
 import type { Outcome, RunnerError, RunnerRun } from "./backend/runner.ts";
-import { isDivisionByZero } from "./evaluate.ts";
+import { isDivisionByZero, isNegativeExponent } from "./evaluate.ts";
 import type { FileInput } from "./evidence/input.ts";
 import {
   effectObligationsFit, exitCode, explainObligation, ADDED_KINDS, sharedPosition,
   type Claim, type Diagnostic, type NonVacuity, type Obligation, type ReasonCode, type Replay, type SourcePosition,
-  type Status,
+  type Status, type OlderVersion, type ViperPosition,
 } from "./evidence/receipt.ts";
 import type { TraceReport } from "./evidence/trace.ts";
 import type { InvariantEntry } from "./frontend/contracts.ts";
 import type { LoopCheck } from "./frontend/subset.ts";
-import { judgeProof, preconditionErrors } from "./silver/obligations.ts";
+import { judgeProof, preconditionErrors, type QuantifiedPermissionSite } from "./silver/obligations.ts";
 import { withoutFolders } from "./terminal.ts";
 import { stableStringify } from "./json.ts";
 import { isNullish, VALUE_TYPES, type Value, type ValueType } from "./values.ts";
@@ -39,7 +39,7 @@ const STATUSES: Record<ReasonCode, Status> = {
   CONFINEMENT_FAILED: "TOOL_ERROR",
   MISSING_INVARIANT: "INPUT_ERROR", UNSUPPORTED_CALL: "UNSUPPORTED", INVALID_CALLEE: "INPUT_ERROR", CALLEE_FAILED: "TOOL_ERROR",
   CALLEE_NOT_PROVED: "NOT_PROVED", CALLEE_INCONCLUSIVE: "INCONCLUSIVE", INVARIANT_FALSE: "NOT_PROVED",
-  CALL_PRECONDITION_FALSE: "NOT_PROVED",
+  CALL_PRECONDITION_FALSE: "NOT_PROVED", INDEX_NOT_IN_BOUNDS: "NOT_PROVED",
 };
 
 // One of the two forms that a file holds an input in. What is in it is checked by validateReceipt.
@@ -91,7 +91,12 @@ export function runDecision(targets: readonly Outcomes[]): Outcomes {
 }
 
 // One run of a Viper program, with every method and function that the program has.
-export interface ProgramRun { run: RunnerRun; members: string[] }
+export interface ProgramRun {
+  run: RunnerRun;
+  members: string[];
+  preconditionClauses?: { member: string; silverSpan: ViperPosition }[];
+  quantifiedPermissionSites?: QuantifiedPermissionSite[];
+}
 
 export interface ToolFailure { reasonCode: "RUNNER_FAILED" | "RESULT_INCONSISTENT" | "CONFINEMENT_FAILED"; message: string }
 
@@ -136,7 +141,7 @@ export function readPrecondition(program: ProgramRun): Precondition {
   if (outcome === "timeout" || outcome === "out_of_memory") return { kind: "limit", limit: outcome };
   if (outcome === "success") return { kind: "impossible" };
   const { errors } = result!;
-  const [other] = preconditionErrors(errors);
+  const [other] = preconditionErrors(errors, program.preconditionClauses);
   if (other !== undefined) return { kind: "tool_error", ...inconsistent(`Unexpected error in the precondition program: ${other.kind}`) };
   return { kind: "not_shown", counterexamples: counterexamplesOf(errors) };
 }
@@ -152,7 +157,7 @@ export interface MainProof {
 }
 
 // A bundle of version 2 repeats as the run that made it judged it, which did not look at why Z3 failed.
-export function readMainProof(program: ProgramRun, obligations: readonly UnjudgedObligation[], receiptVersion?: 2): MainProof {
+export function readMainProof(program: ProgramRun, obligations: readonly UnjudgedObligation[], receiptVersion?: OlderVersion): MainProof {
   const unfit = unusable(program);
   const { outcome, result } = program.run;
   const errors = outcome === "verification_failure" ? (result?.errors ?? []) : [];
@@ -160,7 +165,7 @@ export function readMainProof(program: ProgramRun, obligations: readonly Unjudge
   const own = ({ member }: RunnerError) => member === null || program.members.includes(member);
   const read = receiptVersion === 2 ? errors.map(({ reasonUnknown: _, ...error }): RunnerError => error) : errors;
   const judged = judgeProof(obligations.map((obligation): Obligation => ({ ...obligation, state: "NOT_RUN" })),
-    { outcome, result: result && { ...result, errors: read.filter(own) } });
+    { outcome, result: result && { ...result, errors: read.filter(own) } }, program.quantifiedPermissionSites);
   const stray = read.find((error) => !own(error) || judged.unmatched.includes(error));
   const failure = unfit ?? (stray ? inconsistent(`The error ${stray.kind} belongs to no obligation`) : null);
   const failed = judged.obligations.some(({ state, gaveUp }) => state === "REJECTED" || gaveUp);
@@ -191,6 +196,8 @@ export interface Facts {
   postconditions: string[];
   // Of the contract.
   effects: Claim["effects"];
+  // Says which effects on elements share their permission_return. Without it none does.
+  inputDomain?: Claim["inputDomain"];
   // What the lowered body needs, see neededOf in analysis.ts.
   needed: readonly Needed[];
   // The calls of the source, from callsOf, and its loops.
@@ -205,13 +212,15 @@ export interface Facts {
   // What textProblem found in the program.
   text?: string;
   // Only for the repeat of a bundle of version 2.
-  receiptVersion?: 2;
+  receiptVersion?: OlderVersion;
   // Each callee of the target, with the status that it has in this run.
   callees: readonly { symbol: string; status: Status }[];
   // Of a rejected proof, or how the trace and Node disagreed.
   trace?: TraceReport | { inconsistent: string };
   // Of the body and the clauses, found in the same way.
   divisions: readonly Division[];
+  // The lines of elements that no effect and no clause has, see elementLinesOf in analysis.ts.
+  elementLines?: readonly string[];
   // The sides of concatenations that a proof has to show to be strings, see convertedOf in analysis.ts.
   converted?: readonly SourcePosition[];
   // The rules that the function and its clauses use, and the rules in semantics/rules.json.
@@ -234,7 +243,8 @@ export interface Decision extends Outcomes {
 const asMultiset = (values: readonly unknown[]) => values.map((value) => stableStringify(value)).sort();
 const sameMultiset = (a: readonly unknown[], b: readonly unknown[]) => isDeepStrictEqual(asMultiset(a), asMultiset(b));
 
-const ACCESSES: readonly string[] = ["read_effect", "write_effect"];
+// Those of each access to a field or an element, one for each in the body.
+const ACCESSES: readonly string[] = ["read_effect", "write_effect", "index_bounds"];
 const OF_LOOPS_AND_CALLS: readonly string[] = ["invariant_entry", "invariant_kept", "call_effect", "call_requires", "call_transfer"];
 
 // What the loops and calls of a target must agree on: the source, the lowered body, the finished text and the
@@ -269,7 +279,9 @@ function closureProblem(facts: Facts, obligations: readonly Obligation[]): strin
   }
   // A missing line takes a fact away and cannot make a proof, so only their form is checked.
   const places = new Set(lowered.map(({ span }) => stableStringify(span)));
-  for (const [entry, kept] of [["loop_permission_entry", "loop_permission_kept"], ["loop_frame_entry", "loop_frame_kept"]]) {
+  for (const [entry, kept] of [
+    ["loop_permission_entry", "loop_permission_kept"], ["loop_frame_entry", "loop_frame_kept"], ["loop_index_entry", "loop_index_kept"],
+  ]) {
     const lines = (kind: string | undefined) => obligations.filter((o) => o.kind === kind);
     const position = ({ sourceSpan, silverSpan }: Obligation) => [sourceSpan, silverSpan];
     if (!sameMultiset(lines(entry).map(position), lines(kept).map(position)) ||
@@ -383,7 +395,8 @@ export function decide(facts: Facts): Decision {
       if ("returned" in result && isReturned(result.returned as Value | undefined) &&
         clauseId === null && heap && accesses?.some((access) => isDeepStrictEqual(access, effect))) return end("EFFECT_VIOLATED");
     } else if (complete && "threw" in result) {
-      if (isDivisionByZero(result.threw as { name: string; message: string }) && clauseId === null) return end("RUNTIME_ERROR");
+      const threw = result.threw as { name: string; message: string };
+      if ((isDivisionByZero(threw) || isNegativeExponent(threw)) && clauseId === null) return end("RUNTIME_ERROR");
     } else if (complete && "returned" in result && isReturned(result.returned as Value | undefined) &&
       facts.postconditions.includes(clauseId!)) {
       return end("POSTCONDITION_VIOLATED");
@@ -405,9 +418,19 @@ export function decide(facts: Facts): Decision {
   const refused = obligations.filter(({ kind, state }) => state === "REJECTED" && kind !== "precondition_admission");
   if (refused.length > 0) {
     const ofClause = ({ kind, clauseId }: Obligation) =>
-      kind === "contract_division" || kind === "well_formed" || (kind === "narrowing" && clauseId !== undefined);
+      kind === "contract_division" || kind === "contract_exponent" || kind === "contract_index" || kind === "contract_range" || kind === "well_formed" || (kind === "narrowing" && clauseId !== undefined);
     if (refused.every(ofClause)) return end("CONTRACT_NOT_WELL_DEFINED");
-    return { ...end("OBLIGATION_REJECTED"), diagnostics: trace ? weakInvariant(trace, refused) : [] };
+    // A fact of the translation that Silicon did not find can be why another obligation fails, so it is always said.
+    const ours = refused.filter(({ kind }) => kind === "translation_check").map(({ sourceSpan }) => ({
+      message: "Viper-TS could not show a fact of its own translation, which says nothing about your code", span: sourceSpan,
+    }));
+    // An index that was not shown to be inside the array is a failure to admit the domain (M6 design).
+    const outside = refused.filter(({ kind }) => kind === "index_bounds");
+    if (outside.length > 0) {
+      const message = "the index was not shown to be a whole number from 0 to below the length";
+      return { ...end("INDEX_NOT_IN_BOUNDS"), diagnostics: [...ours, ...outside.map(({ sourceSpan }) => ({ message, span: sourceSpan }))] };
+    }
+    return { ...end("OBLIGATION_REJECTED"), diagnostics: [...ours, ...trace ? weakInvariant(trace, refused) : []] };
   }
   const undecided = obligations.filter(({ gaveUp }) => gaveUp);
   if (undecided.length > 0) {
@@ -425,17 +448,23 @@ export function decide(facts: Facts): Decision {
   if (JSON.stringify(postconditions.sort()) !== JSON.stringify([...facts.postconditions].sort())) {
     return disagree("The obligations are not one for each ensures clause");
   }
-  if (!effectObligationsFit(obligations, facts.effects)) return disagree("The obligations are not those of the effects");
+  if (!effectObligationsFit(obligations, facts.effects, facts.inputDomain ?? [])) return disagree("The obligations are not those of the effects");
   const found = obligations.filter(({ kind }) => ACCESSES.includes(kind));
   if (!isDeepStrictEqual(sorted(found), sorted(facts.needed.filter(({ kind }) => ACCESSES.includes(kind))))) {
-    return disagree("The obligations are not one for each field read and field write of the body");
+    return disagree("The obligations are not one for each field read and field write of the body, and each element read");
   }
   // The entries of the contract and the callees are all named, so this runs also for a target without either.
   const closure = closureProblem(facts, obligations);
   if (closure !== undefined) return disagree(closure);
-  const divided = obligations.filter(({ kind }) => kind === "source_division" || kind === "contract_division" || kind === "narrowing");
+  const divided = obligations.filter(({ kind }) => kind === "source_division" || kind === "contract_division" ||
+    kind === "source_exponent" || kind === "contract_exponent" || kind === "contract_index" || kind === "contract_range" || kind === "narrowing");
   if (!isDeepStrictEqual(sorted(divided), sorted(facts.divisions))) {
     return disagree("The obligations are not one for each division and remainder of the body and the clauses");
+  }
+  // A caller relies on these lines through the header of the callee.
+  if (!sameMultiset(obligations.filter(({ kind }) => kind === "element_frame" || kind === "element_return").map(({ kind }) => kind),
+    facts.elementLines ?? [])) {
+    return disagree("The obligations are not those of the elements of the arrays");
   }
   if (!isDeepStrictEqual(sorted(obligations.filter(({ kind }) => ADDED_KINDS.has(kind))), sorted(facts.added ?? []))) {
     return disagree("The obligations are not those of the clauses, the admission and the closure of the program");

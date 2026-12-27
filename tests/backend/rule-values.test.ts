@@ -9,10 +9,10 @@ import { lower } from '../unit/fixtures/lowered.ts';
 import { run, together } from './fixtures/together.ts';
 import { temporaryFolder } from './helpers/tools.ts';
 
-interface Rule { id: string; syntax: string | null; signatures: { operands: string[]; result: string }[] }
-const all = JSON.parse(readFileSync(new URL('../../semantics/rules.json', import.meta.url), 'utf8')) as { rules: Rule[] };
+interface Rule { id: string; capability: string; syntax: string | null; signatures: { operands: string[]; result: string }[] }
+const all = { rules: ['rules', 'rules-closed'].flatMap((file) => (JSON.parse(readFileSync(new URL(`../../semantics/${file}.json`, import.meta.url), 'utf8')) as { rules: Rule[] }).rules) };
 // Strings have their own values tests.
-const withoutNumber = all.rules.map((rule) =>
+const withoutNumber = all.rules.filter((rule) => !['scalar.bigint-bits', 'scalar.bigint-power', 'scalar.builtins', 'heap.array', 'contract.quantifier'].includes(rule.capability)).map((rule) =>
   ({ ...rule, signatures: rule.signatures.filter((s) => ![...s.operands, s.result].some((t) => t === 'number' || t === 'string')) }));
 const onRecords = ({ signatures }: Rule) => signatures.some((s) => s.operands.includes('record'));
 const rules = withoutNumber.filter((rule) => !onRecords(rule));

@@ -184,6 +184,7 @@ test("a proof repeats, and each edit of its bundle is noticed", LIMIT, async (t)
   assert.notEqual(changedProgram, read("targets/0/program.vpr"));
   const anotherType = (r: any) => {
     r.targets[0].claim.inputDomain[0].type = "boolean";
+    r.targets[0].claim.features = [...new Set([...r.targets[0].claim.features, "scalar.bool"])].sort();
     r.targets[0].nonVacuity.witness = [{ type: "boolean", value: true }];
   };
   const otherContracts = (folder: string, follow: boolean) => {

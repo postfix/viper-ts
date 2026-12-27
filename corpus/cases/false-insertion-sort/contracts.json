@@ -1,0 +1,49 @@
+{
+  "schemaVersion": 2,
+  "targets": [
+    {
+      "file": "src.ts",
+      "symbol": "f",
+      "requires": [
+        "a.length > 0"
+      ],
+      "ensures": [
+        "forall(p, 0, a.length, forall(q, p + 1, a.length, a[p] <= a[q]))"
+      ],
+      "effects": [
+        {
+          "root": "a",
+          "elements": true,
+          "mode": "write"
+        }
+      ],
+      "invariants": [
+        {
+          "loop": {
+            "startByte": 56,
+            "endByte": 230
+          },
+          "clauses": [
+            "i >= 1",
+            "i <= a.length",
+            "forall(p, 0, i, forall(q, p + 1, i, a[p] <= a[q]))"
+          ]
+        },
+        {
+          "loop": {
+            "startByte": 121,
+            "endByte": 201
+          },
+          "clauses": [
+            "j >= 0",
+            "j <= i",
+            "Math.trunc(j) === j",
+            "j <= 4294967295",
+            "forall(p, 0, i + 1, forall(q, p + 1, i + 1, p === j || q === j || a[p] <= a[q]))",
+            "forall(k, j + 1, i + 1, key < a[k])"
+          ]
+        }
+      ]
+    }
+  ]
+}

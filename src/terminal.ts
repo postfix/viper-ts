@@ -34,13 +34,27 @@ export function portableMessage(error: unknown): string {
 
 // What Node, the compiler and Java say when the system refuses them a thread, a process or memory. What a program
 // says can name folders, so a report has this one sentence and nothing of it.
-const REFUSALS = /failed to create new OS thread|Resource temporarily unavailable|unable to create (?:new )?native thread|pthread_create failed|Cannot allocate memory|spawn (?:.* )?E(?:AGAIN|NOMEM)\b/i;
+const REFUSALS = /failed to create new OS thread|Resource temporarily unavailable|unable to create (?:new )?native thread|pthread_create failed|Cannot allocate memory/i;
 export const REFUSED = "the system refused a new thread, process or memory";
+
+/** The characters that the search for a refused `spawn` has read. */
+export const refusalWork = { read: 0 };
+
+// A line that says `spawn … EAGAIN` or `ENOMEM`. Each line is read once: as one pattern, `spawn (?:.* )?E…` would
+// read the line again from each `spawn `.
+function spawnRefused(text: string): boolean {
+  return text.split(/[\n\r\u2028\u2029]/).some((line) => {
+    refusalWork.read += line.length;
+    const at = line.search(/spawn /i);
+    return at >= 0 && / E(?:AGAIN|NOMEM)\b/i.test(line.slice(at + "spawn".length));
+  });
+}
 
 // REFUSED, where the text or the error says so.
 export function refusal(said: unknown): typeof REFUSED | undefined {
   const { message } = (said ?? {}) as { message?: unknown };
-  return REFUSALS.test(typeof message === "string" ? message : String(said)) ? REFUSED : undefined;
+  const text = typeof message === "string" ? message : String(said);
+  return REFUSALS.test(text) || spawnRefused(text) ? REFUSED : undefined;
 }
 
 // The stack names folders of this computer: for standard error only, never for a receipt.

@@ -81,7 +81,7 @@ test('a broken format is INVALID_CONTRACT', async () => {
     ['missing field', [{ file: 'a.ts', symbol: 'f', requires: [], ensures: [], effects: [] }]],
     ['unknown field', [target({ assume: ['false'] })]],
     ['unknown top field', [target()], { viper: 'inhale false' }],
-    ['other version', [target()], { schemaVersion: 2 }],
+    ['other version', [target()], { schemaVersion: 3 }],
     ['clause that is not text', [target({ ensures: [true] })]],
     ['empty symbol', [target({ symbol: '' })]],
     ['effect mode', [target({ effects: [{ root: 'a', field: 'b', mode: 'own' }] })]],
@@ -156,7 +156,7 @@ test('names and calls', LIMIT, async () => {
 test('text that tries to add Viper code, or JavaScript that does something', LIMIT, async () => {
   await refusedClauses('ensures', ['p ==> false', 'forall i: Int :: true', 'assume false', 'true) ensures (false', 'acc(x.value)',
     'x = 0n', 'p || (x += 1n) > 0n', 'x++ > 0n', 'eval("1") === x', 'x as any', '(() => true)()', 'import("a") === x',
-    'x ** x === x', 'x == x', 'typeof x === "bigint"', 'x === 1', 'x === null', '+x === x', 'x?.y === x']);
+    '(x **= x) === x', 'x == x', 'typeof x === "bigint"', 'x === 1', 'x === null', '+x === x', 'x?.y === x']);
 });
 
 test('types are checked by rule, and a clause is boolean', LIMIT, async () => {
@@ -241,7 +241,7 @@ test('clauses over numbers are read, also with a long literal at the start', LIM
 });
 
 test('a clause of another type than boolean, a mix and a shebang are refused', LIMIT, async () => {
-  const texts = ['x', '1', 'x + 1', 'b', 'result', 'b === 1', 'x === 1n', 'x < b', 'x % 2 === 0', '-x', 'NaN === x',
+  const texts = ['x', '1', 'x + 1', 'b', 'result', 'b === 1', 'x === 1n', 'x < b', 'x ** 2 === 0', '-x', 'NaN === x',
     'x === 9007199254740993.00001', '#!/bin/sh\nx === x'];
   const found = await check([], texts, NUMBERS, 'number');
   const rejected = new Set(found.rejections.map((r) => r.clause?.id));
@@ -357,4 +357,20 @@ test('an invariant entry without a loop is not passed over', async () => {
   const contract = target({ invariants: [{ id: 'invariants[0]', loop: { startByte: 0, endByte: 1 }, clauses: [] }] }) as TargetContract;
   const { rejections } = checkClauses(contract, { parameters: [], returnType: 'bigint' }, new Map());
   assert.deepEqual(rejections, [{ clause: null, message: 'invariants[0]: no loop of the function has these bytes' }]);
+});
+
+const POWERS: Parameter[] = [{ name: 'a', type: 'bigint' }, { name: 'b', type: 'bigint' }, { name: 'n', type: 'bigint', nullable: ['null'] }, { name: 'm', type: 'number' }];
+
+// The exponent of a `**` is computed, and checked, whatever the tag of the other side of a comparison says.
+test('a ** below a comparison of a value that can be null is refused', LIMIT, async () => {
+  for (const text of ['n === a ** b', 'a ** 2n !== n', '(a > 0n ? a ** b : null) === n', 'n === (b > 0n ? (a > 0n ? n : a ** 0n) : null)']) {
+    const found = await check([], [text], POWERS);
+    assert.equal(found.rejections[0]?.message,
+      'ensures[0]: a division, a read of an element or a use of such a value as its base type, including a power, is not supported where a value can be null or undefined', text);
+  }
+});
+
+test('a ** of a bigint and a number is refused for its types, as a product is', LIMIT, async () => {
+  const found = await check([], ['a ** m > 0n'], POWERS);
+  assert.match(found.rejections[0]?.message ?? '', /^ensures\[0\]: power does not accept /);
 });

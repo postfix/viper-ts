@@ -22,6 +22,10 @@ This is the plan for the parts of R-SEM-05, R-VIP-02, R-HEAP-01 and R-EVD-01 tha
 
 ## Version of the receipt
 
+**Current implementation (schema version 4).** New receipts require `claim.result` in every target claim. It records the declared or inferred return type and any `null` or `undefined` alternatives. The reader checks its agreement with the return rules and capabilities recorded in `features`. Versions 2 and 3 omit `claim.result` and remain readable. `reproduce` uses the internal `receiptVersion?: 2 | 3` option to repeat older bundles in their recorded format. Each `targets/<n>/obligations.json` uses the receipt version. Redacted reports and saved replay records use their own schema versions, 1 and 2 respectively.
+
+**Original version 3 design.** The rest of this document records the version 3 plan.
+
 A new run writes receipt `schemaVersion` 3. `obligations.json` carries the same number. Version 3 is also the version of the confinement report of `next/confine`, which adds its field to it; this branch owns the version change. The reader accepts 2 and 3. Version 1 keeps its message `UNSUPPORTED_RECEIPT_VERSION`.
 
 *   For a version 2 bundle, the schema, `validateReceipt`, the obligation kinds, the `absent` texts and `checkTargets` stay as they are today. The stored `m2` and `m3` receipts stay accepted byte for byte.
@@ -136,7 +140,7 @@ New command, the only export: `viper-ts report --bundle <folder> --out <file>`. 
 ```
 
 *   An obligation on which Z3 gave up also has `"gaveUp": true`, as in the receipt.
-*   The report is built field by field from this list, `toolchain` too: `frontend`; `version` and `sha256` of `parser`, `compiler`, `node`, `jvm`, `runner` and `z3`; `silicon`; `silver`; `replayImage`; `name` and `version` of `containerEngine`; `semanticsDigest`. A version of the container program that holds another character than digits and dots is left out, because a text behind the number can name the computer. No object of the receipt is copied whole.
+*   The report is built field by field from this list, `toolchain` too: `frontend`; `version` and `sha256` of `parser`, `compiler`, `node`, `jvm`, `runner` and `z3`; `silicon`; `silver`; `replayImage`; `name` and `version` of `containerEngine`; `semanticsDigest`; `codeDigest`. A version of the container program that holds another character than digits and dots is left out, because a text behind the number can name the computer. No object of the receipt is copied whole.
 *   `requestId` stays. `verify.ts` makes it with `randomUUID()`, from nothing of the project.
 *   `confinement` is written as its mode alone, `confined` or `unconfined`: a reader of the report should know it, and the text of the mechanism is left out.
 *   The command prints `{"status":"WRITTEN","report":<file>}`; an existing `--out` is `INPUT_ERROR` / `OUTPUT_EXISTS`.

@@ -7,7 +7,7 @@ import { loadSchema } from "../../src/json.ts";
 
 const secret = "a".repeat(64);
 const receipt = (): any => ({
-  schemaVersion: 3, requestId: "request", status: "VIOLATION", reasonCode: "POSTCONDITION_VIOLATED",
+  schemaVersion: 4, requestId: "request", status: "VIOLATION", reasonCode: "POSTCONDITION_VIOLATED",
   diagnostics: [{ message: "SECRET of /home/SECRET", span: null }],
   inputs: { projectPath: "SECRET", contractDigest: secret },
   confinement: { mode: "unconfined", mechanism: "SECRET" },

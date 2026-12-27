@@ -47,7 +47,7 @@ test("a link to a file or a test name that does not exist is found", () => {
 test("a generated test name is found only for a value that the file or the rules have", () => {
   const link = (name: string) =>
     changed((copy) => entry(copy, "R-SRC-01").tests.push({ file: "tests/unit/subset.test.ts", test: name }));
-  assert.equal(link("rejected syntax: export default"), "");
+  assert.equal(link("rejected syntax: export variable"), "");
   assert.equal(link("rejected syntax: for of"), "");
   assert.equal(link("equal-neighbor"), "");
   assert.match(link("rejected syntax: no such form"), /no test/);

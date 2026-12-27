@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 2,
+  "targets": [
+    {
+      "file": "src.ts",
+      "symbol": "f",
+      "requires": [
+        "a.length > 0"
+      ],
+      "ensures": [
+        "!result || forall(i, 0, a.length, forall(j, i + 1, a.length, !(a[i] > a[j])))"
+      ],
+      "effects": [
+        {
+          "root": "a",
+          "elements": true,
+          "mode": "read"
+        }
+      ],
+      "invariants": [
+        {
+          "loop": {
+            "startByte": 98,
+            "endByte": 222
+          },
+          "clauses": [
+            "i >= 1",
+            "i <= a.length"
+          ]
+        }
+      ]
+    }
+  ]
+}

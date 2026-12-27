@@ -7,9 +7,12 @@ import { test, type TestContext } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Program } from 'typescript/async';
 import type { Identifier } from 'typescript/ast';
+import { eligibility } from '../../src/evidence/replay.ts';
+import { DIRECT } from '../../src/confine.ts';
 import { callsOf, runOrder } from '../../src/frontend/calls.ts';
 import { ProjectError, type OpenProject } from '../../src/frontend/project.ts';
 import { MAX_FUNCTION_LENGTH } from '../../src/frontend/subset.ts';
+import { searchWork } from '../../src/frontend/math.ts';
 import { folder, opened, tsconfig } from './helpers/project.ts';
 
 test('without calls the targets keep the order of the contract', () => {
@@ -89,7 +92,7 @@ async function calls(t: TestContext, { files, links, options, include }: Case) {
 }
 
 // The function that is found, and Node runs the same one.
-const BOUND: Record<string, Case & { file: string; symbol?: string }> = {
+const BOUND: Record<string, Case & { file: string; symbol?: string; rules?: string[] }> = {
   'the same file': { files: { 'src/main.ts': `${GOOD}export function f(n: bigint): bigint { return count(n); }\n` }, file: 'src/main.ts', node: '1' },
   'a named import': { files: { 'src/main.ts': main('./count.js'), 'src/count.ts': GOOD }, file: 'src/count.ts', node: '1' },
   'a re-export with another name': {
@@ -157,12 +160,20 @@ const BOUND: Record<string, Case & { file: string; symbol?: string }> = {
     files: { 'src/main.ts': main('./count.js'), 'src/count.ts': `${GOOD}export function other(): bigint { let count = 1n; count = 2n; return count; }\n` },
     file: 'src/count.ts', node: '1',
   },
+  'a default import': {
+    files: { 'src/main.ts': 'import count from "./count.js";\nexport function f(n: bigint): bigint { return count(n); }\n', 'src/count.ts': 'export default function count(n: bigint): bigint { return n; }\n' },
+    file: 'src/count.ts', node: '1', rules: ['default-import'],
+  },
+  'default under a name': {
+    files: { 'src/main.ts': 'import { default as count } from "./count.js";\nexport function f(n: bigint): bigint { return count(n); }\n', 'src/count.ts': 'function count(n: bigint): bigint { return n; }\nexport { count as default };\n' },
+    file: 'src/count.ts', node: '1', rules: ['default-import'],
+  },
 };
 
 for (const [name, found] of Object.entries(BOUND)) {
   test(`callee: ${name}`, LIMIT, async (t) => {
     const { root, sites } = await calls(t, found);
-    assert.deepEqual(sites.map((site) => site.callee), [{ file: found.file, symbol: found.symbol ?? 'count' }]);
+    assert.deepEqual(sites.map((site) => site.callee), [{ file: found.file, symbol: found.symbol ?? 'count', ...(found.rules && { rules: found.rules }) }]);
     assert.equal(node(root, found.run ?? 'out/main.js'), found.node);
   });
 }
@@ -272,14 +283,6 @@ const REFUSED: Record<string, Case & { problem: RegExp }> = {
   },
   // Rule 4: the ways that are not followed.
   'export *': { files: barrel('export * from "./count.js";\n'), problem: /through export \*/ },
-  'a default import': {
-    files: { 'src/main.ts': 'import count from "./count.js";\nexport function f(n: bigint): bigint { return count(n); }\n', 'src/count.ts': 'export default function count(n: bigint): bigint { return n; }\n' },
-    problem: /default import/,
-  },
-  'default under a name': {
-    files: { 'src/main.ts': 'import { default as count } from "./count.js";\nexport function f(n: bigint): bigint { return count(n); }\n', 'src/count.ts': 'function count(n: bigint): bigint { return n; }\nexport { count as default };\n' },
-    problem: /default import/,
-  },
   // Rule 3.
   'a variable that is exported as the function': {
     files: barrel('import { count as c } from "./count.js";\nlet x = c; x = ((n: bigint) => 99n) as any;\nexport { x as count };\n'),
@@ -656,4 +659,51 @@ test('a directive that hides an error refuses a file on the way, and a text that
       else assert.equal(callee.problem, undefined, JSON.stringify(comment));
     }
   }
+});
+
+test('an added export beside a file that imports the default of the target\'s file', LIMIT, async (t) => {
+  const root = folder(t, { 'package.json': '{"type":"module"}', 'tsconfig.json': tsconfig(),
+    'src/main.ts': "import n from './g.js';\nfunction f(): bigint { return n(); }\nexport default function h(): bigint { return 1n; }\n",
+    'src/g.ts': "import h from './main.js';\nexport default function g(): bigint { return 1n; }\nexport function k(): bigint { return h(); }\n" });
+  const project = await opened(t, root);
+  const target = await project.target('src/main.ts', 'f');
+  const found = await project.modulesOf(target, true);
+  assert.ok(!('reason' in found), JSON.stringify(found));
+  assert.deepEqual(await eligibility(target, { start: DIRECT, functionValues: true, modules: found }), { exportName: 'f', addedExport: 'f' });
+});
+
+test('the files of two function values of one file are read once', LIMIT, async (t) => {
+  const many = Array.from({ length: 500 }, (_, i) => `export const g${i} = (): bigint => 1n;\n`).join('');
+  const root = folder(t, { 'package.json': '{"type":"module"}', 'tsconfig.json': tsconfig(),
+    'src/main.ts': "import { g0, g1 } from './g.js';\nexport function f(): bigint { return g0() + g1(); }\n", 'src/g.ts': many });
+  const project = await opened(t, root);
+  const target = await project.target('src/main.ts', 'f');
+  const before = searchWork.steps;
+  assert.equal((await callsOf(target, project)).length, 2);
+  const read = searchWork.steps - before;
+  assert.ok(read >= 500 && read < 900, `${read} statements read for two callees`);
+});
+
+test('a default import beside a namespace import is not replayed', LIMIT, async (t) => {
+  const root = folder(t, { 'package.json': '{"type":"module"}', 'tsconfig.json': tsconfig(),
+    'src/main.ts': "import n, * as ns from './g.js';\nexport function f(): bigint { return n() + ns.k; }\n",
+    'src/g.ts': 'export default function g(): bigint { return 1n; }\nexport const k = 2n;\n' });
+  const project = await opened(t, root);
+  const target = await project.target('src/main.ts', 'f');
+  assert.match(JSON.stringify(await project.modulesOf(target, true)), /"reason":"src\/main\.ts has more than/);
+  const modules = { files: [{ name: 'm1.mjs', path: 'src/g.ts', javascript: 'export default function g() { return 1n; }\nexport const k = 2n;\n' }],
+    links: [['module.mjs', './g.js', 'm1.mjs']] as [string, string, string][] };
+  assert.ok('reason' in await eligibility(target, { start: DIRECT, functionValues: true, modules }));
+});
+
+test('modulesOf follows a default import only while function values are open', LIMIT, async (t) => {
+  const root = folder(t, { 'package.json': '{"type":"module"}', 'tsconfig.json': tsconfig(),
+    'src/main.ts': "import n, { k } from './g.js';\nimport m from './g.js';\nexport function f(): bigint { return n() + k + m(); }\n",
+    'src/g.ts': 'export default function g(): bigint { return 1n; }\nexport const k = 2n;\n' });
+  const project = await opened(t, root);
+  const target = await project.target('src/main.ts', 'f');
+  const open = await project.modulesOf(target, true);
+  assert.ok(!('reason' in open), JSON.stringify(open));
+  assert.deepEqual(open.files.map((file) => file.path), ['src/g.ts']);
+  assert.match(JSON.stringify(await project.modulesOf(target)), /"reason":"src\/main\.ts has more than/);
 });

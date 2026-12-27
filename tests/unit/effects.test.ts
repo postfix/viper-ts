@@ -9,7 +9,7 @@ const LIMIT = { timeout: 600_000 };
 const SOURCE = `interface Cell { value: bigint; readonly id: number; name: symbol; next?: bigint; show(): string }
 export function f(a: Cell, b: Cell, n: bigint): bigint { a = b; return n; }`;
 
-async function check(effects: { root: string; field: string; mode: string }[], escape = false) {
+async function check(effects: { root: string; field?: string; mode: string }[], escape = false) {
   let text = JSON.stringify({ schemaVersion: 1, targets: [{ file: 'a.ts', symbol: 'f', requires: [], ensures: [], effects, invariants: [] }] });
   if (escape) text = text.replace('"field":"name"', '"field":"n\\u0061me"');
   const [contract] = await readContracts(Buffer.from(text));

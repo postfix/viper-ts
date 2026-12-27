@@ -182,14 +182,29 @@ const rulesFile = () => parseJson<{ rules: Rule[] }>(
 // is that of bigint where a construct has more than one representation.
 function representationProblems(rules: Rule[]): string[] {
   return rules.flatMap(({ id, syntax, representation, signatures }) => {
-    const others = signatures.map((s) => (syntax === null && id !== 'length-string' ? s.result : s.operands[0]!))
-      // A type with a tag is written as its value with a `?`.
-      .map((of) => (of.endsWith('?') ? 'tagged' : of)).filter((of) => of !== representation);
-    const suffix = /-(bigint|boolean|number|string|tagged|record)$/.exec(id)?.[1];
-    const base = rules.some((other) => other.id.startsWith(`${id}-`) && /^-(boolean|number|string|tagged|record)$/.test(other.id.slice(id.length)));
+    const others = signatures.map((s) => {
+      if (id === 'forall' || id === 'exists') return null;
+      if (representation === 'array') {
+        const arrayType = id === 'conditional-array' ? s.operands[1] : s.operands.find((of) => of.endsWith('[]'));
+        return arrayType === undefined ? s.result : 'array';
+      }
+      const of = syntax === null && id !== 'length-string' ? s.result : s.operands[0]!;
+      // Number builtins accept nullable numbers and still operate on the number representation.
+      if (id.startsWith('number-is-') && of === 'number?') return 'number';
+      // Other nullable values use the tagged representation.
+      return of.endsWith('?') ? 'tagged' : of;
+    }).filter((of) => of !== null && of !== representation);
+    const elementSuffix = /^((?:read|write|initial)-element)(?:-(bigint|boolean|number|string))?$/.exec(id);
+    const elementType = elementSuffix ? (elementSuffix[2] ?? 'bigint') : undefined;
+    const signatureElementTypes = elementSuffix ? signatures.flatMap((signature) => id.startsWith('read-element')
+      ? [signature.result] : signature.operands.filter((of) => of.endsWith('[]')).map((of) => of.slice(0, -2))) : [];
+    const suffix = elementSuffix ? undefined : /-(bigint|boolean|number|string|tagged|record)$/.exec(id)?.[1];
+    const base = !elementSuffix && rules.some((other) => other.id.startsWith(`${id}-`) && /^-(boolean|number|string|tagged|record)$/.test(other.id.slice(id.length)));
     return [
       ...others.map((of) => `${id}: a signature on ${of}, not on ${representation}`),
       ...(suffix !== undefined && suffix !== representation ? [`${id}: the representation is ${representation}`] : []),
+      ...(elementType !== undefined && signatureElementTypes.some((of) => of !== elementType)
+        ? [`${id}: a signature element is not on ${elementType}`] : []),
       ...(base && representation !== 'bigint' ? [`${id}: the bare ID is that of bigint`] : []),
     ];
   });
@@ -252,8 +267,10 @@ const OTHER_CAPABILITY: Record<string, readonly [capability: string, reason: str
 test('each rule ID needs the capability of its representation, or is listed with its reason', () => {
   const OF: Record<string, string> = { bigint: 'scalar.bigint', boolean: 'scalar.bool', number: 'scalar.number', string: 'scalar.string', tagged: 'scalar.tagged', record: 'heap.record' };
   const { rules } = rulesFile();
-  const found = rules.map(({ id, representation }) => [id, capabilitiesOf([id], []).capabilities.join(),
-    OTHER_CAPABILITY[id]?.[0] ?? OF[representation ?? '']]);
+  const found = COVERAGE.map(([id]) => {
+    const { representation } = rules.find((rule) => rule.id === id)!;
+    return [id, capabilitiesOf([id], []).capabilities.join(), OTHER_CAPABILITY[id]?.[0] ?? OF[representation ?? '']];
+  });
   assert.deepEqual(found.filter(([, has, wanted]) => has !== wanted), []);
   // No name of the list is left over, and none is listed that agrees with its representation anyway.
   for (const [id, [capability, reason]] of Object.entries(OTHER_CAPABILITY)) {
@@ -264,7 +281,9 @@ test('each rule ID needs the capability of its representation, or is listed with
 
 test('rules.json has the rules of the coverage table, with their cases and forms', () => {
   const { rules } = rulesFile();
-  assert.deepEqual(rules.map((r) => r.id), COVERAGE.map(([id]) => id));
+  // Candidate rules can move from rules-closed to rules after promotion; the published baseline
+  // remains exact either way.
+  assert.deepEqual(rules.map((r) => r.id).filter((id) => !QUALIFICATION_RULES.includes(id)), COVERAGE.map(([id]) => id));
   for (const [id, syntax, yes, no] of COVERAGE) {
     const rule = rules.find((r) => r.id === id)!;
     assert.equal(rule.syntax, syntax, id);
@@ -287,9 +306,9 @@ const SYMBOL_QUESTIONS = ['getSymbolAtLocation', 'getAliasedSymbol', 'getShortha
 async function check(
   source: string,
   contract: Parameters<typeof checkFunction>[3] = { effects: [], invariants: [] },
-  { files = {}, wrap = (fn: FunctionDeclaration) => fn, asked = [], printsSeparatedLiterals = false, problem }: {
+  { files = {}, wrap = (fn: FunctionDeclaration) => fn, asked = [], printsSeparatedLiterals = false, problem, arrays = false }: {
     files?: Record<string, string>; wrap?: (fn: FunctionDeclaration) => FunctionDeclaration;
-    asked?: string[]; printsSeparatedLiterals?: boolean; problem?: string;
+    asked?: string[]; printsSeparatedLiterals?: boolean; problem?: string; arrays?: boolean;
   } = {},
 ) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'viper-ts-subset-')));
@@ -324,7 +343,8 @@ async function check(
       visit(fn);
     }
     const found = await checkFunction(file, wrap(fn), spy, contract,
-      { readable, printsSeparatedLiterals, runsAsScript: false, runsAsCommonJs: async () => false, packageOf: () => undefined }, callees);
+      { readable, printsSeparatedLiterals, runsAsScript: false, runsAsCommonJs: async () => false, packageOf: () => undefined }, callees,
+      { arrays });
     assert.deepEqual(asked.filter((name) => !SYMBOL_QUESTIONS.includes(name)), [], source.slice(0, 200));
     return found;
   } finally {
@@ -451,7 +471,16 @@ test('with one gate closed at a time, a function is read unless it needs that ca
     'scalar.math': every,
     'function.inferred-result': every,
     'module.constant': every,
+    'function.value': every,
+    'scalar.builtins': every,
     'call.closed': every,
+    'scalar.number-bits': every,
+    'scalar.number-shift': every,
+    'scalar.bigint-bits': every,
+    'scalar.number-remainder': every,
+    'scalar.bigint-power': every,
+    'heap.array': every,
+    'contract.quantifier': every,
   };
   assert.deepEqual(Object.keys(without).sort(), [...ALL_CAPABILITIES].sort());
   for (const [closed, names] of Object.entries(without)) {
@@ -474,7 +503,6 @@ test('gives the rules that the function uses, sorted, and its signature', LIMIT,
 
 // Each one is UNSUPPORTED_SYNTAX.
 const SYNTAX: Record<string, string> = {
-  'export default': 'export default function f(x: bigint): bigint { return x; }',
   declare: 'declare function f(x: bigint): bigint;',
   async: 'async function f(x: bigint): bigint { return x; }',
   generator: 'function* f(x: bigint): bigint { return x; }',
@@ -513,7 +541,7 @@ const SYNTAX: Record<string, string> = {
   typeof: fn('return typeof x;'),
   'nullish coalescing': fn('return x ?? y;'),
   'bitwise and': fn('return x & y;'),
-  shift: fn('return x << y;'),
+  'bitwise or': fn('return x | y;'),
   'type assertion': fn('return x as bigint;'),
   'angle assertion': fn('return <bigint>x;'),
   satisfies: fn('return x satisfies bigint;'),
@@ -574,6 +602,9 @@ test('a function that calls itself has UNSUPPORTED_CALL, at the name', LIMIT, as
 
 // A function of one record with a number.
 const numbered = (body: string) => `interface N { n: number }\nexport function f(a: N): number {\n${body}\n}\n`;
+const str = (body: string, result = 'string') => `export function f(x: string, y: string): ${result} {\n${body}\n}\n`;
+const tagged = (body: string, result = 'bigint | null') => `export function f(x: bigint | null, y: bigint | null): ${result} {\n${body}\n}\n`;
+const texts = (body: string) => `interface S { s: string; v: bigint | null }\nexport function f(a: S, b: S): string {\n${body}\n}\n`;
 
 const NEIGHBORS: Record<string, string> = {
   'literal-bigint': fn('return 5;'),
@@ -583,10 +614,10 @@ const NEIGHBORS: Record<string, string> = {
   or: fn('return x || y;'),
   conditional: fn('return x ? x : y;'),
   'conditional-boolean': fn('return x < y ? true : y;', 'boolean'),
-  negate: fn('return ~x;'),
+  negate: fn('return +x;'),
   add: fn('return x += y;'),
   subtract: fn('return x--;'),
-  multiply: fn('return x ** y;'),
+  multiply: fn('return x >>> y;'),
   divide: fn('return x /= y;'),
   remainder: fn('return x %= y;'),
   less: fn('return x < 5;', 'boolean'),
@@ -616,7 +647,7 @@ const NEIGHBORS: Record<string, string> = {
   'add-number': num('return x + 1n;'),
   'subtract-number': num('return x -= y;'),
   'multiply-number': num('return x ** y;'),
-  'divide-number': num('return x % y;'),
+  'divide-number': num('return x / 1n;'),
   'less-number': num('return x < 5n;', 'boolean'),
   'less-equal-number': num('return x <= 5n;', 'boolean'),
   'greater-number': num('return x > 5n;', 'boolean'),
@@ -666,11 +697,75 @@ const NEIGHBORS: Record<string, string> = {
   'or-assign': cell('return a.open ||= true;', 'boolean'),
   'import-function': `import * as m from './m.js';\n${fn('return m.count(x);')}`,
 };
-// A function of two strings, and of two values that can be null.
-const str = (body: string, result = 'string') => `export function f(x: string, y: string): ${result} {\n${body}\n}\n`;
-const tagged = (body: string, result = 'bigint | null') => `export function f(x: bigint | null, y: bigint | null): ${result} {\n${body}\n}\n`;
-const texts = (body: string) => `interface S { s: string; v: bigint | null }\nexport function f(a: S, b: S): string {\n${body}\n}\n`;
 
+// Each source is the refused boundary immediately beside a staged rule. Keep the map
+// hand-curated: deriving a “neighbor” from a rule declaration would only retest the rule.
+interface QualificationNeighbor { source: string; reason: string; at: string; files?: Record<string, string>; arrays?: boolean; problem?: string }
+const QUALIFICATION_NEIGHBORS: Record<string, QualificationNeighbor> = {
+  'function-value': { source: 'export function f(g: (x: bigint) => bigint): bigint { return 0n; }', reason: 'UNSUPPORTED_TYPE', at: '(x: bigint) => bigint' },
+  'default-import': {
+    source: `import n from './m.js';\nexport function f(): bigint { return n; }`,
+    files: { 'm.ts': 'const n = 5n; export default n;' }, reason: 'UNSUPPORTED_SYNTAX', at: 'n',
+  },
+  'bit-and-number': { source: num('return x & 1n;'), reason: 'UNSUPPORTED_SYNTAX', at: 'x & 1n' },
+  'bit-or-number': { source: num('return x | 1n;'), reason: 'UNSUPPORTED_SYNTAX', at: 'x | 1n' },
+  'bit-xor-number': { source: num('return x ^ 1n;'), reason: 'UNSUPPORTED_SYNTAX', at: 'x ^ 1n' },
+  'bit-not-number': { source: num('return ~1n;'), reason: 'UNSUPPORTED_TYPE', at: '~1n' },
+  'shift-left-number': { source: num('return x << 1n;'), reason: 'UNSUPPORTED_SYNTAX', at: 'x << 1n' },
+  'shift-right-number': { source: num('return x >> 1n;'), reason: 'UNSUPPORTED_SYNTAX', at: 'x >> 1n' },
+  'shift-right-unsigned-number': { source: num('return x >>> 1n;'), reason: 'UNSUPPORTED_SYNTAX', at: 'x >>> 1n' },
+  'bit-and-assign-number': { source: num('x &= 1n; return x;'), reason: 'UNSUPPORTED_SYNTAX', at: 'x &= 1n' },
+  'bit-or-assign-number': { source: num('x |= 1n; return x;'), reason: 'UNSUPPORTED_SYNTAX', at: 'x |= 1n' },
+  'bit-xor-assign-number': { source: num('x ^= 1n; return x;'), reason: 'UNSUPPORTED_SYNTAX', at: 'x ^= 1n' },
+  'shift-left-assign-number': { source: num('x <<= 1n; return x;'), reason: 'UNSUPPORTED_SYNTAX', at: 'x <<= 1n' },
+  'shift-right-assign-number': { source: num('x >>= 1n; return x;'), reason: 'UNSUPPORTED_SYNTAX', at: 'x >>= 1n' },
+  'shift-right-unsigned-assign-number': { source: num('x >>>= 1n; return x;'), reason: 'UNSUPPORTED_SYNTAX', at: 'x >>>= 1n' },
+  'bit-not': { source: fn('return ~1;'), reason: 'UNSUPPORTED_TYPE', at: '~1' },
+  'bit-and-mask': { source: fn('return x & 1;'), reason: 'UNSUPPORTED_SYNTAX', at: 'x & 1' },
+  'shift-left': { source: fn('return x << 1;'), reason: 'UNSUPPORTED_SYNTAX', at: 'x << 1' },
+  'shift-right': { source: fn('return x >> 1;'), reason: 'UNSUPPORTED_SYNTAX', at: 'x >> 1' },
+  'bit-and-mask-assign': { source: fn('x &= 1; return x;'), reason: 'UNSUPPORTED_SYNTAX', at: 'x &= 1' },
+  'shift-left-assign': { source: fn('x <<= 1; return x;'), reason: 'UNSUPPORTED_SYNTAX', at: 'x <<= 1' },
+  'shift-right-assign': { source: fn('x >>= 1; return x;'), reason: 'UNSUPPORTED_SYNTAX', at: 'x >>= 1' },
+  'remainder-number': { source: num('return x % 1n;'), reason: 'UNSUPPORTED_TYPE', at: 'x % 1n' },
+  'remainder-assign-number': { source: num('x %= 1n; return x;'), reason: 'UNSUPPORTED_TYPE', at: 'x %= 1n' },
+  power: { source: num('return x ** y;'), reason: 'UNSUPPORTED_SYNTAX', at: 'x ** y' },
+  'power-assign': { source: num('x **= y; return x;'), reason: 'UNSUPPORTED_SYNTAX', at: 'x **= y' },
+  'global-nan': { source: num('return globalThis.NaN;'), reason: 'UNSUPPORTED_SYNTAX', at: 'globalThis.NaN' },
+  'global-infinity': { source: num('return globalThis.Infinity;'), reason: 'UNSUPPORTED_SYNTAX', at: 'globalThis.Infinity' },
+  'number-is-nan': { source: num('const p = Number["isNaN"]; return x;'), reason: 'UNSUPPORTED_SYNTAX', at: 'Number["isNaN"]' },
+  'number-is-finite': { source: num('const p = Number["isFinite"]; return x;'), reason: 'UNSUPPORTED_SYNTAX', at: 'Number["isFinite"]' },
+  'number-is-integer': { source: num('const p = Number["isInteger"]; return x;'), reason: 'UNSUPPORTED_SYNTAX', at: 'Number["isInteger"]' },
+  'number-is-safe-integer': { source: num('const p = Number["isSafeInteger"]; return x;'), reason: 'UNSUPPORTED_SYNTAX', at: 'Number["isSafeInteger"]' },
+  'number-max-safe-integer': { source: num('return Number.MAX_VALUE;'), reason: 'UNSUPPORTED_SYNTAX', at: 'Number.MAX_VALUE' },
+  'object-is-bigint': { source: fn('const p = Object["is"]; return true;', 'boolean'), reason: 'UNSUPPORTED_SYNTAX', at: 'Object["is"]' },
+  'object-is-boolean': { source: fn('const p = Object["is"]; return true;', 'boolean'), reason: 'UNSUPPORTED_SYNTAX', at: 'Object["is"]' },
+  'object-is-number': { source: num('const p = Object["is"]; return true;', 'boolean'), reason: 'UNSUPPORTED_SYNTAX', at: 'Object["is"]' },
+  'object-is-record': { source: cell('const p = Object["is"]; return true;', 'boolean'), reason: 'UNSUPPORTED_SYNTAX', at: 'Object["is"]' },
+  'object-is-string': { source: str('const p = Object["is"]; return true;', 'boolean'), reason: 'UNSUPPORTED_SYNTAX', at: 'Object["is"]' },
+  'object-is-tagged': { source: tagged('const p = Object["is"]; return true;', 'boolean'), reason: 'UNSUPPORTED_SYNTAX', at: 'Object["is"]' },
+  'array-length': { source: 'export function f(a: bigint[]): number { a.length++; return 0; }', reason: 'UNSUPPORTED_SYNTAX', at: 'a.length++', arrays: true },
+  'equal-array': { source: 'export function f(a: bigint[], b: number[]): boolean { return a === b; }', reason: 'UNSUPPORTED_TYPE', at: 'a === b', arrays: true },
+  'not-equal-array': { source: 'export function f(a: bigint[], b: number[]): boolean { return a !== b; }', reason: 'UNSUPPORTED_TYPE', at: 'a !== b', arrays: true },
+  'conditional-array': { source: 'export function f(p: boolean, a: bigint[], b: number[]): bigint[] { return p ? a : b; }', reason: 'UNSUPPORTED_TYPE', at: 'p ? a : b', arrays: true },
+  'declare-array': { source: 'export function f(a: bigint[]): bigint { const b: number[] = a; return 0n; }', reason: 'UNSUPPORTED_TYPE', at: 'b: number[]', arrays: true },
+  'assign-array': { source: 'export function f(a: bigint[]): bigint { let b = a; b = 1n; return 0n; }', reason: 'UNSUPPORTED_TYPE', at: 'b = 1n', arrays: true },
+  'read-element': { source: 'export function f(a: bigint[]): bigint { return a[0n]!; }', reason: 'UNSUPPORTED_TYPE', at: 'a[0n]', arrays: true },
+  'read-element-boolean': { source: 'export function f(a: boolean[]): boolean { return a[0n]!; }', reason: 'UNSUPPORTED_TYPE', at: 'a[0n]', arrays: true },
+  'read-element-number': { source: 'export function f(a: number[]): number { return a[0n]!; }', reason: 'UNSUPPORTED_TYPE', at: 'a[0n]', arrays: true },
+  'read-element-string': { source: 'export function f(a: string[]): string { return a[0n]!; }', reason: 'UNSUPPORTED_TYPE', at: 'a[0n]', arrays: true },
+  'write-element': { source: 'export function f(a: bigint[]): bigint { a[0n] = 1n; return 0n; }', reason: 'UNSUPPORTED_TYPE', at: 'a[0n]', arrays: true },
+  'write-element-boolean': { source: 'export function f(a: boolean[]): bigint { a[0n] = true; return 0n; }', reason: 'UNSUPPORTED_TYPE', at: 'a[0n]', arrays: true },
+  'write-element-number': { source: 'export function f(a: number[]): bigint { a[0n] = 1; return 0n; }', reason: 'UNSUPPORTED_TYPE', at: 'a[0n]', arrays: true },
+  'write-element-string': { source: 'export function f(a: string[]): bigint { a[0n] = "x"; return 0n; }', reason: 'UNSUPPORTED_TYPE', at: 'a[0n]', arrays: true },
+  'allocate-array': { source: 'export function f(): bigint { return [1n][0]!; }', reason: 'UNSUPPORTED_SYNTAX', at: '[1n][0]', arrays: true },
+  'initial-element': { source: 'export function f(): bigint { const a: bigint[] = [1n, , 2n]; return 0n; }', reason: 'UNSUPPORTED_SYNTAX', at: '[1n, , 2n]', arrays: true },
+  'initial-element-boolean': { source: 'export function f(): bigint { const a: boolean[] = [true, 1n]; return 0n; }', reason: 'UNSUPPORTED_TYPE', at: '[true, 1n]', arrays: true },
+  'initial-element-number': { source: 'export function f(): bigint { const a: number[] = [1, 1n]; return 0n; }', reason: 'UNSUPPORTED_TYPE', at: '[1, 1n]', arrays: true },
+  'initial-element-string': { source: 'export function f(): bigint { const a: string[] = ["x", 1n]; return 0n; }', reason: 'UNSUPPORTED_TYPE', at: '["x", 1n]', arrays: true },
+  'argument-array': { source: 'export function f(): bigint { return g([1n]); }\nfunction g(a: bigint[]): bigint { return 0n; }', reason: 'UNSUPPORTED_SYNTAX', at: '[1n]', arrays: true, problem: 'g is not available' },
+};
+// A function of two strings, and of two values that can be null.
 Object.assign(NEIGHBORS, {
   'literal-string': str('return `a`;'),
   'equal-string': str('return x == y;', 'boolean'),
@@ -742,7 +837,7 @@ const TYPE_NEIGHBORS = ['literal-boolean', 'not', 'and', 'or', 'conditional', 'c
   'conditional-string', 'conditional-tagged', 'wrap-tagged', 'add-string',
   'inferred-result-bigint', 'inferred-result-boolean', 'inferred-result-number', 'inferred-result-string'];
 
-for (const { id } of rulesFile().rules) {
+for (const [id] of COVERAGE) {
   test(`${id}-neighbor`, LIMIT, async () => {
     assert.ok(NEIGHBORS[id], `no neighbor for ${id}`);
     // A function that calls itself is what stands beside an accepted call.
@@ -754,6 +849,95 @@ for (const { id } of rulesFile().rules) {
       return;
     }
     await rejected(NEIGHBORS[id], TYPE_NEIGHBORS.includes(id) ? 'UNSUPPORTED_TYPE' : 'UNSUPPORTED_SYNTAX');
+  });
+}
+
+const QUALIFICATION_RULES = [
+    'function-value', 'default-import', 'bit-and-number', 'bit-or-number', 'bit-xor-number', 'bit-not-number',
+    'shift-left-number', 'shift-right-number', 'shift-right-unsigned-number', 'bit-and-assign-number',
+    'bit-or-assign-number', 'bit-xor-assign-number', 'shift-left-assign-number', 'shift-right-assign-number',
+    'shift-right-unsigned-assign-number', 'bit-not', 'bit-and-mask', 'shift-left', 'shift-right',
+    'bit-and-mask-assign', 'shift-left-assign', 'shift-right-assign', 'remainder-number', 'remainder-assign-number',
+    'power', 'power-assign', 'global-nan', 'global-infinity', 'number-is-nan', 'number-is-finite',
+    'number-is-integer', 'number-is-safe-integer', 'number-max-safe-integer', 'object-is-bigint',
+    'object-is-boolean', 'object-is-number', 'object-is-record', 'object-is-string', 'object-is-tagged',
+    'array-length', 'equal-array', 'not-equal-array', 'conditional-array', 'declare-array', 'assign-array',
+    'read-element', 'read-element-boolean', 'read-element-number', 'read-element-string', 'write-element',
+    'write-element-boolean', 'write-element-number', 'write-element-string', 'allocate-array', 'initial-element',
+    'initial-element-boolean', 'initial-element-number', 'initial-element-string', 'argument-array', 'forall', 'exists',
+];
+
+const PROMOTED_CAPABILITY_GROUPS: Partial<Record<CapabilityId, string[]>> = {
+  'function.value': ['function-value', 'default-import'],
+  'scalar.number-bits': ['bit-and-number', 'bit-or-number', 'bit-xor-number', 'bit-not-number', 'bit-and-assign-number', 'bit-or-assign-number', 'bit-xor-assign-number'],
+  'scalar.number-shift': ['shift-left-number', 'shift-right-number', 'shift-right-unsigned-number', 'shift-left-assign-number', 'shift-right-assign-number', 'shift-right-unsigned-assign-number'],
+  'scalar.bigint-bits': ['bit-not', 'bit-and-mask', 'shift-left', 'shift-right', 'bit-and-mask-assign', 'shift-left-assign', 'shift-right-assign'],
+  'scalar.number-remainder': ['remainder-number', 'remainder-assign-number'],
+  'scalar.bigint-power': ['power', 'power-assign'],
+  'scalar.builtins': ['global-nan', 'global-infinity', 'number-is-nan', 'number-is-finite', 'number-is-integer', 'number-is-safe-integer', 'number-max-safe-integer', 'object-is-bigint', 'object-is-boolean', 'object-is-number', 'object-is-record', 'object-is-string', 'object-is-tagged'],
+  'heap.array': ['array-length', 'equal-array', 'not-equal-array', 'conditional-array', 'declare-array', 'assign-array', 'read-element', 'read-element-boolean', 'read-element-number', 'read-element-string', 'write-element', 'write-element-boolean', 'write-element-number', 'write-element-string', 'allocate-array', 'initial-element', 'initial-element-boolean', 'initial-element-number', 'initial-element-string', 'argument-array'],
+  'contract.quantifier': ['forall', 'exists'],
+};
+
+const PROMOTED_REPRESENTATION_GROUPS: Record<string, string[]> = {
+  null: ['function-value', 'default-import', 'global-nan', 'global-infinity', 'number-max-safe-integer', 'forall', 'exists'],
+  bigint: ['bit-not', 'bit-and-mask', 'shift-left', 'shift-right', 'bit-and-mask-assign', 'shift-left-assign', 'shift-right-assign', 'power', 'power-assign', 'object-is-bigint'],
+  number: ['bit-and-number', 'bit-or-number', 'bit-xor-number', 'bit-not-number', 'shift-left-number', 'shift-right-number', 'shift-right-unsigned-number', 'bit-and-assign-number', 'bit-or-assign-number', 'bit-xor-assign-number', 'shift-left-assign-number', 'shift-right-assign-number', 'shift-right-unsigned-assign-number', 'remainder-number', 'remainder-assign-number', 'number-is-nan', 'number-is-finite', 'number-is-integer', 'number-is-safe-integer', 'object-is-number'],
+  boolean: ['object-is-boolean'], record: ['object-is-record'], string: ['object-is-string'], tagged: ['object-is-tagged'],
+  array: ['array-length', 'equal-array', 'not-equal-array', 'conditional-array', 'declare-array', 'assign-array', 'read-element', 'read-element-boolean', 'read-element-number', 'read-element-string', 'write-element', 'write-element-boolean', 'write-element-number', 'write-element-string', 'allocate-array', 'initial-element', 'initial-element-boolean', 'initial-element-number', 'initial-element-string', 'argument-array'],
+};
+
+test('all rule IDs are explicitly covered, with promoted rule representation and capability expectations', () => {
+  const rules = rulesFile().rules;
+  const ids = rules.map(({ id }) => id);
+  const promoted = Object.values(PROMOTED_CAPABILITY_GROUPS).flatMap((group) => group ?? []);
+  assert.equal(new Set(promoted).size, promoted.length, 'promoted capability groups repeat a rule');
+  assert.deepEqual([...new Set(promoted)].sort(), [...QUALIFICATION_RULES].sort());
+  const expected = [...COVERAGE.map(([id]) => id), ...QUALIFICATION_RULES];
+  assert.equal(new Set(expected).size, expected.length, 'coverage groups repeat a rule');
+  assert.deepEqual([...expected].sort(), [...ids].sort());
+
+  const representationEntries = Object.entries(PROMOTED_REPRESENTATION_GROUPS).flatMap(([representation, group]) =>
+    group.map((id) => [id, representation] as const));
+  assert.equal(new Set(representationEntries.map(([id]) => id)).size, representationEntries.length,
+    'promoted representation groups repeat a rule');
+  assert.deepEqual(representationEntries.map(([id]) => id).sort(), [...QUALIFICATION_RULES].sort());
+  for (const [id, representation] of representationEntries) {
+    assert.equal(rules.find((rule) => rule.id === id)?.representation, representation === 'null' ? null : representation, id);
+  }
+  for (const [capability, group] of Object.entries(PROMOTED_CAPABILITY_GROUPS) as [CapabilityId, string[]][]) {
+    for (const id of group) {
+      const expectedCapabilities = capability === 'heap.array' ? ['heap.array', 'scalar.number'] : [capability];
+      assert.deepEqual(capabilitiesOf([id], []).capabilities, expectedCapabilities.sort(), id);
+    }
+  }
+
+  for (const id of ['number-is-nan', 'number-is-finite', 'number-is-integer', 'number-is-safe-integer']) {
+    assert.deepEqual(rules.find((rule) => rule.id === id)?.signatures, [
+      { operands: ['number'], result: 'boolean' }, { operands: ['number?'], result: 'boolean' },
+    ], id);
+  }
+  for (const id of ['forall', 'exists']) {
+    assert.deepEqual(rules.find((rule) => rule.id === id)?.signatures, [
+      { operands: ['number', 'number', 'boolean'], result: 'boolean' },
+    ], id);
+  }
+});
+
+test('staged rules have one explicit refused neighbor each', () => {
+  const staged = JSON.parse(readFileSync(new URL('../../semantics/rules-closed.json', import.meta.url), 'utf8')) as { rules: Rule[] };
+  const all = [...rulesFile().rules, ...staged.rules];
+  assert.deepEqual(all.map(({ id }) => id).filter((id) => QUALIFICATION_RULES.includes(id)), QUALIFICATION_RULES);
+  assert.deepEqual(Object.keys(QUALIFICATION_NEIGHBORS), QUALIFICATION_RULES.filter((id) => id !== 'forall' && id !== 'exists'));
+});
+
+for (const [id, neighbor] of Object.entries(QUALIFICATION_NEIGHBORS)) {
+  test(`${id}-neighbor`, LIMIT, async () => {
+    const found = await check(neighbor.source, undefined, neighbor);
+    assert.ok(neighbor.source.includes(neighbor.at), `${id}: the refused source lost ${neighbor.at}`);
+    assert.equal(found.reasonCode, neighbor.reason, JSON.stringify(found.rejections));
+    assert.ok(found.rejections.some(({ range }) => range !== null),
+      `${id}: refusal does not cover ${neighbor.at}: ${JSON.stringify(found.rejections)}`);
   });
 }
 
@@ -1169,10 +1353,10 @@ for (const [name, [body, reasonCode, span, result]] of Object.entries(RECORD_REF
 // What the user has to write instead is in the message.
 test('a refused statement or a misplaced literal says what is supported', LIMIT, async () => {
   const statement = 'the only supported expression statements are calls, assignments with = to a variable or a field, ' +
-    'and ++, --, +=, -=, *=, /=, %=, &&= and ||= on them';
+    'and ++, --, +=, -=, *=, /=, %=, &&=, ||=, &=, |=, ^=, <<=, >>= and >>>= on them';
   const literal = 'an object literal may only be the whole value of a variable or of an assignment to a variable';
   for (const [body, message] of [
-    ['a.value **= 2n; return 0n;', 'the operator **= is not supported'], ['(a.value++); return 0n;', statement],
+    ['a.value ??= 2n; return 0n;', 'the operator ??= is not supported'], ['(a.value++); return 0n;', statement],
     ['return { value: 1n };', literal], ['a.value = { value: 1n }; return 0n;', literal],
   ] as const) {
     const found = await rejected(cell(body), 'UNSUPPORTED_SYNTAX');
@@ -1183,11 +1367,9 @@ test('a refused statement or a misplaced literal says what is supported', LIMIT,
 // `++`, `--` and compound assignments on a type that their operator does not take, and on a const. TypeScript
 // reports most of these too: this check keeps its own refusal (doc/viper-ts-updates-design.md).
 const UPDATE_REFUSALS: [body: string, reasonCode: string, span: string, message: string][] = [
-  ['let z = 1; z >>>= 1; return 0n;', 'UNSUPPORTED_SYNTAX', 'z >>>= 1;', 'the operator >>>= is not supported'],
   ['let q = a.open; q++; return 0n;', 'UNSUPPORTED_TYPE', 'q++', '++ needs a bigint or a number, not a boolean'],
   ['a.open--; return 0n;', 'UNSUPPORTED_TYPE', 'a.open--', '-- needs a bigint or a number, not a boolean'],
   ['let c = a; c++; return 0n;', 'UNSUPPORTED_TYPE', 'c++', '++ needs a bigint or a number, not a record'],
-  ['let y = 1; y %= 2; return 0n;', 'UNSUPPORTED_TYPE', 'y %= 2', 'remainder does not accept number and number'],
   ['let x = 1n; x &&= a.open; return x;', 'UNSUPPORTED_TYPE', 'x &&= a.open', 'and does not accept bigint and boolean'],
   ['let q = a.open; q += q; return 0n;', 'UNSUPPORTED_TYPE', 'q += q', 'add does not accept boolean and boolean'],
   ['a.value += 1; return 0n;', 'UNSUPPORTED_TYPE', 'a.value += 1', 'add does not accept bigint and number'],
@@ -1313,19 +1495,18 @@ test('gives the number rules and types', LIMIT, async () => {
 
 // Everything under "Still refused" of the M2 design.
 const REFUSED: [string, 'UNSUPPORTED_SYNTAX' | 'UNSUPPORTED_TYPE' | 'UNSUPPORTED_CALL', string][] = [
-  ...['x % y', 'x + 1n', 'x - 1n', 'x * true', 'x / 1n', 'x === 1n', 'x !== false', 'x < true', '1n < x', 'x ? 1 : 2']
+  ...['x + 1n', 'x - 1n', 'x * true', 'x / 1n', 'x === 1n', 'x !== false', 'x < true', '1n < x', 'x ? 1 : 2']
     .map((e): [string, 'UNSUPPORTED_TYPE', string] => [e, 'UNSUPPORTED_TYPE', num(`const a = ${e}; return x;`)]),
   ...['!x', 'x && y', 'x || y']
     .map((e): [string, 'UNSUPPORTED_TYPE', string] => [e, 'UNSUPPORTED_TYPE', num(`const a = ${e}; return x;`)]),
   ['a number condition', 'UNSUPPORTED_TYPE', num('if (x) { return x; } return y;')],
-  ...['x ** y', '+x', '++x', '--x', 'x++', 'x--', 'x == y', 'x != y', 'x & y', 'x | y', 'x ^ y', '~x', 'x << y', 'x >> y', 'x >>> y',
+  ...['x ** y', '+x', '++x', '--x', 'x++', 'x--', 'x == y', 'x != y',
     'Object.is(x, y)', 'Number.isNaN(x)', 'Number.MAX_VALUE', 'Math.abs(x)', 'NaN', 'Infinity']
     .map((e): [string, 'UNSUPPORTED_SYNTAX', string] => [e, 'UNSUPPORTED_SYNTAX', num(`const a = ${e}; return x;`)]),
   // As a value: as a statement of its own, `x += y` is accepted (doc/viper-ts-updates-design.md).
   ...['+=', '-=', '*=', '/=', '%=']
     .map((o): [string, 'UNSUPPORTED_SYNTAX', string] => [o, 'UNSUPPORTED_SYNTAX', num(`const a = (x ${o} y); return x;`)]),
   ['**=', 'UNSUPPORTED_SYNTAX', num('x **= y; return x;')],
-  ['%= on number', 'UNSUPPORTED_TYPE', num('x %= y; return x;')],
   ['a call of a global', 'UNSUPPORTED_CALL', num('const a = parseFloat(x); return x;')],
   // A string literal is in the subset, so only the call is refused.
   ['parseFloat("1")', 'UNSUPPORTED_CALL', num('const a = parseFloat("1"); return x;')],
@@ -1426,7 +1607,7 @@ const IN_LOOPS: Record<string, [body: string, span: string]> = {
   'no condition': ['for (let i = 0n; ; i = i + 1n) { } return n;', 'for (let i = 0n; ; i = i + 1n) { }'],
   var: ['for (var i = 0n; q; ) { } return n;', 'var i = 0n'],
   increment: ['for (let i = 0n; q; n = i++) { } return n;', 'i++'],
-  compound: ['for (let i = 0n; q; i **= 2n) { } return n;', 'i **= 2n'],
+  compound: ['for (let i = 0n; q; i ??= 2n) { } return n;', 'i ??= 2n'],
   comma: ['for (let i = 0n; q; i = i + 1n, i = i + 1n) { } return n;', 'i = i + 1n, i = i + 1n'],
   'a call as the update': ['for (; q; g(n)) { } return n;', 'g(n)'],
   'a call as the init': ['for (g(n); q; ) { } return n;', 'g(n)'],

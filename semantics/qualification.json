@@ -46,11 +46,47 @@
   {
    "id": "module.constant",
    "gate": "open"
+  },
+  {
+   "id": "function.value",
+   "gate": "open"
+  },
+  {
+   "id": "scalar.number-bits",
+   "gate": "open"
+  },
+  {
+   "id": "scalar.number-shift",
+   "gate": "open"
+  },
+  {
+   "id": "scalar.bigint-bits",
+   "gate": "open"
+  },
+  {
+   "id": "scalar.number-remainder",
+   "gate": "open"
+  },
+  {
+   "id": "scalar.bigint-power",
+   "gate": "open"
+  },
+  {
+   "id": "scalar.builtins",
+   "gate": "open"
+  },
+  {
+   "id": "heap.array",
+   "gate": "open"
+  },
+  {
+   "id": "contract.quantifier",
+   "gate": "open"
   }
  ],
  "evidence": {
-  "commit": "9f9b06104d6d0d92d6f6f249f1a71c35541a7e0d654f02ec593eff23a2bad6be",
-  "tested": "f68694ccd01c16eb762bbf4ba352d4e614a6acc341eaf51d894842ea456464ba",
+  "commit": "471fe3ff988f4aadd7f6f4ad456bd88ec43405e8b04f83374afc4b30906f1411",
+  "tested": "d5343f39ad37089db963b105bd78dd9073ba63f69523097ee15b160e36be7797",
   "toolchain": {
    "parser": {
     "version": "7.1.2",
@@ -95,24 +131,24 @@
    },
    {
     "command": "npm run test:unit",
-    "tests": 3158,
-    "passed": 3158,
+    "tests": 4754,
+    "passed": 4754,
     "failed": 0,
     "skipped": 0,
     "skippedTests": []
    },
    {
     "command": "npm run test:backend",
-    "tests": 305,
-    "passed": 305,
+    "tests": 402,
+    "passed": 402,
     "failed": 0,
     "skipped": 0,
     "skippedTests": []
    },
    {
     "command": "npm run test:corpus",
-    "tests": 510,
-    "passed": 510,
+    "tests": 771,
+    "passed": 771,
     "failed": 0,
     "skipped": 0,
     "skippedTests": []
@@ -890,40 +926,376 @@
     "test": "constant-undefined-neighbor"
    },
    {
+    "file": "tests/backend/control-faults.test.ts",
+    "test": "an exported function value is the function proved at its call site"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "function-value-neighbor"
+   },
+   {
+    "file": "tests/backend/control-faults.test.ts",
+    "test": "a default import is the function proved at its call site"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "default-import-neighbor"
+   },
+   {
+    "file": "tests/backend/operator-values.test.ts",
+    "test": "bit-and-number: Node's value is proved, and a wrong value and a wrong rule are rejected"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "bit-and-number-neighbor"
+   },
+   {
+    "file": "tests/backend/operator-values.test.ts",
+    "test": "bit-or-number: Node's value is proved, and a wrong value and a wrong rule are rejected"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "bit-or-number-neighbor"
+   },
+   {
+    "file": "tests/backend/operator-values.test.ts",
+    "test": "bit-xor-number: Node's value is proved, and a wrong value and a wrong rule are rejected"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "bit-xor-number-neighbor"
+   },
+   {
+    "file": "tests/backend/operator-values.test.ts",
+    "test": "bit-not-number: Node's value is proved, and a wrong value and a wrong rule are rejected"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "bit-not-number-neighbor"
+   },
+   {
+    "file": "tests/backend/operator-values.test.ts",
+    "test": "shift-left-number: Node's value is proved, and a wrong value and a wrong rule are rejected"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "shift-left-number-neighbor"
+   },
+   {
+    "file": "tests/backend/operator-values.test.ts",
+    "test": "shift-right-number: Node's value is proved, and a wrong value and a wrong rule are rejected"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "shift-right-number-neighbor"
+   },
+   {
+    "file": "tests/backend/operator-values.test.ts",
+    "test": "shift-right-unsigned-number: Node's value is proved, and a wrong value and a wrong rule are rejected"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "shift-right-unsigned-number-neighbor"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "bit-and-assign-number-neighbor"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "bit-or-assign-number-neighbor"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "bit-xor-assign-number-neighbor"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "shift-left-assign-number-neighbor"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "shift-right-assign-number-neighbor"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "shift-right-unsigned-assign-number-neighbor"
+   },
+   {
+    "file": "tests/backend/operators-bigint.test.ts",
+    "test": "Silicon proves what Node computes for each form on bigint, and rejects the next value"
+   },
+   {
+    "file": "tests/backend/operators-bigint.test.ts",
+    "test": "each bigint bit and shift rule rejects a wrong emitted translation"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "bit-not-neighbor"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "bit-and-mask-neighbor"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "shift-left-neighbor"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "shift-right-neighbor"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "bit-and-mask-assign-neighbor"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "shift-left-assign-neighbor"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "shift-right-assign-neighbor"
+   },
+   {
+    "file": "tests/backend/operator-values.test.ts",
+    "test": "remainder-number: Node's value is proved, and a wrong value and a wrong rule are rejected"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "remainder-number-neighbor"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "remainder-assign-number-neighbor"
+   },
+   {
+    "file": "tests/backend/operators-power.test.ts",
+    "test": "Node bigint power and power assignment reject a changed square translation"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "power-neighbor"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "power-assign-neighbor"
+   },
+   {
+    "file": "tests/backend/builtins.test.ts",
+    "test": "Node built-in values reject changed identity and constant translations"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "global-nan-neighbor"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "global-infinity-neighbor"
+   },
+   {
+    "file": "tests/backend/builtins.test.ts",
+    "test": "every built-in of Number and Object has the value of Node, and not another"
+   },
+   {
+    "file": "tests/backend/builtins.test.ts",
+    "test": "Silicon rejects isNaN as the test of infinity"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "number-is-nan-neighbor"
+   },
+   {
+    "file": "tests/backend/builtins.test.ts",
+    "test": "Silicon rejects isFinite that takes NaN"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "number-is-finite-neighbor"
+   },
+   {
+    "file": "tests/backend/builtins.test.ts",
+    "test": "Silicon rejects isInteger without isFinite"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "number-is-integer-neighbor"
+   },
+   {
+    "file": "tests/backend/builtins.test.ts",
+    "test": "Silicon rejects a safe integer up to 2 ** 53"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "number-is-safe-integer-neighbor"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "number-max-safe-integer-neighbor"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "object-is-bigint-neighbor"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "object-is-boolean-neighbor"
+   },
+   {
+    "file": "tests/backend/builtins.test.ts",
+    "test": "Silicon rejects Object.is as the equality of the numbers"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "object-is-number-neighbor"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "object-is-record-neighbor"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "object-is-string-neighbor"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "object-is-tagged-neighbor"
+   },
+   {
+    "file": "tests/backend/arrays.test.ts",
+    "test": "array rules match Node and Silicon rejects each wrong emitted translation"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "array-length-neighbor"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "equal-array-neighbor"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "not-equal-array-neighbor"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "conditional-array-neighbor"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "declare-array-neighbor"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "assign-array-neighbor"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "read-element-neighbor"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "read-element-boolean-neighbor"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "read-element-number-neighbor"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "read-element-string-neighbor"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "write-element-neighbor"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "write-element-boolean-neighbor"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "write-element-number-neighbor"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "write-element-string-neighbor"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "allocate-array-neighbor"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "initial-element-neighbor"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "initial-element-boolean-neighbor"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "initial-element-number-neighbor"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "initial-element-string-neighbor"
+   },
+   {
+    "file": "tests/unit/subset.test.ts",
+    "test": "argument-array-neighbor"
+   },
+   {
+    "file": "tests/corpus/quantifier-node.test.ts",
+    "test": "Node agrees with forall and exists clauses on dense bigint arrays of lengths zero through three"
+   },
+   {
+    "file": "tests/backend/quantifiers.test.ts",
+    "test": "wrong quantifier translations reject the contract they change"
+   },
+   {
+    "file": "tests/unit/quantifiers.test.ts",
+    "test": "the form has a name, two bounds and a condition"
+   },
+   {
+    "file": "tests/unit/quantifiers.test.ts",
+    "test": "a quantifier stands only where a clause reads as it is proved"
+   },
+   {
     "file": "tests/unit/test262.test.ts",
     "test": "every Test262 case says in Node what its contract claims"
    }
   ],
   "corpus": {
-   "cases": 475,
+   "cases": 728,
    "byMark": {
-    "prove": 200,
-    "counterexample": 137,
-    "UNSUPPORTED_SYNTAX": 57,
-    "UNSUPPORTED_CALL": 16,
+    "prove": 333,
+    "counterexample": 210,
+    "UNSUPPORTED_SYNTAX": 80,
+    "UNSUPPORTED_CALL": 17,
     "MISSING_INVARIANT": 4,
-    "UNSUPPORTED_TYPE": 24,
+    "UNSUPPORTED_TYPE": 26,
     "UNSUPPORTED_COMPILER_VERSION": 1,
     "UNSUPPORTED_COMPILER_OPTIONS": 1,
     "MISSING_RETURN": 1,
     "TYPE_ERROR": 3,
-    "INVALID_CONTRACT": 11,
+    "INVALID_CONTRACT": 18,
     "VACUOUS_CONTRACT": 3,
-    "not_proved": 16,
+    "not_proved": 30,
     "INVALID_PROJECT": 1
    },
    "byStatus": {
-    "PROVED": 200,
-    "VIOLATION": 137,
-    "UNSUPPORTED": 100,
-    "INPUT_ERROR": 22,
-    "NOT_PROVED": 12,
+    "PROVED": 333,
+    "VIOLATION": 210,
+    "UNSUPPORTED": 126,
+    "INPUT_ERROR": 29,
+    "NOT_PROVED": 26,
     "INCONCLUSIVE": 4
    },
    "byOrigin": {
-    "written": 372,
+    "written": 570,
     "review finding security-m1-3-1": 1,
-    "test262 3bdf15a6e251": 90,
+    "test262 3bdf15a6e251": 145,
     "material-foundation/material-color-utilities e7dd2e6b54aa: typescript/utils/math_utils.ts": 1,
     "toss/es-toolkit e37c4e762966: src/math/lerp.ts": 1,
     "piqnt/planck.js 35cc371a711c: src/common/Math.ts": 1,
@@ -1013,7 +1385,7 @@
 {"id":"argument-boolean","digest":"851bf4eab06f80a16a5c25d3c930fff1ac84d8bdc7173904082a17da503b84ab","qualified":true,"missing":[],"validProof":["true-call-flag"],"falseClaim":["false-call-boolean"],"differential":[{"file":"tests/backend/control-values.test.ts","test":"Node's result is proved and a wrong one rejected, for argument-boolean"}],"adversarial":[{"file":"tests/backend/control-faults.test.ts","test":"an argument replaced by another of its type proves a false claim"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"argument-boolean-neighbor"}],"test262":{"folders":["test/language/expressions/call"],"files":[]}},
 {"id":"argument-number","digest":"ab93c1e59585176c42177bb29986bc1340a9afde524c30c9e75c4be98608849f","qualified":true,"missing":[],"validProof":["true-call-number"],"falseClaim":["false-call-number"],"differential":[{"file":"tests/backend/control-values.test.ts","test":"Node's result is proved and a wrong one rejected, for argument-number"}],"adversarial":[{"file":"tests/backend/control-faults.test.ts","test":"an argument replaced by another of its type proves a false claim"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"argument-number-neighbor"}],"test262":{"folders":["test/language/expressions/call"],"files":[]}},
 {"id":"argument-record","digest":"bad012a73b2034a877ed68b6dd09fd485d5bfc4d66c9e6b783afe2c8729e7598","qualified":true,"missing":[],"validProof":["true-call-alias"],"falseClaim":["false-call-alias"],"differential":[{"file":"tests/backend/control-values.test.ts","test":"Node's result is proved and a wrong one rejected, for argument-record"}],"adversarial":[{"file":"tests/backend/control-faults.test.ts","test":"an argument replaced by another of its type proves a false claim"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"argument-record-neighbor"}],"test262":{"folders":["test/language/expressions/call"],"files":[]}},
-{"id":"import-function","digest":"a48a0f4dbf09cae65666d09ab535c93d7352203a6c2ebf2dc8f339f00d707c4d","qualified":true,"missing":[],"validProof":["true-call-import"],"falseClaim":["false-call-import","false-call-same-name"],"differential":[{"file":"tests/backend/control-values.test.ts","test":"Node's result is proved and a wrong one rejected, for import-function"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/control-faults.test.ts","test":"a call bound to a function of the same name in another file proves a false claim"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"import-function-neighbor"}],"test262":{"folders":["test/language/module-code"],"files":["test/language/module-code/instn-iee-bndng-fun.js","test/language/module-code/instn-iee-bndng-fun_FIXTURE.js","test/language/module-code/instn-named-bndng-fun.js"]}},
+{"id":"import-function","digest":"a48a0f4dbf09cae65666d09ab535c93d7352203a6c2ebf2dc8f339f00d707c4d","qualified":true,"missing":[],"validProof":["true-call-import"],"falseClaim":["false-call-import","false-call-same-name"],"differential":[{"file":"tests/backend/control-values.test.ts","test":"Node's result is proved and a wrong one rejected, for import-function"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/control-faults.test.ts","test":"a call bound to a function of the same name in another file proves a false claim"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"import-function-neighbor"}],"test262":{"folders":["test/language/module-code"],"files":["test/language/module-code/eval-export-dflt-expr-fn-named.js","test/language/module-code/instn-iee-bndng-fun.js","test/language/module-code/instn-iee-bndng-fun_FIXTURE.js","test/language/module-code/instn-named-bndng-fun.js"]}},
 {"id":"increment","digest":"f027e63e2898321d1ba6c150de48ac24a69d1282ce5f602a3d57b65d2c232d26","qualified":true,"missing":[],"validProof":["true-update-alias"],"falseClaim":["false-update-alias"],"differential":[{"file":"tests/backend/statement-values.test.ts","test":"Silicon proves what Node computes, for every statement rule on"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/statement-values.test.ts","test":"Silicon rejects a result of every rule"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"increment-neighbor"}],"test262":{"folders":["test/language/expressions/postfix-increment","test/language/expressions/prefix-increment"],"files":["test/language/expressions/postfix-increment/bigint.js","test/language/expressions/prefix-increment/bigint.js"]}},
 {"id":"increment-number","digest":"1631f81300c2bbde0f713c6398a62557928ffaf6717fc9ef68c851a58f35295d","qualified":true,"missing":[],"validProof":["true-update-number"],"falseClaim":["false-update-number"],"differential":[{"file":"tests/backend/statement-values.test.ts","test":"Silicon proves what Node computes, for every statement rule on"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/statement-values.test.ts","test":"Silicon rejects a result of every rule"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"increment-number-neighbor"}],"test262":{"folders":["test/language/expressions/postfix-increment","test/language/expressions/prefix-increment"],"files":["test/language/expressions/postfix-increment/S11.3.1_A2.1_T1.js","test/language/expressions/postfix-increment/S11.3.1_A3_T2.js","test/language/expressions/postfix-increment/whitespace.js","test/language/expressions/prefix-increment/S11.4.4_A2.1_T1.js","test/language/expressions/prefix-increment/S11.4.4_A3_T2.js","test/language/expressions/prefix-increment/whitespace.js"]}},
 {"id":"decrement","digest":"73ea56d138e5e6c8bf66907e8bb6331b081b3f0e91b84509a9459c3ceb44b7b0","qualified":true,"missing":[],"validProof":["true-update-countdown"],"falseClaim":["false-update-integer-tokens"],"differential":[{"file":"tests/backend/statement-values.test.ts","test":"Silicon proves what Node computes, for every statement rule on"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/statement-values.test.ts","test":"Silicon rejects a result of every rule"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"decrement-neighbor"}],"test262":{"folders":["test/language/expressions/postfix-decrement","test/language/expressions/prefix-decrement"],"files":["test/language/expressions/postfix-decrement/bigint.js","test/language/expressions/prefix-decrement/bigint.js"]}},
@@ -1078,6 +1450,67 @@
 {"id":"constant-number","digest":"a3fb758f8f98d66ecadd214734871b3ff0e42b0dbb546203256cac75bfe57ef0","qualified":true,"missing":[],"validProof":["true-constant-own","true-constant-imported-types","true-constant-clause"],"falseClaim":["false-constant-imported"],"differential":[{"file":"tests/backend/constant-values.test.ts","test":"a constant of each type has the value of Node"}],"adversarial":[{"file":"tests/backend/constant-values.test.ts","test":"another value of a constant is rejected"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"constant-number-neighbor"}],"test262":{"folders":["test/language/statements/const"],"files":[]}},
 {"id":"constant-string","digest":"066d664c09474faa24446bb50f4ee31a957dad28046901e52376a7e600f4a0ca","qualified":true,"missing":[],"validProof":["true-constant-own","true-constant-imported-types","true-constant-clause"],"falseClaim":["false-constant-imported"],"differential":[{"file":"tests/backend/constant-values.test.ts","test":"a constant of each type has the value of Node"}],"adversarial":[{"file":"tests/backend/constant-values.test.ts","test":"another value of a constant is rejected"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"constant-string-neighbor"}],"test262":{"folders":["test/language/statements/const"],"files":[]}},
 {"id":"constant-null","digest":"484995f8a6489120dab115fed273f9c05110bdd3c9a9a91e8e8d93c44355bd3e","qualified":true,"missing":[],"validProof":["true-constant-own","true-constant-imported-types","true-constant-clause"],"falseClaim":["false-constant-nullish"],"differential":[{"file":"tests/backend/constant-values.test.ts","test":"a constant of each type has the value of Node"}],"adversarial":[{"file":"tests/backend/constant-values.test.ts","test":"another value of a constant is rejected"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"constant-null-neighbor"}],"test262":{"folders":["test/language/statements/const"],"files":[]}},
-{"id":"constant-undefined","digest":"21df27ab4ee9c9962e1fe93c8b9f6a2ae894914ee5af7d9b697ff54090ba5cec","qualified":true,"missing":[],"validProof":["true-constant-own","true-constant-imported-types","true-constant-clause"],"falseClaim":["false-constant-nullish"],"differential":[{"file":"tests/backend/constant-values.test.ts","test":"a constant of each type has the value of Node"}],"adversarial":[{"file":"tests/backend/constant-values.test.ts","test":"another value of a constant is rejected"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"constant-undefined-neighbor"}],"test262":{"folders":["test/language/statements/const"],"files":[]}}
+{"id":"constant-undefined","digest":"21df27ab4ee9c9962e1fe93c8b9f6a2ae894914ee5af7d9b697ff54090ba5cec","qualified":true,"missing":[],"validProof":["true-constant-own","true-constant-imported-types","true-constant-clause"],"falseClaim":["false-constant-nullish"],"differential":[{"file":"tests/backend/constant-values.test.ts","test":"a constant of each type has the value of Node"}],"adversarial":[{"file":"tests/backend/constant-values.test.ts","test":"another value of a constant is rejected"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"constant-undefined-neighbor"}],"test262":{"folders":["test/language/statements/const"],"files":[]}},
+{"id":"function-value","digest":"5364ad9e96846b82f54cdabc2c7d45ae446b23a0b940d7360f87e24f55863f26","qualified":true,"missing":[],"validProof":["true-function-value","true-function-value-call","true-default-export","true-default-function-import","true-function-value-import","t262-true-default-import","t262-true-arrow-implicit-return","t262-true-arrow-block-return","t262-true-arrow-lower-precedence"],"falseClaim":["false-function-value","false-default-export"],"differential":[{"file":"tests/backend/control-faults.test.ts","test":"an exported function value is the function proved at its call site"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/control-faults.test.ts","test":"an exported function value is the function proved at its call site"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"function-value-neighbor"}],"test262":{"folders":["test/language/module-code","test/language/expressions/arrow-function"],"files":["test/language/module-code/eval-export-dflt-expr-fn-named.js","test/language/expressions/arrow-function/expression-body-implicit-return.js","test/language/expressions/arrow-function/statement-body-requires-braces-must-return-explicitly.js","test/language/expressions/arrow-function/low-precedence-expression-body-no-parens.js","test/language/expressions/arrow-function/syntax/arrowparameters-cover-concisebody-assignmentexpression.js","test/language/expressions/arrow-function/syntax/arrowparameters-cover-concisebody-functionbody.js","test/language/expressions/arrow-function/syntax/arrowparameters-cover-lineterminator-concisebody-assignmentexpression.js","test/language/expressions/arrow-function/syntax/arrowparameters-cover-lineterminator-concisebody-functionbody.js"]}},
+{"id":"default-import","digest":"1ef05f515f7a4c36d1b61f300b63bd838bf7b5d441f5498ad0764d6153bde27a","qualified":true,"missing":[],"validProof":["true-default-import","true-default-function-import","t262-true-default-import"],"falseClaim":["false-default-import"],"differential":[{"file":"tests/backend/control-faults.test.ts","test":"a default import is the function proved at its call site"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/control-faults.test.ts","test":"a default import is the function proved at its call site"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"default-import-neighbor"}],"test262":{"folders":["test/language/module-code"],"files":["test/language/module-code/eval-export-dflt-expr-fn-named.js"]}},
+{"id":"bit-and-number","digest":"945b7fa348349544cd380f87bd3451d65f82e9f69aa3c6464cd48f49bd3599ea","qualified":true,"missing":[],"validProof":["true-bit-and-number","true-bit-and-assign-number","t262-true-bit-and","t262-true-bit-and-assign"],"falseClaim":["false-bit-and-number","false-bit-and-assign-number"],"differential":[{"file":"tests/backend/operator-values.test.ts","test":"bit-and-number: Node's value is proved, and a wrong value and a wrong rule are rejected"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/operator-values.test.ts","test":"bit-and-number: Node's value is proved, and a wrong value and a wrong rule are rejected"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"bit-and-number-neighbor"}],"test262":{"folders":["test/language/expressions/bitwise-and"],"files":["test/language/expressions/bitwise-and/S11.10.1_A2.1_T1.js","test/language/expressions/bitwise-and/S11.10.1_A3_T1.2.js"]}},
+{"id":"bit-or-number","digest":"775d6091cc8720247e1d103f28d6c2474e4fc30e875ec8296f2d2a3f73aff89b","qualified":true,"missing":[],"validProof":["true-bit-or-number","true-bit-not-number","true-shift-left-number","true-shift-right-number","true-bit-or-assign-number","true-shift-left-assign-number","t262-true-bit-or","t262-true-bit-or-assign"],"falseClaim":["false-bit-or-number","false-bit-xor-number","false-bit-not-number","false-shift-right-number","false-shift-right-unsigned-number","false-bit-and-assign-number","false-bit-or-assign-number","false-bit-xor-assign-number","false-shift-left-assign-number","false-shift-right-assign-number","false-shift-right-unsigned-assign-number"],"differential":[{"file":"tests/backend/operator-values.test.ts","test":"bit-or-number: Node's value is proved, and a wrong value and a wrong rule are rejected"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/operator-values.test.ts","test":"bit-or-number: Node's value is proved, and a wrong value and a wrong rule are rejected"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"bit-or-number-neighbor"}],"test262":{"folders":["test/language/expressions/bitwise-or"],"files":["test/language/expressions/bitwise-or/S11.10.3_A2.1_T1.js","test/language/expressions/bitwise-or/S11.10.3_A3_T1.2.js"]}},
+{"id":"bit-xor-number","digest":"eebd066168ba7ce2fc801522569a390bc70a9b48302a1efc86c031e487df54fd","qualified":true,"missing":[],"validProof":["true-bit-xor-number","true-bit-xor-assign-number","t262-true-bit-xor","t262-true-bit-xor-assign"],"falseClaim":["false-bit-xor-number","false-bit-xor-assign-number"],"differential":[{"file":"tests/backend/operator-values.test.ts","test":"bit-xor-number: Node's value is proved, and a wrong value and a wrong rule are rejected"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/operator-values.test.ts","test":"bit-xor-number: Node's value is proved, and a wrong value and a wrong rule are rejected"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"bit-xor-number-neighbor"}],"test262":{"folders":["test/language/expressions/bitwise-xor"],"files":["test/language/expressions/bitwise-xor/S11.10.2_A2.1_T1.js","test/language/expressions/bitwise-xor/S11.10.2_A3_T1.2.js"]}},
+{"id":"bit-not-number","digest":"df59db7be7407a6ab0d6de000ef43bae19fb7022c7c30dfc824fe372b70a3f0e","qualified":true,"missing":[],"validProof":["true-bit-not-number","t262-true-bit-not"],"falseClaim":["false-bit-not-number"],"differential":[{"file":"tests/backend/operator-values.test.ts","test":"bit-not-number: Node's value is proved, and a wrong value and a wrong rule are rejected"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/operator-values.test.ts","test":"bit-not-number: Node's value is proved, and a wrong value and a wrong rule are rejected"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"bit-not-number-neighbor"}],"test262":{"folders":["test/language/expressions/bitwise-not"],"files":["test/language/expressions/bitwise-not/S11.4.8_A2.1_T1.js","test/language/expressions/bitwise-not/S11.4.8_A3_T2.js","test/language/expressions/bitwise-not/S9.5_A2.1_T2.js","test/language/expressions/bitwise-not/S9.5_A2.2_T2.js","test/language/expressions/bitwise-not/S9.5_A2.3_T2.js","test/language/expressions/bitwise-not/S9.5_A3.2_T2.js"]}},
+{"id":"shift-left-number","digest":"9dd047bf5d06a4ba431cb16aa15258ffcfba6c101afdeac5c13d912d7d631975","qualified":true,"missing":[],"validProof":["true-shift-left-number","true-shift-left-assign-number","t262-true-bit-not","t262-true-shift-left","t262-true-shift-left-assign"],"falseClaim":["false-shift-left-number","false-shift-left-assign-number"],"differential":[{"file":"tests/backend/operator-values.test.ts","test":"shift-left-number: Node's value is proved, and a wrong value and a wrong rule are rejected"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/operator-values.test.ts","test":"shift-left-number: Node's value is proved, and a wrong value and a wrong rule are rejected"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"shift-left-number-neighbor"}],"test262":{"folders":["test/language/expressions/left-shift"],"files":["test/language/expressions/left-shift/S11.7.1_A2.1_T1.js","test/language/expressions/left-shift/S11.7.1_A3_T1.2.js","test/language/expressions/left-shift/S11.7.1_A4_T1.js","test/language/expressions/left-shift/S11.7.1_A4_T2.js","test/language/expressions/left-shift/S11.7.1_A4_T3.js","test/language/expressions/left-shift/S11.7.1_A4_T4.js","test/language/expressions/left-shift/S11.7.1_A5.1_T1.js","test/language/expressions/left-shift/S11.7.1_A5.2_T1.js","test/language/expressions/left-shift/S9.5_A1_T1.js","test/language/expressions/left-shift/S9.5_A2.1_T1.js","test/language/expressions/left-shift/S9.5_A2.2_T1.js","test/language/expressions/left-shift/S9.5_A2.3_T1.js","test/language/expressions/left-shift/S9.5_A3.1_T2.js","test/language/expressions/left-shift/S9.5_A3.2_T1.js"]}},
+{"id":"shift-right-number","digest":"8a1829b0cd98bcdba3287ea97ba238860669d6dc83b65f8b6ecc555726cabefe","qualified":true,"missing":[],"validProof":["true-shift-right-number","true-shift-right-assign-number","t262-true-shift-right","t262-true-shift-right-assign"],"falseClaim":["false-shift-right-number","false-shift-right-assign-number"],"differential":[{"file":"tests/backend/operator-values.test.ts","test":"shift-right-number: Node's value is proved, and a wrong value and a wrong rule are rejected"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/operator-values.test.ts","test":"shift-right-number: Node's value is proved, and a wrong value and a wrong rule are rejected"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"shift-right-number-neighbor"}],"test262":{"folders":["test/language/expressions/right-shift"],"files":["test/language/expressions/right-shift/S11.7.2_A2.1_T1.js","test/language/expressions/right-shift/S11.7.2_A3_T1.2.js","test/language/expressions/right-shift/S11.7.2_A4_T1.js","test/language/expressions/right-shift/S11.7.2_A4_T2.js","test/language/expressions/right-shift/S11.7.2_A4_T3.js","test/language/expressions/right-shift/S11.7.2_A4_T4.js","test/language/expressions/right-shift/S11.7.2_A5.1_T1.js","test/language/expressions/right-shift/S11.7.2_A5.2_T1.js"]}},
+{"id":"shift-right-unsigned-number","digest":"4756e14eb03c715fba3893710db72be436166f4dc62c5f790eba18dadce83e12","qualified":true,"missing":[],"validProof":["true-shift-right-unsigned-number","true-shift-right-unsigned-assign-number","t262-true-shift-right-unsigned","t262-true-shift-right-unsigned-assign"],"falseClaim":["false-shift-right-unsigned-number","false-shift-right-unsigned-assign-number"],"differential":[{"file":"tests/backend/operator-values.test.ts","test":"shift-right-unsigned-number: Node's value is proved, and a wrong value and a wrong rule are rejected"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/operator-values.test.ts","test":"shift-right-unsigned-number: Node's value is proved, and a wrong value and a wrong rule are rejected"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"shift-right-unsigned-number-neighbor"}],"test262":{"folders":["test/language/expressions/unsigned-right-shift"],"files":["test/language/expressions/unsigned-right-shift/S11.7.3_A2.1_T1.js","test/language/expressions/unsigned-right-shift/S11.7.3_A3_T1.2.js","test/language/expressions/unsigned-right-shift/S11.7.3_A4_T1.js","test/language/expressions/unsigned-right-shift/S11.7.3_A4_T2.js","test/language/expressions/unsigned-right-shift/S11.7.3_A4_T3.js","test/language/expressions/unsigned-right-shift/S11.7.3_A4_T4.js","test/language/expressions/unsigned-right-shift/S11.7.3_A5.1_T1.js","test/language/expressions/unsigned-right-shift/S11.7.3_A5.2_T1.js","test/language/expressions/unsigned-right-shift/S9.6_A1.js","test/language/expressions/unsigned-right-shift/S9.6_A2.1.js","test/language/expressions/unsigned-right-shift/S9.6_A2.2.js","test/language/expressions/unsigned-right-shift/S9.6_A3.1_T2.js","test/language/expressions/unsigned-right-shift/S9.6_A3.2_T1.js"]}},
+{"id":"bit-and-assign-number","digest":"9a1d51f2ed12d8e96bb827bf8f366c2e5c526ab65487b5f95c1061db67fb8c7f","qualified":true,"missing":[],"validProof":["true-bit-and-assign-number","t262-true-bit-and-assign"],"falseClaim":["false-bit-and-assign-number"],"differential":[{"file":"tests/backend/operator-values.test.ts","test":"bit-and-number: Node's value is proved, and a wrong value and a wrong rule are rejected"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/operator-values.test.ts","test":"bit-and-number: Node's value is proved, and a wrong value and a wrong rule are rejected"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"bit-and-assign-number-neighbor"}],"test262":{"folders":["test/language/expressions/compound-assignment"],"files":["test/language/expressions/compound-assignment/11.13.2-20-s.js","test/language/expressions/compound-assignment/S11.13.2_A3.1_T9.js","test/language/expressions/compound-assignment/S11.13.2_A4.9_T1.2.js","test/language/expressions/compound-assignment/and-whitespace.js"]}},
+{"id":"bit-or-assign-number","digest":"77cf6458346be0919f0b96e25440b29a4e2bb1482f3d15e8d3d46a831bd1d577","qualified":true,"missing":[],"validProof":["true-bit-or-assign-number","t262-true-bit-or-assign"],"falseClaim":["false-bit-or-assign-number"],"differential":[{"file":"tests/backend/operator-values.test.ts","test":"bit-or-number: Node's value is proved, and a wrong value and a wrong rule are rejected"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/operator-values.test.ts","test":"bit-or-number: Node's value is proved, and a wrong value and a wrong rule are rejected"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"bit-or-assign-number-neighbor"}],"test262":{"folders":["test/language/expressions/compound-assignment"],"files":["test/language/expressions/compound-assignment/11.13.2-22-s.js","test/language/expressions/compound-assignment/S11.13.2_A3.1_T11.js","test/language/expressions/compound-assignment/S11.13.2_A4.11_T1.2.js","test/language/expressions/compound-assignment/or-whitespace.js"]}},
+{"id":"bit-xor-assign-number","digest":"7ecdc586789fcdbbe3e5e922a6aa9841be6d265e9b57fcf8c0152f9211c6a265","qualified":true,"missing":[],"validProof":["true-bit-xor-assign-number","t262-true-bit-xor-assign"],"falseClaim":["false-bit-xor-assign-number"],"differential":[{"file":"tests/backend/operator-values.test.ts","test":"bit-xor-number: Node's value is proved, and a wrong value and a wrong rule are rejected"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/operator-values.test.ts","test":"bit-xor-number: Node's value is proved, and a wrong value and a wrong rule are rejected"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"bit-xor-assign-number-neighbor"}],"test262":{"folders":["test/language/expressions/compound-assignment"],"files":["test/language/expressions/compound-assignment/11.13.2-21-s.js","test/language/expressions/compound-assignment/S11.13.2_A3.1_T10.js","test/language/expressions/compound-assignment/S11.13.2_A4.10_T1.2.js","test/language/expressions/compound-assignment/xor-whitespace.js"]}},
+{"id":"shift-left-assign-number","digest":"9041ffc1bda904caeeb3017a8f6c0973dc5a3a0679ba6311c45e844aa5a41d8d","qualified":true,"missing":[],"validProof":["true-shift-left-assign-number","t262-true-shift-left-assign"],"falseClaim":["false-shift-left-assign-number"],"differential":[{"file":"tests/backend/operator-values.test.ts","test":"shift-left-number: Node's value is proved, and a wrong value and a wrong rule are rejected"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/operator-values.test.ts","test":"shift-left-number: Node's value is proved, and a wrong value and a wrong rule are rejected"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"shift-left-assign-number-neighbor"}],"test262":{"folders":["test/language/expressions/compound-assignment"],"files":["test/language/expressions/compound-assignment/11.13.2-17-s.js","test/language/expressions/compound-assignment/S11.13.2_A3.1_T6.js","test/language/expressions/compound-assignment/S11.13.2_A4.6_T1.2.js","test/language/expressions/compound-assignment/lshift-whitespace.js"]}},
+{"id":"shift-right-assign-number","digest":"b8143fcf813bea92a8dcd3f86ce27e146b8ea0fca6653d83d8adf5d3289cf6a3","qualified":true,"missing":[],"validProof":["true-shift-right-assign-number","t262-true-shift-right-assign"],"falseClaim":["false-shift-right-assign-number"],"differential":[{"file":"tests/backend/operator-values.test.ts","test":"shift-right-number: Node's value is proved, and a wrong value and a wrong rule are rejected"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/operator-values.test.ts","test":"shift-right-number: Node's value is proved, and a wrong value and a wrong rule are rejected"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"shift-right-assign-number-neighbor"}],"test262":{"folders":["test/language/expressions/compound-assignment"],"files":["test/language/expressions/compound-assignment/11.13.2-18-s.js","test/language/expressions/compound-assignment/S11.13.2_A3.1_T7.js","test/language/expressions/compound-assignment/S11.13.2_A4.7_T1.2.js","test/language/expressions/compound-assignment/srshift-whitespace.js"]}},
+{"id":"shift-right-unsigned-assign-number","digest":"7a5a2e07bf279e55c833f190a742e3d279b98f3f37e23b2c49df42c89f657c0a","qualified":true,"missing":[],"validProof":["true-shift-right-unsigned-assign-number","t262-true-shift-right-unsigned-assign"],"falseClaim":["false-shift-right-unsigned-assign-number"],"differential":[{"file":"tests/backend/operator-values.test.ts","test":"shift-right-unsigned-number: Node's value is proved, and a wrong value and a wrong rule are rejected"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/operator-values.test.ts","test":"shift-right-unsigned-number: Node's value is proved, and a wrong value and a wrong rule are rejected"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"shift-right-unsigned-assign-number-neighbor"}],"test262":{"folders":["test/language/expressions/compound-assignment"],"files":["test/language/expressions/compound-assignment/11.13.2-15-s.js","test/language/expressions/compound-assignment/S11.13.2_A3.1_T8.js","test/language/expressions/compound-assignment/S11.13.2_A4.8_T1.2.js","test/language/expressions/compound-assignment/urshift-whitespace.js"]}},
+{"id":"bit-not","digest":"d738909ddddb598e3b2fd9c51952ccdced776f37ee6dbdac55c0962d4d130725","qualified":true,"missing":[],"validProof":["t262-true-bit-not-bigint","true-bit-not"],"falseClaim":["false-bit-not"],"differential":[{"file":"tests/backend/operators-bigint.test.ts","test":"Silicon proves what Node computes for each form on bigint, and rejects the next value"},{"file":"tests/backend/operators-bigint.test.ts","test":"each bigint bit and shift rule rejects a wrong emitted translation"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/operators-bigint.test.ts","test":"each bigint bit and shift rule rejects a wrong emitted translation"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"bit-not-neighbor"}],"test262":{"folders":["test/language/expressions/bitwise-not"],"files":["test/language/expressions/bitwise-not/bigint.js"]}},
+{"id":"bit-and-mask","digest":"564453e98b20eb610fb0c53330f987ed3e974efc00d9d3d3e9feacdbbf3f2278","qualified":true,"missing":[],"validProof":["t262-true-bit-and-mask-bigint","true-bit-and-mask","true-bit-and-mask-assign"],"falseClaim":["false-bit-and-mask","false-bit-and-mask-assign"],"differential":[{"file":"tests/backend/operators-bigint.test.ts","test":"Silicon proves what Node computes for each form on bigint, and rejects the next value"},{"file":"tests/backend/operators-bigint.test.ts","test":"each bigint bit and shift rule rejects a wrong emitted translation"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/operators-bigint.test.ts","test":"each bigint bit and shift rule rejects a wrong emitted translation"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"bit-and-mask-neighbor"}],"test262":{"folders":["test/language/expressions/bitwise-and"],"files":["test/language/expressions/bitwise-and/bigint.js"]}},
+{"id":"shift-left","digest":"1b3a5cea1692e3808de9f4dae7533e063796cc16a9b9217da9bef4c99b73264e","qualified":true,"missing":[],"validProof":["t262-true-shift-left-bigint","true-shift-left","true-shift-left-assign"],"falseClaim":["false-shift-left","false-shift-left-assign"],"differential":[{"file":"tests/backend/operators-bigint.test.ts","test":"Silicon proves what Node computes for each form on bigint, and rejects the next value"},{"file":"tests/backend/operators-bigint.test.ts","test":"each bigint bit and shift rule rejects a wrong emitted translation"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/operators-bigint.test.ts","test":"each bigint bit and shift rule rejects a wrong emitted translation"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"shift-left-neighbor"}],"test262":{"folders":["test/language/expressions/left-shift"],"files":["test/language/expressions/left-shift/bigint.js"]}},
+{"id":"shift-right","digest":"b2ee8dfca8b05dfbee0e1440f1e387adc92995aa07395e50c524d00d653f7043","qualified":true,"missing":[],"validProof":["t262-true-shift-right-bigint","true-shift-right","true-shift-right-assign"],"falseClaim":["false-shift-right","false-shift-right-assign"],"differential":[{"file":"tests/backend/operators-bigint.test.ts","test":"Silicon proves what Node computes for each form on bigint, and rejects the next value"},{"file":"tests/backend/operators-bigint.test.ts","test":"each bigint bit and shift rule rejects a wrong emitted translation"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/operators-bigint.test.ts","test":"each bigint bit and shift rule rejects a wrong emitted translation"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"shift-right-neighbor"}],"test262":{"folders":["test/language/expressions/right-shift"],"files":["test/language/expressions/right-shift/bigint.js"]}},
+{"id":"bit-and-mask-assign","digest":"8caf17dd1a46670cfeaa81c728cfa46a1505d669750a1a3eab9b29a28553195c","qualified":true,"missing":[],"validProof":["true-bit-and-mask-assign"],"falseClaim":["false-bit-and-mask-assign"],"differential":[{"file":"tests/backend/operators-bigint.test.ts","test":"Silicon proves what Node computes for each form on bigint, and rejects the next value"},{"file":"tests/backend/operators-bigint.test.ts","test":"each bigint bit and shift rule rejects a wrong emitted translation"}],"adversarial":[{"file":"tests/backend/operators-bigint.test.ts","test":"each bigint bit and shift rule rejects a wrong emitted translation"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"bit-and-mask-assign-neighbor"}],"test262":{"folders":["test/language/expressions/compound-assignment"],"files":[]}},
+{"id":"shift-left-assign","digest":"6773f16c3d4087a104fea425639f7ba6f4a4f5f5f5c1eecf05cfa86fa1d98490","qualified":true,"missing":[],"validProof":["true-shift-left-assign"],"falseClaim":["false-shift-left-assign"],"differential":[{"file":"tests/backend/operators-bigint.test.ts","test":"Silicon proves what Node computes for each form on bigint, and rejects the next value"},{"file":"tests/backend/operators-bigint.test.ts","test":"each bigint bit and shift rule rejects a wrong emitted translation"}],"adversarial":[{"file":"tests/backend/operators-bigint.test.ts","test":"each bigint bit and shift rule rejects a wrong emitted translation"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"shift-left-assign-neighbor"}],"test262":{"folders":["test/language/expressions/compound-assignment"],"files":[]}},
+{"id":"shift-right-assign","digest":"19d0f72afc7d17c62ec22f86177c048e027b3c758b0b1670b45bf3c807da04cf","qualified":true,"missing":[],"validProof":["true-shift-right-assign"],"falseClaim":["false-shift-right-assign"],"differential":[{"file":"tests/backend/operators-bigint.test.ts","test":"Silicon proves what Node computes for each form on bigint, and rejects the next value"},{"file":"tests/backend/operators-bigint.test.ts","test":"each bigint bit and shift rule rejects a wrong emitted translation"}],"adversarial":[{"file":"tests/backend/operators-bigint.test.ts","test":"each bigint bit and shift rule rejects a wrong emitted translation"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"shift-right-assign-neighbor"}],"test262":{"folders":["test/language/expressions/compound-assignment"],"files":[]}},
+{"id":"remainder-number","digest":"faf1fd474540b26d32e0d42b285b0198b6de1b63aa91a4abbb18d6dbe555fb99","qualified":true,"missing":[],"validProof":["true-number-remainder-by-zero","true-remainder-number","true-remainder-assign-number","t262-true-remainder-number","t262-true-remainder-assign-number"],"falseClaim":["false-remainder-number","false-remainder-assign-number"],"differential":[{"file":"tests/backend/operator-values.test.ts","test":"remainder-number: Node's value is proved, and a wrong value and a wrong rule are rejected"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/operator-values.test.ts","test":"remainder-number: Node's value is proved, and a wrong value and a wrong rule are rejected"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"remainder-number-neighbor"}],"test262":{"folders":["test/language/expressions/modulus"],"files":["test/language/expressions/modulus/S11.5.3_A2.1_T1.js","test/language/expressions/modulus/S11.5.3_A3_T1.2.js","test/language/expressions/modulus/S11.5.3_A4_T1.1.js","test/language/expressions/modulus/S11.5.3_A4_T1.2.js","test/language/expressions/modulus/S11.5.3_A4_T2.js","test/language/expressions/modulus/S11.5.3_A4_T3.js","test/language/expressions/modulus/S11.5.3_A4_T4.js","test/language/expressions/modulus/S11.5.3_A4_T5.js","test/language/expressions/modulus/S11.5.3_A4_T6.js","test/language/expressions/modulus/S11.5.3_A4_T7.js","test/language/expressions/modulus/line-terminator.js"]}},
+{"id":"remainder-assign-number","digest":"837368b29ce08ec69c491454fe9d76e4b66fe23594659f3065423281dc07afe0","qualified":true,"missing":[],"validProof":["true-remainder-assign-number","t262-true-remainder-assign-number"],"falseClaim":["false-remainder-assign-number"],"differential":[{"file":"tests/backend/operator-values.test.ts","test":"remainder-number: Node's value is proved, and a wrong value and a wrong rule are rejected"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/operator-values.test.ts","test":"remainder-number: Node's value is proved, and a wrong value and a wrong rule are rejected"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"remainder-assign-number-neighbor"}],"test262":{"folders":["test/language/expressions/compound-assignment"],"files":["test/language/expressions/compound-assignment/11.13.2-14-s.js","test/language/expressions/compound-assignment/S11.13.2_A3.1_T3.js","test/language/expressions/compound-assignment/S11.13.2_A4.3_T1.2.js","test/language/expressions/compound-assignment/mod-whitespace.js"]}},
+{"id":"power","digest":"b4cccd48c635edc33e09638c6ab14af3dbc2f3203c0727b787c79ef0d786b743","qualified":true,"missing":[],"validProof":["true-power-loop","true-power-literal","true-power-zero","true-power-assign","true-power-recursion","t262-true-bigint-power-zero","t262-true-bigint-power-small"],"falseClaim":["false-power-loop","false-power-literal","false-power-negative","false-power-assign","t262-false-bigint-power-negative"],"differential":[{"file":"tests/backend/operators-power.test.ts","test":"Node bigint power and power assignment reject a changed square translation"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/operators-power.test.ts","test":"Node bigint power and power assignment reject a changed square translation"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"power-neighbor"}],"test262":{"folders":["test/language/expressions/exponentiation"],"files":["test/language/expressions/exponentiation/bigint-zero-base-zero-exponent.js","test/language/expressions/exponentiation/bigint-arithmetic.js","test/language/expressions/exponentiation/bigint-negative-exponent-throws.js"]}},
+{"id":"power-assign","digest":"e52cd088cc14c82f5ae7fce24ea5b005f590e1ef52ec418810b997304de138b7","qualified":true,"missing":[],"validProof":["true-power-assign"],"falseClaim":["false-power-assign"],"differential":[{"file":"tests/backend/operators-power.test.ts","test":"Node bigint power and power assignment reject a changed square translation"}],"adversarial":[{"file":"tests/backend/operators-power.test.ts","test":"Node bigint power and power assignment reject a changed square translation"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"power-assign-neighbor"}],"test262":{"folders":["test/language/expressions/exponentiation","test/language/expressions/compound-assignment"],"files":[]}},
+{"id":"global-nan","digest":"c27d73440e708e5a992892aaf3da1f107109792f707de64b241f0c1eef6c0c0d","qualified":true,"missing":[],"validProof":["true-global-nan","t262-true-number-is-finite","t262-true-number-is-integer","t262-true-number-is-nan","t262-true-number-is-safe-integer","t262-true-object-is-number","t262-true-global-nan"],"falseClaim":["false-global-nan"],"differential":[{"file":"tests/backend/builtins.test.ts","test":"Node built-in values reject changed identity and constant translations"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/builtins.test.ts","test":"Node built-in values reject changed identity and constant translations"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"global-nan-neighbor"}],"test262":{"folders":["test/built-ins/NaN"],"files":["test/built-ins/NaN/S15.1.1.1_A1.js"]}},
+{"id":"global-infinity","digest":"aad07391d1739856587048f7d22c73eabd59d8ca78fce0c9eba8af3a71486e88","qualified":true,"missing":[],"validProof":["true-global-infinity","t262-true-object-is-number","t262-true-global-infinity","t262-true-number-is-finite-values"],"falseClaim":["false-global-infinity"],"differential":[{"file":"tests/backend/builtins.test.ts","test":"Node built-in values reject changed identity and constant translations"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/builtins.test.ts","test":"Node built-in values reject changed identity and constant translations"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"global-infinity-neighbor"}],"test262":{"folders":["test/built-ins/Infinity"],"files":["test/built-ins/Infinity/S15.1.1.2_A1.js"]}},
+{"id":"number-is-nan","digest":"86b577dbabaa9f53dc192724aef3cae06248ad404bb0b297a1bb5f1d74937df2","qualified":true,"missing":[],"validProof":["true-number-is-nan","true-number-is-nan-tagged","t262-true-number-is-nan","t262-true-number-is-nan-values"],"falseClaim":["false-number-is-nan","false-number-is-nan-tagged"],"differential":[{"file":"tests/backend/builtins.test.ts","test":"every built-in of Number and Object has the value of Node, and not another"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/builtins.test.ts","test":"Silicon rejects isNaN as the test of infinity"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"number-is-nan-neighbor"}],"test262":{"folders":["test/built-ins/Number/isNaN"],"files":["test/built-ins/Number/isNaN/nan.js","test/built-ins/Number/isNaN/not-nan.js"]}},
+{"id":"number-is-finite","digest":"f645480eceea209478e921813b4415b7b1b0f05e777399abb65d08f147a30a81","qualified":true,"missing":[],"validProof":["true-number-is-finite","t262-true-number-is-finite","t262-true-number-is-finite-values"],"falseClaim":["false-number-is-finite"],"differential":[{"file":"tests/backend/builtins.test.ts","test":"every built-in of Number and Object has the value of Node, and not another"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/builtins.test.ts","test":"Silicon rejects isFinite that takes NaN"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"number-is-finite-neighbor"}],"test262":{"folders":["test/built-ins/Number/isFinite"],"files":["test/built-ins/Number/isFinite/nan.js","test/built-ins/Number/isFinite/finite-numbers.js","test/built-ins/Number/isFinite/infinity.js"]}},
+{"id":"number-is-integer","digest":"01db2c9b3affbbadd0e20ce1b8843ae560deba21d5a8d01a9e76da54db4c4dfc","qualified":true,"missing":[],"validProof":["true-number-is-integer","t262-true-number-is-integer","t262-true-number-is-integer-values"],"falseClaim":["false-number-is-integer"],"differential":[{"file":"tests/backend/builtins.test.ts","test":"every built-in of Number and Object has the value of Node, and not another"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/builtins.test.ts","test":"Silicon rejects isInteger without isFinite"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"number-is-integer-neighbor"}],"test262":{"folders":["test/built-ins/Number/isInteger"],"files":["test/built-ins/Number/isInteger/nan.js","test/built-ins/Number/isInteger/integers.js","test/built-ins/Number/isInteger/non-integers.js","test/built-ins/Number/isInteger/infinity.js"]}},
+{"id":"number-is-safe-integer","digest":"a516ec556c0a12fce880b468693eb2ea52e521305118bc86a0c3c8ce18caf863","qualified":true,"missing":[],"validProof":["true-number-is-safe-integer","t262-true-number-is-safe-integer","t262-true-number-is-safe-integer-values"],"falseClaim":["false-number-is-safe-integer"],"differential":[{"file":"tests/backend/builtins.test.ts","test":"every built-in of Number and Object has the value of Node, and not another"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/builtins.test.ts","test":"Silicon rejects a safe integer up to 2 ** 53"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"number-is-safe-integer-neighbor"}],"test262":{"folders":["test/built-ins/Number/isSafeInteger"],"files":["test/built-ins/Number/isSafeInteger/nan.js","test/built-ins/Number/isSafeInteger/not-integer.js","test/built-ins/Number/isSafeInteger/not-safe-integer.js","test/built-ins/Number/isSafeInteger/safe-integers.js","test/built-ins/Number/isSafeInteger/infinity.js"]}},
+{"id":"number-max-safe-integer","digest":"a4adf259b0be9b782cbdbe590111702273f6353074766f75a4740690c1f24681","qualified":true,"missing":[],"validProof":["true-number-max-safe-integer","t262-true-number-max-safe-integer"],"falseClaim":["false-number-max-safe-integer"],"differential":[{"file":"tests/backend/builtins.test.ts","test":"Node built-in values reject changed identity and constant translations"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/builtins.test.ts","test":"Node built-in values reject changed identity and constant translations"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"number-max-safe-integer-neighbor"}],"test262":{"folders":["test/built-ins/Number"],"files":["test/built-ins/Number/MAX_SAFE_INTEGER.js"]}},
+{"id":"object-is-bigint","digest":"95e409240e751b28b6b4d08f16e9e316535d6e51cd51440f767b2f409275b1f0","qualified":true,"missing":[],"validProof":["true-object-is-bigint"],"falseClaim":["false-object-is-bigint"],"differential":[{"file":"tests/backend/builtins.test.ts","test":"Node built-in values reject changed identity and constant translations"}],"adversarial":[{"file":"tests/backend/builtins.test.ts","test":"Node built-in values reject changed identity and constant translations"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"object-is-bigint-neighbor"}],"test262":{"folders":["test/built-ins/Object/is"],"files":[]}},
+{"id":"object-is-boolean","digest":"f4305b334cb98c0d8e26342e001db1879fec52d0bb311e258f865a8f1c88981d","qualified":true,"missing":[],"validProof":["true-object-is-boolean","t262-true-object-is-booleans"],"falseClaim":["false-object-is-boolean"],"differential":[{"file":"tests/backend/builtins.test.ts","test":"Node built-in values reject changed identity and constant translations"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/builtins.test.ts","test":"Node built-in values reject changed identity and constant translations"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"object-is-boolean-neighbor"}],"test262":{"folders":["test/built-ins/Object/is"],"files":["test/built-ins/Object/is/not-same-value-x-y-boolean.js","test/built-ins/Object/is/same-value-x-y-boolean.js"]}},
+{"id":"object-is-number","digest":"93386e9e0fde4c24796865827a0502ab795a821f597a400e3e02e1f1f30aa406","qualified":true,"missing":[],"validProof":["true-object-is-number","t262-true-object-is-number"],"falseClaim":["false-object-is-number"],"differential":[{"file":"tests/backend/builtins.test.ts","test":"every built-in of Number and Object has the value of Node, and not another"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/builtins.test.ts","test":"Silicon rejects Object.is as the equality of the numbers"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"object-is-number-neighbor"}],"test262":{"folders":["test/built-ins/Object/is"],"files":["test/built-ins/Object/is/not-same-value-x-y-number.js","test/built-ins/Object/is/same-value-x-y-number.js"]}},
+{"id":"object-is-record","digest":"a3e8ebd07f5348c90475c27326931b7d891c941f7ead27609402da42d1326930","qualified":true,"missing":[],"validProof":["true-object-is-record"],"falseClaim":["false-object-is-record"],"differential":[{"file":"tests/backend/builtins.test.ts","test":"Node built-in values reject changed identity and constant translations"}],"adversarial":[{"file":"tests/backend/builtins.test.ts","test":"Node built-in values reject changed identity and constant translations"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"object-is-record-neighbor"}],"test262":{"folders":["test/built-ins/Object/is"],"files":[]}},
+{"id":"object-is-string","digest":"601a2d6568ffce2ebd0eada50957020cfa7e98323bd4d31735bd89162c13335e","qualified":true,"missing":[],"validProof":["true-object-is-string","t262-true-object-is-string"],"falseClaim":["false-object-is-string"],"differential":[{"file":"tests/backend/builtins.test.ts","test":"Node built-in values reject changed identity and constant translations"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/builtins.test.ts","test":"Node built-in values reject changed identity and constant translations"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"object-is-string-neighbor"}],"test262":{"folders":["test/built-ins/Object/is"],"files":["test/built-ins/Object/is/same-value-x-y-string.js"]}},
+{"id":"object-is-tagged","digest":"13db8728f18d40e6f5599fcc7122b4a09007c3a4090d48e400cdf07eeaa59f80","qualified":true,"missing":[],"validProof":["true-object-is-tagged"],"falseClaim":["false-object-is-tagged"],"differential":[{"file":"tests/backend/builtins.test.ts","test":"Node built-in values reject changed identity and constant translations"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/builtins.test.ts","test":"Node built-in values reject changed identity and constant translations"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"object-is-tagged-neighbor"}],"test262":{"folders":["test/built-ins/Object/is"],"files":["test/built-ins/Object/is/not-same-value-x-y-null.js","test/built-ins/Object/is/not-same-value-x-y-string.js","test/built-ins/Object/is/not-same-value-x-y-type.js","test/built-ins/Object/is/not-same-value-x-y-undefined.js","test/built-ins/Object/is/same-value-x-y-null.js","test/built-ins/Object/is/same-value-x-y-undefined.js"]}},
+{"id":"array-length","digest":"49bfb36d24a9e9a5c16c1fb890614ab3fb65ed48f124b99adc7a48dea5a416e6","qualified":true,"missing":[],"validProof":["true-get","true-negzero","true-clause-guard","true-alias","true-two-names","true-frame-element","true-sum","true-countdown","true-fill-other","true-literal","true-element-call","true-elements-number","true-elements-nan","true-elements-boolean","true-elements-string","true-chosen-array","true-nonempty-range","true-nonempty-exists","true-fill","true-max","true-search","true-sorted-check","true-equal","true-add-one","true-swap","true-quantified-call","t262-true-array-dense-literal","true-insertion-sort","t262-true-array-empty-literal"],"falseClaim":["false-get","false-negzero","false-fraction","false-past-end","false-clause-guard","false-not-whole","false-alias","false-two-names","false-frame-element","false-undeclared","false-sum-past-end","false-countdown","false-fill-alias","false-literal","false-element-call-alias","false-elements-number","false-elements-nan","false-elements-boolean","false-elements-string","false-chosen-array","false-past-end-requires","false-past-end-witness","false-quantified-past-end","false-forall-first-element","false-fill","false-search","false-max","false-sorted-check","false-sorted-nan","false-add-one-alias","false-insertion-sort","false-swap"],"differential":[{"file":"tests/backend/arrays.test.ts","test":"array rules match Node and Silicon rejects each wrong emitted translation"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/arrays.test.ts","test":"array rules match Node and Silicon rejects each wrong emitted translation"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"array-length-neighbor"}],"test262":{"folders":["test/built-ins/Array/length","test/language/expressions/array","test/language/expressions/property-accessors"],"files":["test/language/expressions/array/S11.1.4_A1.3.js","test/language/expressions/array/S11.1.4_A1.1.js"]}},
+{"id":"equal-array","digest":"8e933c74afb793cd35d59540fc11b69b0f7ac3c76e086ec9956500e0c72fa4d8","qualified":true,"missing":[],"validProof":["true-alias"],"falseClaim":["false-equal-array"],"differential":[{"file":"tests/backend/arrays.test.ts","test":"array rules match Node and Silicon rejects each wrong emitted translation"}],"adversarial":[{"file":"tests/backend/arrays.test.ts","test":"array rules match Node and Silicon rejects each wrong emitted translation"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"equal-array-neighbor"}],"test262":{"folders":["test/language/expressions/array","test/language/expressions/strict-equals","test/language/types/reference"],"files":[]}},
+{"id":"not-equal-array","digest":"56ab128988706c20ecba6eebcd4b01546243f1818290e3329987c225139500ad","qualified":true,"missing":[],"validProof":["true-alias","true-fill-other","true-element-call","true-add-one","true-quantified-call"],"falseClaim":["false-not-equal-array"],"differential":[{"file":"tests/backend/arrays.test.ts","test":"array rules match Node and Silicon rejects each wrong emitted translation"}],"adversarial":[{"file":"tests/backend/arrays.test.ts","test":"array rules match Node and Silicon rejects each wrong emitted translation"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"not-equal-array-neighbor"}],"test262":{"folders":["test/language/expressions/array","test/language/expressions/strict-does-not-equals","test/language/types/reference"],"files":[]}},
+{"id":"conditional-array","digest":"e061950b530e696a1b0d0eb99a473964200643a15d00dddd3bb42c2097263b2b","qualified":true,"missing":[],"validProof":["true-chosen-array"],"falseClaim":["false-chosen-array"],"differential":[{"file":"tests/backend/arrays.test.ts","test":"array rules match Node and Silicon rejects each wrong emitted translation"}],"adversarial":[{"file":"tests/backend/arrays.test.ts","test":"array rules match Node and Silicon rejects each wrong emitted translation"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"conditional-array-neighbor"}],"test262":{"folders":["test/language/expressions/array","test/language/expressions/conditional"],"files":[]}},
+{"id":"declare-array","digest":"4f2101c10c9152ba709110681cb97dce99e335801abe7c5cdfae86d3a042ebea","qualified":true,"missing":[],"validProof":["true-two-names","true-literal","true-literal-alone","true-elements-number","true-elements-nan","true-elements-boolean","true-elements-string","true-chosen-array","t262-true-array-dense-literal","t262-true-array-empty-literal","t262-true-array-dense-initial-elements"],"falseClaim":["false-two-names","false-literal","false-literal-alone","false-elements-number","false-elements-nan","false-elements-boolean","false-elements-string","false-chosen-array"],"differential":[{"file":"tests/backend/arrays.test.ts","test":"array rules match Node and Silicon rejects each wrong emitted translation"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/arrays.test.ts","test":"array rules match Node and Silicon rejects each wrong emitted translation"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"declare-array-neighbor"}],"test262":{"folders":["test/language/expressions/array","test/language/statements/const","test/language/statements/let"],"files":["test/language/expressions/array/S11.1.4_A1.3.js","test/language/expressions/array/S11.1.4_A1.1.js"]}},
+{"id":"assign-array","digest":"4edb44247298f2897680cb150ffc449ebcb00e622bf678e0c2ae75bcde068f34","qualified":true,"missing":[],"validProof":["true-chosen-array"],"falseClaim":["false-chosen-array"],"differential":[{"file":"tests/backend/arrays.test.ts","test":"array rules match Node and Silicon rejects each wrong emitted translation"}],"adversarial":[{"file":"tests/backend/arrays.test.ts","test":"array rules match Node and Silicon rejects each wrong emitted translation"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"assign-array-neighbor"}],"test262":{"folders":["test/language/expressions/array","test/language/expressions/assignment"],"files":[]}},
+{"id":"read-element","digest":"c65125b5bcfb2f42c442e366aa45c4eee43690208fd7958e56ab9fd670701023","qualified":true,"missing":[],"validProof":["true-get","true-negzero","true-clause-guard","true-alias","true-two-names","true-frame-element","true-sum","true-countdown","true-fill-other","true-literal","true-literal-alone","true-element-call","true-tuple","true-chosen-array","true-empty-range","true-nonempty-range","true-nonempty-exists","true-fill","true-max","true-search","true-sorted-check","true-equal","true-add-one","true-swap","true-quantified-call","true-insertion-sort"],"falseClaim":["false-get","false-negzero","false-fraction","false-past-end","false-clause-guard","false-not-whole","false-alias","false-two-names","false-frame-element","false-sum-past-end","false-countdown","false-fill-alias","false-literal","false-literal-alone","false-element-call-alias","false-tuple","false-chosen-array","false-empty-exists","false-past-end-requires","false-past-end-witness","false-quantified-past-end","false-forall-first-element","false-fill","false-search","false-max","false-sorted-check","false-add-one-alias","false-insertion-sort","false-swap"],"differential":[{"file":"tests/backend/arrays.test.ts","test":"array rules match Node and Silicon rejects each wrong emitted translation"}],"adversarial":[{"file":"tests/backend/arrays.test.ts","test":"array rules match Node and Silicon rejects each wrong emitted translation"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"read-element-neighbor"}],"test262":{"folders":["test/language/expressions/array","test/language/expressions/property-accessors"],"files":[]}},
+{"id":"read-element-boolean","digest":"8e2c544818ec0b0998e96b77abb37e38a585c9467d12b997205ddadb987efdc3","qualified":true,"missing":[],"validProof":["true-elements-boolean"],"falseClaim":["false-elements-boolean"],"differential":[{"file":"tests/backend/arrays.test.ts","test":"array rules match Node and Silicon rejects each wrong emitted translation"}],"adversarial":[{"file":"tests/backend/arrays.test.ts","test":"array rules match Node and Silicon rejects each wrong emitted translation"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"read-element-boolean-neighbor"}],"test262":{"folders":["test/language/expressions/array","test/language/expressions/property-accessors"],"files":[]}},
+{"id":"read-element-number","digest":"0b2794c65b8ce54ea71acd3aa93691e1df59a7323f5e82f728bfbcb78b588d75","qualified":true,"missing":[],"validProof":["true-elements-number","true-elements-nan","t262-true-array-dense-literal","t262-true-array-dense-initial-elements"],"falseClaim":["false-elements-number","false-elements-nan","false-sorted-nan"],"differential":[{"file":"tests/backend/arrays.test.ts","test":"array rules match Node and Silicon rejects each wrong emitted translation"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/arrays.test.ts","test":"array rules match Node and Silicon rejects each wrong emitted translation"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"read-element-number-neighbor"}],"test262":{"folders":["test/language/expressions/array","test/language/expressions/property-accessors"],"files":["test/language/expressions/array/S11.1.4_A1.3.js"]}},
+{"id":"read-element-string","digest":"e13414034086128267a8378aca4d95f725bfac5d860fb7ba0260c35e4f0618c0","qualified":true,"missing":[],"validProof":["true-elements-string"],"falseClaim":["false-elements-string"],"differential":[{"file":"tests/backend/arrays.test.ts","test":"array rules match Node and Silicon rejects each wrong emitted translation"}],"adversarial":[{"file":"tests/backend/arrays.test.ts","test":"array rules match Node and Silicon rejects each wrong emitted translation"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"read-element-string-neighbor"}],"test262":{"folders":["test/language/expressions/array","test/language/expressions/property-accessors"],"files":[]}},
+{"id":"write-element","digest":"8c79e0712c449dc08de211d142ea176a6578f67c4ffce5868644a83c8a06316e","qualified":true,"missing":[],"validProof":["true-alias","true-two-names","true-frame-element","true-fill-other","true-literal","true-element-call","true-fill","true-add-one","true-swap","true-quantified-call","true-insertion-sort"],"falseClaim":["false-alias","false-two-names","false-frame-element","false-undeclared","false-fill-alias","false-literal","false-element-call-alias","false-fill","false-add-one-alias","false-insertion-sort","false-swap"],"differential":[{"file":"tests/backend/arrays.test.ts","test":"array rules match Node and Silicon rejects each wrong emitted translation"}],"adversarial":[{"file":"tests/backend/arrays.test.ts","test":"array rules match Node and Silicon rejects each wrong emitted translation"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"write-element-neighbor"}],"test262":{"folders":["test/language/expressions/array","test/language/expressions/assignment","test/language/expressions/property-accessors"],"files":[]}},
+{"id":"write-element-boolean","digest":"c6c0d7e32e89066176df4e2744229ace3fec9315c5c532c9c17ea03b08b6dcd4","qualified":true,"missing":[],"validProof":["true-elements-boolean"],"falseClaim":["false-elements-boolean"],"differential":[{"file":"tests/backend/arrays.test.ts","test":"array rules match Node and Silicon rejects each wrong emitted translation"}],"adversarial":[{"file":"tests/backend/arrays.test.ts","test":"array rules match Node and Silicon rejects each wrong emitted translation"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"write-element-boolean-neighbor"}],"test262":{"folders":["test/language/expressions/array","test/language/expressions/assignment","test/language/expressions/property-accessors"],"files":[]}},
+{"id":"write-element-number","digest":"60145cf9c4a1395f512369169e8c633c5572401937d680acf85dfa5aa9654db5","qualified":true,"missing":[],"validProof":["true-elements-number","true-elements-nan"],"falseClaim":["false-elements-number","false-elements-nan"],"differential":[{"file":"tests/backend/arrays.test.ts","test":"array rules match Node and Silicon rejects each wrong emitted translation"}],"adversarial":[{"file":"tests/backend/arrays.test.ts","test":"array rules match Node and Silicon rejects each wrong emitted translation"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"write-element-number-neighbor"}],"test262":{"folders":["test/language/expressions/array","test/language/expressions/assignment","test/language/expressions/property-accessors"],"files":[]}},
+{"id":"write-element-string","digest":"300dd5b35cb96d3bdfc0c273cb3fca625964bd832d9de62659eef3d6337f1207","qualified":true,"missing":[],"validProof":["true-elements-string"],"falseClaim":["false-elements-string"],"differential":[{"file":"tests/backend/arrays.test.ts","test":"array rules match Node and Silicon rejects each wrong emitted translation"}],"adversarial":[{"file":"tests/backend/arrays.test.ts","test":"array rules match Node and Silicon rejects each wrong emitted translation"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"write-element-string-neighbor"}],"test262":{"folders":["test/language/expressions/array","test/language/expressions/assignment","test/language/expressions/property-accessors"],"files":[]}},
+{"id":"allocate-array","digest":"e5e2b766481dd1966a27bc68be5316a574c78ba418891eed350d1c5cc3b6f671","qualified":true,"missing":[],"validProof":["true-literal","true-literal-alone","true-elements-number","true-elements-nan","true-elements-boolean","true-elements-string","t262-true-array-dense-literal","t262-true-array-empty-literal","t262-true-array-dense-initial-elements"],"falseClaim":["false-literal","false-literal-alone","false-elements-number","false-elements-nan","false-elements-boolean","false-elements-string"],"differential":[{"file":"tests/backend/arrays.test.ts","test":"array rules match Node and Silicon rejects each wrong emitted translation"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/arrays.test.ts","test":"array rules match Node and Silicon rejects each wrong emitted translation"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"allocate-array-neighbor"}],"test262":{"folders":["test/language/expressions/array"],"files":["test/language/expressions/array/S11.1.4_A1.3.js","test/language/expressions/array/S11.1.4_A1.1.js"]}},
+{"id":"initial-element","digest":"58791111e7d3895a973890ef2390ca65c1e7831e44a4bac555d2d19f6dce36e0","qualified":true,"missing":[],"validProof":["true-literal","true-literal-alone"],"falseClaim":["false-literal","false-literal-alone"],"differential":[{"file":"tests/backend/arrays.test.ts","test":"array rules match Node and Silicon rejects each wrong emitted translation"}],"adversarial":[{"file":"tests/backend/arrays.test.ts","test":"array rules match Node and Silicon rejects each wrong emitted translation"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"initial-element-neighbor"}],"test262":{"folders":["test/language/expressions/array"],"files":[]}},
+{"id":"initial-element-boolean","digest":"24348e7da094bb232f638165929d731393a57c7ea2ed465616d0dc99235a5fe1","qualified":true,"missing":[],"validProof":["true-elements-boolean"],"falseClaim":["false-elements-boolean"],"differential":[{"file":"tests/backend/arrays.test.ts","test":"array rules match Node and Silicon rejects each wrong emitted translation"}],"adversarial":[{"file":"tests/backend/arrays.test.ts","test":"array rules match Node and Silicon rejects each wrong emitted translation"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"initial-element-boolean-neighbor"}],"test262":{"folders":["test/language/expressions/array"],"files":[]}},
+{"id":"initial-element-number","digest":"63b3d1e8e00378dca5a3c43352e93c4a9be9d3864ff013ed42e5f5d3bde4c5f8","qualified":true,"missing":[],"validProof":["true-elements-number","true-elements-nan","t262-true-array-dense-literal","t262-true-array-dense-initial-elements"],"falseClaim":["false-elements-number","false-elements-nan"],"differential":[{"file":"tests/backend/arrays.test.ts","test":"array rules match Node and Silicon rejects each wrong emitted translation"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/arrays.test.ts","test":"array rules match Node and Silicon rejects each wrong emitted translation"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"initial-element-number-neighbor"}],"test262":{"folders":["test/language/expressions/array"],"files":["test/language/expressions/array/S11.1.4_A1.3.js"]}},
+{"id":"initial-element-string","digest":"883044b94e9e7f9919e0e17330e77ddd6a6a74b012cf9175fc1e60c194fa5fdf","qualified":true,"missing":[],"validProof":["true-elements-string"],"falseClaim":["false-elements-string"],"differential":[{"file":"tests/backend/arrays.test.ts","test":"array rules match Node and Silicon rejects each wrong emitted translation"}],"adversarial":[{"file":"tests/backend/arrays.test.ts","test":"array rules match Node and Silicon rejects each wrong emitted translation"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"initial-element-string-neighbor"}],"test262":{"folders":["test/language/expressions/array"],"files":[]}},
+{"id":"argument-array","digest":"d1c555fc86681c2c1f2a68f594f6d53e3a710a2c3bf5770ac4ffc6f2086225e3","qualified":true,"missing":[],"validProof":["true-element-call","true-quantified-call"],"falseClaim":["false-element-call-alias"],"differential":[{"file":"tests/backend/arrays.test.ts","test":"array rules match Node and Silicon rejects each wrong emitted translation"}],"adversarial":[{"file":"tests/backend/arrays.test.ts","test":"array rules match Node and Silicon rejects each wrong emitted translation"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"argument-array-neighbor"}],"test262":{"folders":["test/language/expressions/array","test/language/expressions/call"],"files":[]}},
+{"id":"forall","digest":"20569d776477832a06a9876e57450d32a98e34c5f6405c7f413a845d1e8110b9","qualified":true,"missing":[],"validProof":["true-empty-range","true-nonempty-range","true-fill","true-max","true-search","true-sorted-check","true-equal","true-add-one","true-swap","true-quantified-call","true-insertion-sort"],"falseClaim":["false-past-end-requires","false-past-end-witness","false-quantified-past-end","false-forall-first-element","false-fill","false-search","false-max","false-sorted-check","false-sorted-nan","false-add-one-alias","false-insertion-sort","false-swap"],"differential":[{"file":"tests/corpus/quantifier-node.test.ts","test":"Node agrees with forall and exists clauses on dense bigint arrays of lengths zero through three"}],"adversarial":[{"file":"tests/backend/quantifiers.test.ts","test":"wrong quantifier translations reject the contract they change"},{"file":"tests/unit/quantifiers.test.ts","test":"the form has a name, two bounds and a condition"}],"unsupportedNeighbor":[{"file":"tests/unit/quantifiers.test.ts","test":"a quantifier stands only where a clause reads as it is proved"}],"test262":{"folders":[],"files":[]}},
+{"id":"exists","digest":"6d6519976fdee03e37ca8172d6b99e017f4bd6ef66c03ed9e6e5bb598f49d4a3","qualified":true,"missing":[],"validProof":["true-nonempty-exists","true-max","true-equal"],"falseClaim":["false-empty-exists","false-max"],"differential":[{"file":"tests/corpus/quantifier-node.test.ts","test":"Node agrees with forall and exists clauses on dense bigint arrays of lengths zero through three"}],"adversarial":[{"file":"tests/backend/quantifiers.test.ts","test":"wrong quantifier translations reject the contract they change"},{"file":"tests/unit/quantifiers.test.ts","test":"the form has a name, two bounds and a condition"}],"unsupportedNeighbor":[{"file":"tests/unit/quantifiers.test.ts","test":"a quantifier stands only where a clause reads as it is proved"}],"test262":{"folders":[],"files":[]}}
  ]
 }

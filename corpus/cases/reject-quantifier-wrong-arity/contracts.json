@@ -1,0 +1,21 @@
+{
+  "schemaVersion": 2,
+  "targets": [
+    {
+      "file": "src.ts",
+      "symbol": "f",
+      "requires": [],
+      "ensures": [
+        "forall(i, 0, a.length)"
+      ],
+      "effects": [
+        {
+          "root": "a",
+          "elements": true,
+          "mode": "read"
+        }
+      ],
+      "invariants": []
+    }
+  ]
+}

@@ -4,13 +4,13 @@
 // the Viper program or what Silicon and Z3 answered.
 import { setImmediate } from "node:timers/promises";
 import {
-  argumentsOf, CLAUSE_WORK, clauseEnvironment, evaluate, isDivisionByZero, OutOfWork, Work,
-  type Concrete, type Environment, type Operand, type RecordObject, JS_NULL, JS_UNDEFINED } from "../evaluate.ts";
+  argumentsOf, CLAUSE_WORK, clauseEnvironment, evaluate, isDivisionByZero, isNegativeExponent, OutOfWork, Work,
+  type ArrayObject, type Concrete, type Environment, type Operand, type RecordObject, JS_NULL, JS_UNDEFINED } from "../evaluate.ts";
 import { stableStringify } from "../json.ts";
 import type { Clause, Expression, FunctionIr, Statement, Variable } from "../lower/ir.ts";
 import { numberText, stringText } from "../values.ts";
 import type { Outcome } from "./container.ts";
-import { toFile, type FileInput, type Input, type InputObject } from "./input.ts";
+import { toFile, type FileInput, type HeapObject, type Input } from "./input.ts";
 import type { SourcePosition, Value } from "./receipt.ts";
 import { judgeable } from "./replay.ts";
 
@@ -28,8 +28,11 @@ export interface FalseClause {
   state: { name: string; value: Value }[];
 }
 
-export type Trace = { end: 'returned'; value: Value; heap: InputObject[]; first?: FalseClause }
-  | { end: 'division-by-zero'; first?: FalseClause }
+// How a run of the body ends where JavaScript throws.
+type Thrown = 'division-by-zero' | 'negative-exponent';
+
+export type Trace = { end: 'returned'; value: Value; heap: HeapObject[]; first?: FalseClause }
+  | { end: Thrown; first?: FalseClause }
   | { end: 'work' | 'too-large' | 'no-value'; first?: FalseClause };
 
 export interface TraceReport { status: 'clause_false' | 'nothing_found' | 'not_finished'; input?: FileInput; first?: FalseClause }
@@ -42,7 +45,7 @@ const MAX_LEVELS = 1_000;
 
 // Why a run of the body ends before it returns.
 class Stop extends Error {
-  readonly end: "division-by-zero" | "too-large" | "no-value" | "work";
+  readonly end: Thrown | "too-large" | "no-value" | "work";
   constructor(end: Stop["end"]) {
     super(end);
     this.end = end;
@@ -71,10 +74,15 @@ function prepared(root: Expression): Prepared {
       case "unary":
       case "wrap":
       case "length":
+      case "array-length":
       case "narrow": return { ...node, operand: inner(node.operand) };
+      case "element": return { ...node, array: inner(node.array), index: inner(node.index) };
       case "binary": return { ...node, left: inner(node.left), right: inner(node.right) };
       case "conditional":
         return { ...node, condition: inner(node.condition), whenTrue: inner(node.whenTrue), whenFalse: inner(node.whenFalse) };
+      case "array-literal": return { ...node, elements: node.elements.map(inner) };
+      case "quantifier": return { ...node, body: inner(node.body),
+        ranges: node.ranges.map(({ variable, start, end }) => ({ variable, start: inner(start), end: inner(end) })) };
       case "allocate": return { ...node, fields: node.fields.map(({ name, value }) => ({ name, value: inner(value) })) };
       case "call": {
         const at = sites.push({ callee: node.callee, span: node.span, level }) - 1;
@@ -97,6 +105,33 @@ function encode(value: Concrete): Value {
     case "string": return { type: "string", value: stringText(value) };
     default: throw new TypeError("a marker that is neither null nor undefined");
   }
+}
+
+// What holds the array and the index of an update. No variable of the program has a negative index.
+const HELD_ARRAY: Variable = { kind: "temporary", index: -1, name: "", type: "number" };
+const HELD_INDEX: Variable = { kind: "temporary", index: -2, name: "", type: "number" };
+
+const updates = new WeakMap<Expression, Expression>();
+
+// The value of an update, which reads the element by the very array and index of the statement: read from what
+// holds them, as JavaScript computes both once.
+function updateValue(statement: Extract<Statement, { kind: "write-element" }>): Expression {
+  let found = updates.get(statement.value);
+  if (found) return found;
+  const read = (of: Expression, variable: Variable): Expression => ({ kind: "variable", variable, type: of.type, span: of.span });
+  const walk = (node: Expression): Expression => {
+    if (node.kind === "element" && node.array === statement.array && node.index === statement.index) {
+      return { ...node, array: read(node.array, HELD_ARRAY), index: read(node.index, HELD_INDEX) };
+    }
+    if (node.kind === "binary") return { ...node, left: walk(node.left), right: walk(node.right) };
+    if (node.kind === "conditional") {
+      return { ...node, condition: walk(node.condition), whenTrue: walk(node.whenTrue), whenFalse: walk(node.whenFalse) };
+    }
+    if (node.kind === "unary" || node.kind === "wrap" || node.kind === "narrow") return { ...node, operand: walk(node.operand) };
+    return node;
+  };
+  updates.set(statement.value, (found = walk(statement.value)));
+  return found;
 }
 
 // One for each variable, also when two nodes hold two objects for it.
@@ -140,10 +175,10 @@ export function traceFunction(fn: FunctionIr, input: Input, work: Work): Trace {
       const called = running.callees[callee]!.fn;
       if (top && !first) {
         // The objects as they are at the call, which is what "old" would mean there too. One object stays one.
-        const present = new Map<RecordObject, RecordObject>();
+        const present = new Map<RecordObject | ArrayObject, RecordObject | ArrayObject>();
         const seen = given.map((one) => {
           if (typeof one !== "object") return one;
-          const view = present.get(one) ?? { entry: one.current, current: one.current };
+          const view = present.get(one) ?? { entry: one.current, current: one.current } as RecordObject | ArrayObject;
           present.set(one, view);
           return view;
         });
@@ -164,7 +199,8 @@ export function traceFunction(fn: FunctionIr, input: Input, work: Work): Trace {
     const state = () => {
       const byName = new Map<string, Value>();
       for (const { variable: one, value: held } of values.values()) {
-        if (typeof held !== "object") byName.set(one.name, encode(held));
+        // What an update holds is no variable of the source.
+        if (typeof held !== "object" && one.index >= 0) byName.set(one.name, encode(held));
       }
       return [...byName].map(([name, held]) => ({ name, value: held }));
     };
@@ -196,6 +232,19 @@ export function traceFunction(fn: FunctionIr, input: Input, work: Work): Trace {
           const object = variable(statement.object) as RecordObject;
           const given = value(statement.value, at) as Concrete;
           (object.current as Map<string, Concrete>).set(statement.field, given);
+          return undefined;
+        }
+        case "write-element": {
+          const array = value(statement.array, at) as ArrayObject;
+          const index = value(statement.index, at) as number;
+          if (statement.update) {
+            set(HELD_ARRAY, array);
+            set(HELD_INDEX, index);
+          }
+          const given = value(statement.update ? updateValue(statement) : statement.value, at) as Concrete;
+          // Outside the array JavaScript makes a property, which no clause of the subset can read back.
+          if (!(Number.isInteger(index) && index >= 0 && index < array.current.length)) throw new Stop("no-value");
+          (array.current as Concrete[])[index] = given;
           return undefined;
         }
         case "evaluate":
@@ -230,11 +279,17 @@ export function traceFunction(fn: FunctionIr, input: Input, work: Work): Trace {
     // With the input's objects as "final heap", entry and current are two maps: the body changes only the latter.
     const args = argumentsOf(input, input.objects, work);
     const objects = new Map(input.arguments.flatMap((argument, i) =>
-      (argument.type === "record" ? [[argument.ref, args[i] as RecordObject] as const] : [])));
+      (argument.type === "record" ? [[argument.ref, args[i] as RecordObject | ArrayObject] as const] : [])));
     const result = execute(fn, args, 0, true);
-    const heap = input.objects.map(({ id }) => ({
-      id, fields: Object.fromEntries([...objects.get(id)!.current].map(([name, held]) => [name, encode(held)])),
-    }));
+    const heap = input.objects.map(({ id }): HeapObject => {
+      const { current } = objects.get(id)!;
+      if (!Array.isArray(current)) {
+        return { id, fields: Object.fromEntries([...current as ReadonlyMap<string, Concrete>].map(([name, held]) => [name, encode(held)])) };
+      }
+      // Only the indexes that have a value, as the harness gives them.
+      const list = current as ArrayObject["current"];
+      return { id, length: list.length, elements: Object.fromEntries(Object.entries(list).map(([index, held]) => [index, encode(held!)])) };
+    });
     return { end: "returned", value: encode(result), heap, ...(first && { first }) };
   } catch (error) {
     if (!(error instanceof Stop) && !(error instanceof OutOfWork)) throw error;
@@ -242,16 +297,20 @@ export function traceFunction(fn: FunctionIr, input: Input, work: Work): Trace {
   }
 }
 
-type Finished = Extract<Trace, { end: "returned" }> | { end: "division-by-zero"; first?: FalseClause };
+type Finished = Extract<Trace, { end: "returned" }> | { end: Thrown; first?: FalseClause };
+
+const RAISED: Record<Thrown, string> = { "division-by-zero": "divides by zero", "negative-exponent": "raises to a negative exponent" };
 
 // What differs between Node and the trace of one input, or undefined: nothing, or an error that says nothing
 // about the meaning of the source, such as one of Node's own limits.
 function difference(outcome: Outcome, trace: Finished): string | undefined {
   if ("threw" in outcome) {
-    if (!isDivisionByZero(outcome.threw)) return undefined;
-    return trace.end === "division-by-zero" ? undefined : "Node divides by zero, and the trace returns a value";
+    const threw: Thrown | undefined = isDivisionByZero(outcome.threw) ? "division-by-zero"
+      : isNegativeExponent(outcome.threw) ? "negative-exponent" : undefined;
+    if (threw === undefined || trace.end === threw) return undefined;
+    return `Node ${RAISED[threw]}, and the trace ${trace.end === "returned" ? "returns a value" : RAISED[trace.end]}`;
   }
-  if (trace.end !== "returned") return "Node returns a value, and the trace divides by zero";
+  if (trace.end !== "returned") return `Node returns a value, and the trace ${RAISED[trace.end]}`;
   if (stableStringify(outcome.returned) !== stableStringify(trace.value)) return "Node and the trace return different values";
   return stableStringify(outcome.heap ?? []) === stableStringify(trace.heap) ? undefined : "Node and the trace leave different fields";
 }

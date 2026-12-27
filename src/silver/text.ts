@@ -3,10 +3,48 @@
 // out, not negated or in a branch, behind which everything would be proved, and an assignment that is left out.
 // It takes nothing from emit.ts but the names of the variables, and does not see a line at the wrong place or
 // with a wrong value.
+import { readFileSync } from 'node:fs';
 import type { FunctionIr, Statement } from '../lower/ir.ts';
-import { viperName } from './emit.ts';
+import { initialiser, viperName } from './emit.ts';
+
+// The trusted bodyless functions may appear only as the pinned prelude text.
+const INDEX_PRELUDE = readFileSync(new URL('../../semantics/index.vpr', import.meta.url), 'utf8');
+const REMAINDER = readFileSync(new URL('../../semantics/remainder.vpr', import.meta.url), 'utf8');
+const REMAINDER_AXIOM = REMAINDER.slice(REMAINDER.indexOf('\nfunction js_num_rem(') + 1).trimEnd();
+
+// Silicon takes the postcondition of a function or method without a body as given, and `assume` and `inhale`
+// state what nothing proves (M6 design "What the emitter may write"). A callee stands as a method without one.
+function assumedProblem(text: string, fn: FunctionIr): string | undefined {
+  const rest = text.replace(`${INDEX_PRELUDE}\n`, '\n');
+  if (/^\s*(assume|inhale)\b/m.test(rest)) return 'a statement that states what nothing proves';
+  // One part for each declaration at the top level.
+  for (const declaration of rest.split(/^(?=(?:function|method|domain|field|define|predicate) )/m)) {
+    const found = /^(function|method) (\w+)/.exec(declaration);
+    if (!found) continue;
+    if (declaration.trimEnd() === REMAINDER_AXIOM) continue;
+    const init = found[1] === 'method' ? /^js_init_array_(bigint|boolean|number|string)_([0-9]|[12][0-9]|3[0-2])$/.exec(found[2]!) : null;
+    // The initialiser of an array stands only as the emitter writes it, without a body.
+    if (init) {
+      if (declaration.trimEnd() !== initialiser(init[1]!, Number(init[2])).trimEnd()) return `${found[2]} is not the initialiser`;
+      continue;
+    }
+    if (/^\{/m.test(declaration)) continue;
+    const callee = found[1] === 'method' ? /^m(\d+)_/.exec(found[2]!) : null;
+    if (!callee || Number(callee[1]) >= fn.callees.length) return `${found[2]} has no body`;
+  }
+  // It gives permissions, so it may be called only for an array that the line before has made.
+  const lines = rest.split('\n').map((line) => line.trim());
+  for (const [i, line] of lines.entries()) {
+    if (!/\bjs_init_array_/.test(line) || line.startsWith('method ')) continue;
+    const called = /^js_init_array_\w+\((\w+)\)$/.exec(line)?.[1];
+    if (called === undefined || lines[i - 1] !== `${called} := new()`) return 'a call of an initialiser that is not directly behind its new()';
+  }
+  return undefined;
+}
 
 export function textProblem(text: string, fn: FunctionIr): string | undefined {
+  const assumed = assumedProblem(text, fn);
+  if (assumed !== undefined) return assumed;
   // Of each loop, the text of a literal condition, or null for one that a temporary or a variable holds.
   const conditions = new Map<number, string | null>();
   // The assignments that each local and copy has, and the lines that the program has for them.

@@ -1211,25 +1211,37 @@ test("an unsupported platform is UNSUPPORTED with exit code 2, and nothing is co
 test("a bundle of an older receipt version is answered by name, not as a false one", { timeout: 600_000 }, async () => {
   const { out, repeat } = await proved();
   rewrite(out, (receipt) => (receipt.schemaVersion = 1));
-  const message = "the bundle has receipt schema version 1 and this version of Viper-TS reads versions 2 and 3: repeat it with the version that made it";
+  const message = "the bundle has receipt schema version 1 and this version of Viper-TS reads versions 2 to 4: repeat it with the version that made it";
   const output = { status: "UNSUPPORTED", reasonCode: "UNSUPPORTED_RECEIPT_VERSION", message };
   assert.deepEqual(await reproduce(repeat), { output, exitCode: 2 });
   assert.equal(loadSchema("command-output")(output), null);
-  // Any other version says nothing that could be named.
+  // The current version is readable, so the original bundle matches again.
   rewrite(out, (receipt) => (receipt.schemaVersion = 4));
-  assert.deepEqual((await reproduce(repeat)).output, BUNDLE);
+  assert.deepEqual((await reproduce(repeat)).output, { result: "match", differences: [] });
 });
 
 // The repeated run writes the version of the bundle, so that its files can be compared byte for byte.
 test("a bundle of each of the versions 2 and 3 is repeated in its own version", { timeout: 600_000 }, async () => {
-  for (const receiptVersion of [2, undefined] as const) {
+  for (const receiptVersion of [2, 3, undefined] as const) {
     const made = setup({ "tsconfig.json": "{}", "src/abs.ts": FOUND }, [contract("abs", ["result === x"])]);
     await verify({ ...made.options, ...(receiptVersion && { receiptVersion }) });
     const { lockPath, host, workDir, configPath, out } = made.options;
     const repeat = { bundle: out, lockPath, host, workDir, configPath: configPath!, openCapabilities: ALL_CAPABILITIES, runner: standIn() };
-    assert.equal((await readBundle(out)).receipt.schemaVersion, receiptVersion ?? 3);
+    assert.equal((await readBundle(out)).receipt.schemaVersion, receiptVersion ?? 4);
     assert.deepEqual((await reproduce(repeat)).output, { result: "match", differences: [] });
   }
+});
+
+test("a version 3 bundle repeats successfully without a claim result", { timeout: 600_000 }, async () => {
+  const { options } = setup({ "tsconfig.json": "{}", "src/abs.ts": FOUND }, [contract("abs", ["result === x"])]);
+  await verify({ ...options, receiptVersion: 3 });
+  const saved = await readBundle(options.out);
+  assert.equal(saved.receipt.schemaVersion, 3);
+  const claim = saved.receipt.targets[0]!.claim!;
+  assert.equal(Object.hasOwn(claim, "result"), false);
+  const { lockPath, host, workDir, configPath, out } = options;
+  const repeated = await reproduce({ bundle: out, lockPath, host, workDir, configPath: configPath!, openCapabilities: ALL_CAPABILITIES, runner: standIn() });
+  assert.deepEqual(repeated, { output: { result: "match", differences: [] }, exitCode: 0 });
 });
 
 // R-SEC-04: the recorded identity of the execution is that of replay.json and, when both runs have one, of
@@ -1575,6 +1587,18 @@ test("no run of the recorded replay.json breaks anything that the receipt does n
   }
 });
 
+test("the run that raised to a negative exponent is that of the witness", async () => {
+  const negative: TargetResult["replay"] = { status: "violation_found", witness: [{ type: "bigint", value: "1" }], clauseId: null,
+    concreteOutcome: { threw: { name: "RangeError", message: "undefined must be positive" } }, executionIdentity: IDENTITY };
+  const run = { input: negative.witness, ...negative.concreteOutcome, violates: "negative-exponent" };
+  const violated = (bundle: Bundle) => {
+    replayed(negative, replayFile([run]))(bundle);
+    target(bundle).status = "VIOLATION";
+    target(bundle).reasonCode = "RUNTIME_ERROR";
+  };
+  assert.deepEqual(await found(violated, violated), []);
+});
+
 // reproduce tries the recorded witness before the witness file, so it does not come to the input that verify
 // left untried.
 test("a bundle whose verify left an input of the witness file untried is a match", { timeout: 600_000 }, async () => {
@@ -1906,6 +1930,7 @@ test("the redacted report of a bundle holds nothing of the project, and is not r
   const text = readFileSync(file, "utf8");
   const value = JSON.parse(text);
   assert.deepEqual([value.independentlyReproducible, value.requestId, value.targets[0].symbol], [false, receipt.requestId, "zsecretName"]);
+  assert.equal(value.toolchain.codeDigest, receipt.toolchain.codeDigest);
   const hashes = receipt.artifacts.map(({ sha256 }) => sha256).concat(receipt.inputs.contractDigest!,
     h(readFileSync(join(out, "receipt.json"), "utf8")), h(sentinel));
   for (const secret of ["zsecretValue", "987654321", root, ...hashes]) assert.ok(!text.includes(secret), secret);
@@ -2495,4 +2520,42 @@ test("the reader of a bundle decodes of a constant's span only the bytes that it
   const longer = k.indexOf(name, k.indexOf(name) + 1);
   await assert.rejects(readBundle(spanned((span) => Object.assign(span, { startByte: longer, endByte: size }))),
     /the constants of targets\/0 are not those of the saved source/);
+});
+
+// Two builds with one version and one semantics can have different code. What such a build finds otherwise says
+// nothing about the evidence, so it is a difference of the toolchain.
+test("a bundle of a build with other code is a toolchain difference, in both directions", { timeout: 600_000 }, async () => {
+  const { at, options } = setup({ "tsconfig.json": "{}", "src/abs.ts": "export function id(x: bigint): bigint {\n  return x;\n}\n" },
+    [contract("id", ["result === x"])]);
+  const program = at("program");
+  for (const path of ["src", "schemas", "semantics", "toolchain.lock.json", "package.json"]) {
+    cpSync(join(REPOSITORY, path), join(program, path), { recursive: true });
+  }
+  symlinkSync(join(REPOSITORY, "node_modules"), join(program, "node_modules"));
+  writeFileSync(join(program, "src/hash.ts"), `${readFileSync(join(program, "src/hash.ts"), "utf8")}// Another build.\n`);
+  const other = {
+    verify: (await import(join(program, "src/verify.ts"))).verify as typeof verify,
+    reproduce: (await import(join(program, "src/reproduce.ts"))).reproduce as typeof reproduce,
+  };
+  const { lockPath, host, workDir, configPath } = options;
+  const repeat = { lockPath, host, workDir, configPath: configPath!, openCapabilities: ALL_CAPABILITIES, runner: standIn() };
+  const toolchain = { result: "undecided", differences: [item(null, "toolchain")] };
+  const builds = [{ verify, reproduce }, other];
+  for (const [i, build] of builds.entries()) {
+    const bundle = at(`out/${i}`);
+    const { output } = await build.verify({ ...options, out: bundle });
+    assert.equal(output.status, "PROVED", JSON.stringify(output));
+    assert.deepEqual((await build.reproduce({ ...repeat, bundle })).output, { result: "match", differences: [] }, `build ${i}`);
+    assert.deepEqual((await builds[1 - i]!.reproduce({ ...repeat, bundle })).output, toolchain, `from build ${i}`);
+  }
+
+  // A receipt without the digest, as an older build wrote it, or with another one: it is read, and never a match.
+  const bundle = at("out/0");
+  const { codeDigest } = JSON.parse(readFileSync(join(bundle, "receipt.json"), "utf8")).toolchain;
+  for (const forged of [undefined, "0".repeat(64)]) {
+    rewrite(bundle, (receipt) => (receipt.toolchain.codeDigest = forged));
+    assert.deepEqual((await reproduce({ ...repeat, bundle })).output, toolchain, String(forged));
+  }
+  rewrite(bundle, (receipt) => (receipt.toolchain.codeDigest = codeDigest));
+  assert.deepEqual((await reproduce({ ...repeat, bundle })).output, { result: "match", differences: [] });
 });

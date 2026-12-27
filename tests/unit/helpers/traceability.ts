@@ -45,7 +45,7 @@ const literally = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
  * has to be a rule, a number, or a string or key of the file. Only a run shows that the test exists:
  * tests/record.ts asks for that.
  */
-function names(source: string, rules: string[], name: string): boolean {
+export function testNameExists(source: string, rules: string[], name: string): boolean {
   const written = (value: string) =>
     rules.includes(value) || /^\d*$/.test(value) ||
     new RegExp(`(['"])${literally(value)}\\1`).test(source) ||
@@ -87,7 +87,7 @@ export function problems({ traceability, spec, design, rules, cases }: Inputs): 
     for (const { file, test } of tests) {
       const text = source(file);
       if (text === null) found.push(`${of}: no test file ${file}`);
-      else if (!names(text, rules, test)) found.push(`${of}: no test "${test}" in ${file}`);
+      else if (!testNameExists(text, rules, test)) found.push(`${of}: no test "${test}" in ${file}`);
     }
   };
   for (const [i, { id, tests, open, ...entry }] of entries.entries()) {

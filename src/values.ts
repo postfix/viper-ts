@@ -16,6 +16,11 @@ export type Nullable = `${ValueType}?`;
 /** The static type of a variable or an expression that is no record; `nullish` is that of `null` and `undefined`. */
 export type ScalarType = ValueType | Nullable | 'nullish';
 
+/** The static type of an array, by that of its elements (doc/viper-ts-m6-design.md). */
+export type ArrayKind = `${ValueType}[]`;
+export const isArray = (type: string): type is ArrayKind => type.endsWith('[]');
+export const elementOf = (type: ArrayKind) => type.slice(0, -2) as ValueType;
+
 export const isNullish = (type: string): type is Nullish => type === 'null' || type === 'undefined';
 export const isTagged = (type: string): boolean => type === 'nullish' || type.endsWith('?');
 /** The base type of a nullable type, or the type itself. */

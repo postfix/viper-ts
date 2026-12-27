@@ -10,14 +10,14 @@
     "test262Commit": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
     "capabilities": {
       "type": "array",
-      "minItems": 11,
-      "maxItems": 11,
+      "minItems": 20,
+      "maxItems": 20,
       "items": {
         "type": "object",
         "additionalProperties": false,
         "required": ["id", "gate"],
         "properties": {
-          "id": { "enum": ["scalar.bool", "scalar.bigint", "scalar.number", "scalar.string", "scalar.tagged", "heap.record", "control.loop", "call.closed", "function.inferred-result", "scalar.math", "module.constant"] },
+          "id": { "enum": ["scalar.bool", "scalar.bigint", "scalar.number", "scalar.string", "scalar.tagged", "heap.record", "control.loop", "call.closed", "function.inferred-result", "scalar.math", "module.constant", "function.value", "scalar.number-bits", "scalar.number-shift", "scalar.bigint-bits", "scalar.number-remainder", "scalar.bigint-power", "scalar.builtins", "heap.array", "contract.quantifier"] },
           "gate": { "enum": ["open", "closed"] }
         }
       }
@@ -83,7 +83,7 @@
             "additionalProperties": false,
             "required": ["folders", "files"],
             "properties": {
-              "folders": { "$ref": "#/definitions/names" },
+              "folders": { "description": "Empty when the rule defines custom contract syntax outside ECMAScript", "type": "array", "items": { "type": "string" } },
               "files": { "description": "Used by a case; empty when no file of the folders applies", "type": "array", "items": { "type": "string" } }
             }
           }

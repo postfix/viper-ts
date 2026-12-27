@@ -175,7 +175,15 @@
     },
     {
       "id": "R-SRC-04",
-      "rules": ["constant-bigint", "constant-boolean", "constant-number", "constant-string", "constant-null", "constant-undefined"],
+      "rules": [
+        "constant-bigint",
+        "constant-boolean",
+        "constant-number",
+        "constant-string",
+        "constant-null",
+        "constant-undefined",
+        "function-value"
+      ],
       "cases": [
         "reject-await",
         "reject-replaced-in-function",
@@ -321,6 +329,14 @@
         {
           "file": "tests/unit/reproduce.test.ts",
           "test": "a receipt whose constant is not at its place in the saved source is corrupt, also with its digest"
+        },
+        {
+          "file": "tests/backend/control-faults.test.ts",
+          "test": "an exported function value is the function proved at its call site"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "function-value-neighbor"
         }
       ]
     },
@@ -339,7 +355,10 @@
         "reject-heap-conflict",
         "reject-heap-getter",
         "reject-heap-proto",
-        "reject-clause-call"
+        "reject-clause-call",
+        "unsupported-typed-array",
+        "unsupported-array-result",
+        "unsupported-mixed-elements"
       ],
       "tests": [
         {
@@ -378,12 +397,47 @@
     },
     {
       "id": "R-CON-02",
-      "rules": [],
+      "rules": [
+        "forall",
+        "exists"
+      ],
       "cases": [
         "reject-vacuous",
         "reject-number-vacuous",
         "reject-heap-vacuous",
-        "open-undecided-precondition"
+        "open-undecided-precondition",
+        "bad-clause-tagged-compare",
+        "true-empty-range",
+        "false-empty-exists",
+        "false-past-end-requires",
+        "false-past-end-witness",
+        "false-quantified-past-end",
+        "true-nonempty-range",
+        "true-nonempty-exists",
+        "false-forall-first-element",
+        "true-fill",
+        "false-fill",
+        "false-search",
+        "true-max",
+        "false-max",
+        "true-search",
+        "true-sorted-check",
+        "false-sorted-check",
+        "false-sorted-nan",
+        "true-equal",
+        "true-add-one",
+        "false-add-one-alias",
+        "false-insertion-sort",
+        "true-swap",
+        "true-quantified-call",
+        "false-swap",
+        "reject-quantifier-element-in-bound",
+        "reject-quantifier-nonboolean-condition",
+        "reject-quantifier-not-array-index-use",
+        "reject-quantifier-reused-nested-binder",
+        "reject-quantifier-unsupported-offset-access",
+        "reject-quantifier-wrong-arity",
+        "true-insertion-sort"
       ],
       "tests": [
         {
@@ -489,6 +543,38 @@
         {
           "file": "tests/unit/input.test.ts",
           "test": "each fault of an input is named"
+        },
+        {
+          "file": "tests/backend/quantifiers.test.ts",
+          "test": "wrong quantifier translations reject the contract they change"
+        },
+        {
+          "file": "tests/corpus/quantifier-node.test.ts",
+          "test": "Node agrees with forall and exists clauses on dense bigint arrays of lengths zero through three"
+        },
+        {
+          "file": "tests/corpus/quantifier-node.test.ts",
+          "test": "empty, out-of-bounds, and rejected preconditions remain distinct from false"
+        },
+        {
+          "file": "tests/corpus/quantifier-node.test.ts",
+          "test": "shared and distinct array references preserve the old-value distinction"
+        },
+        {
+          "file": "tests/corpus/quantifier-node.test.ts",
+          "test": "Node agrees with nested forall clauses on NaN and signed-zero arrays"
+        },
+        {
+          "file": "tests/corpus/quantifier-node.test.ts",
+          "test": "Node agrees with quantified old-array clauses for distinct and shared references"
+        },
+        {
+          "file": "tests/unit/quantifiers.test.ts",
+          "test": "the form has a name, two bounds and a condition"
+        },
+        {
+          "file": "tests/unit/quantifiers.test.ts",
+          "test": "a quantifier stands only where a clause reads as it is proved"
         }
       ]
     },
@@ -557,9 +643,30 @@
         "literal-bigint",
         "literal-number",
         "negate",
-        "negate-number"
+        "negate-number",
+        "global-nan",
+        "global-infinity"
       ],
       "cases": [
+        "reject-bit-and-number",
+        "reject-bit-or-number",
+        "reject-bit-xor-number",
+        "reject-bit-not-number",
+        "reject-shift-left-number",
+        "reject-shift-right-number",
+        "reject-shift-right-unsigned-number",
+        "reject-number-remainder",
+        "reject-bit-and-mask",
+        "reject-bit-and-mask-assign",
+        "reject-shift-left-assign",
+        "reject-shift-right-assign",
+        "reject-power-number",
+        "reject-bit-and-assign-number",
+        "reject-bit-or-assign-number",
+        "reject-bit-xor-assign-number",
+        "reject-shift-left-assign-number",
+        "reject-shift-right-assign-number",
+        "reject-shift-right-unsigned-assign-number",
         "reject-number-literal-digits",
         "reject-number-literal-start",
         "reject-number-separator-infinity",
@@ -622,8 +729,8 @@
           "test": "replay confirms violations that need -0 and NaN"
         },
         {
-          "file": "tests/unit/subset.test.ts",
-          "test": "refused number form: x % y"
+          "file": "tests/unit/remainder.test.ts",
+          "test": "% and %= on numbers are accepted under their own rules"
         },
         {
           "file": "tests/unit/subset.test.ts",
@@ -660,6 +767,18 @@
         {
           "file": "tests/backend/math.test.ts",
           "test": "every function and constant of Math has the value of Node, and not another"
+        },
+        {
+          "file": "tests/backend/builtins.test.ts",
+          "test": "Node built-in values reject changed identity and constant translations"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "global-nan-neighbor"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "global-infinity-neighbor"
         }
       ]
     },
@@ -670,8 +789,7 @@
         "remainder"
       ],
       "cases": [
-        "reject-number",
-        "reject-number-remainder"
+        "reject-number"
       ],
       "tests": [
         {
@@ -742,9 +860,25 @@
         "wrap-tagged",
         "narrow",
         "length-string",
-        "add-string"
+        "add-string",
+        "bit-and-number",
+        "bit-or-number",
+        "bit-xor-number",
+        "bit-not-number",
+        "shift-left-number",
+        "shift-right-number",
+        "shift-right-unsigned-number",
+        "bit-not",
+        "bit-and-mask",
+        "shift-left",
+        "shift-right",
+        "remainder-number",
+        "power",
+        "equal-array",
+        "not-equal-array"
       ],
       "cases": [
+        "true-number-remainder-by-zero",
         "reject-number-condition",
         "reject-number-nan-name",
         "true-string-flow",
@@ -830,6 +964,114 @@
         {
           "file": "tests/unit/receipt.test.ts",
           "test": "each assumption has its source and origin, and the claim is conditional on external callers"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "bit-and-number-neighbor"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "bit-or-number-neighbor"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "bit-xor-number-neighbor"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "bit-not-number-neighbor"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "shift-left-number-neighbor"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "shift-right-number-neighbor"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "shift-right-unsigned-number-neighbor"
+        },
+        {
+          "file": "tests/backend/operators-bigint.test.ts",
+          "test": "Silicon proves what Node computes for each form on bigint, and rejects the next value"
+        },
+        {
+          "file": "tests/backend/operators-bigint.test.ts",
+          "test": "each bigint bit and shift rule rejects a wrong emitted translation"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "bit-not-neighbor"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "bit-and-mask-neighbor"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "shift-left-neighbor"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "shift-right-neighbor"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "remainder-number-neighbor"
+        },
+        {
+          "file": "tests/backend/operators-power.test.ts",
+          "test": "Node bigint power and power assignment reject a changed square translation"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "power-neighbor"
+        },
+        {
+          "file": "tests/backend/arrays.test.ts",
+          "test": "array rules match Node and Silicon rejects each wrong emitted translation"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "equal-array-neighbor"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "not-equal-array-neighbor"
+        },
+        {
+          "file": "tests/backend/operator-values.test.ts",
+          "test": "bit-and-number: Node's value is proved, and a wrong value and a wrong rule are rejected"
+        },
+        {
+          "file": "tests/backend/operator-values.test.ts",
+          "test": "bit-or-number: Node's value is proved, and a wrong value and a wrong rule are rejected"
+        },
+        {
+          "file": "tests/backend/operator-values.test.ts",
+          "test": "bit-xor-number: Node's value is proved, and a wrong value and a wrong rule are rejected"
+        },
+        {
+          "file": "tests/backend/operator-values.test.ts",
+          "test": "bit-not-number: Node's value is proved, and a wrong value and a wrong rule are rejected"
+        },
+        {
+          "file": "tests/backend/operator-values.test.ts",
+          "test": "shift-left-number: Node's value is proved, and a wrong value and a wrong rule are rejected"
+        },
+        {
+          "file": "tests/backend/operator-values.test.ts",
+          "test": "shift-right-number: Node's value is proved, and a wrong value and a wrong rule are rejected"
+        },
+        {
+          "file": "tests/backend/operator-values.test.ts",
+          "test": "shift-right-unsigned-number: Node's value is proved, and a wrong value and a wrong rule are rejected"
+        },
+        {
+          "file": "tests/backend/operator-values.test.ts",
+          "test": "remainder-number: Node's value is proved, and a wrong value and a wrong rule are rejected"
         }
       ]
     },
@@ -859,7 +1101,19 @@
         "or-assign",
         "conditional-string",
         "conditional-tagged",
-        "add-assign-string"
+        "add-assign-string",
+        "bit-and-assign-number",
+        "bit-or-assign-number",
+        "bit-xor-assign-number",
+        "shift-left-assign-number",
+        "shift-right-assign-number",
+        "shift-right-unsigned-assign-number",
+        "bit-and-mask-assign",
+        "shift-left-assign",
+        "shift-right-assign",
+        "remainder-assign-number",
+        "power-assign",
+        "conditional-array"
       ],
       "cases": [
         "reject-heap-compound",
@@ -882,7 +1136,12 @@
         "reject-heap-spread",
         "reject-heap-computed-name",
         "reject-heap-element-access",
-        "reject-heap-condition"
+        "reject-heap-condition",
+        "unsupported-push",
+        "unsupported-hole",
+        "unsupported-length-write",
+        "unsupported-for-of",
+        "unsupported-spread"
       ],
       "tests": [
         {
@@ -976,6 +1235,98 @@
         {
           "file": "tests/unit/lower.test.ts",
           "test": "variables are numbered in source order, and shadowed names stay separate"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "bit-and-assign-number-neighbor"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "bit-or-assign-number-neighbor"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "bit-xor-assign-number-neighbor"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "shift-left-assign-number-neighbor"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "shift-right-assign-number-neighbor"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "shift-right-unsigned-assign-number-neighbor"
+        },
+        {
+          "file": "tests/backend/operators-bigint.test.ts",
+          "test": "Silicon proves what Node computes for each form on bigint, and rejects the next value"
+        },
+        {
+          "file": "tests/backend/operators-bigint.test.ts",
+          "test": "each bigint bit and shift rule rejects a wrong emitted translation"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "bit-and-mask-assign-neighbor"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "shift-left-assign-neighbor"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "shift-right-assign-neighbor"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "remainder-assign-number-neighbor"
+        },
+        {
+          "file": "tests/backend/operators-power.test.ts",
+          "test": "Node bigint power and power assignment reject a changed square translation"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "power-assign-neighbor"
+        },
+        {
+          "file": "tests/backend/arrays.test.ts",
+          "test": "array rules match Node and Silicon rejects each wrong emitted translation"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "conditional-array-neighbor"
+        },
+        {
+          "file": "tests/backend/operator-values.test.ts",
+          "test": "bit-and-number: Node's value is proved, and a wrong value and a wrong rule are rejected"
+        },
+        {
+          "file": "tests/backend/operator-values.test.ts",
+          "test": "bit-or-number: Node's value is proved, and a wrong value and a wrong rule are rejected"
+        },
+        {
+          "file": "tests/backend/operator-values.test.ts",
+          "test": "bit-xor-number: Node's value is proved, and a wrong value and a wrong rule are rejected"
+        },
+        {
+          "file": "tests/backend/operator-values.test.ts",
+          "test": "shift-left-number: Node's value is proved, and a wrong value and a wrong rule are rejected"
+        },
+        {
+          "file": "tests/backend/operator-values.test.ts",
+          "test": "shift-right-number: Node's value is proved, and a wrong value and a wrong rule are rejected"
+        },
+        {
+          "file": "tests/backend/operator-values.test.ts",
+          "test": "shift-right-unsigned-number: Node's value is proved, and a wrong value and a wrong rule are rejected"
+        },
+        {
+          "file": "tests/backend/operator-values.test.ts",
+          "test": "remainder-number: Node's value is proved, and a wrong value and a wrong rule are rejected"
         }
       ]
     },
@@ -1002,7 +1353,9 @@
         "inferred-result-bigint",
         "inferred-result-boolean",
         "inferred-result-number",
-        "inferred-result-string"
+        "inferred-result-string",
+        "declare-array",
+        "assign-array"
       ],
       "cases": [
         "reject-missing-return",
@@ -1060,6 +1413,18 @@
         {
           "file": "tests/unit/inferred-result.test.ts",
           "test": "while the gate is closed, a result type has to be written"
+        },
+        {
+          "file": "tests/backend/arrays.test.ts",
+          "test": "array rules match Node and Silicon rejects each wrong emitted translation"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "declare-array-neighbor"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "assign-array-neighbor"
         }
       ]
     },
@@ -1091,7 +1456,8 @@
         "reject-invariant-result",
         "reject-invariant-old-local",
         "reject-invariant-inner-name",
-        "reject-invariant-later-name"
+        "reject-invariant-later-name",
+        "true-insertion-sort"
       ],
       "tests": [
         {
@@ -1164,7 +1530,20 @@
         "math-sign-number",
         "math-max-number",
         "math-min-number",
-        "math-constant-number"
+        "math-constant-number",
+        "default-import",
+        "number-is-nan",
+        "number-is-finite",
+        "number-is-integer",
+        "number-is-safe-integer",
+        "number-max-safe-integer",
+        "object-is-bigint",
+        "object-is-boolean",
+        "object-is-number",
+        "object-is-record",
+        "object-is-string",
+        "object-is-tagged",
+        "argument-array"
       ],
       "cases": [
         "reject-call",
@@ -1175,6 +1554,7 @@
         "reject-call-declare",
         "reject-call-overload",
         "reject-call-default-import",
+        "reject-call-function-value-runs",
         "reject-call-export-star",
         "reject-call-paths",
         "reject-call-root-dirs",
@@ -1246,6 +1626,94 @@
         {
           "file": "tests/unit/inferred-result.test.ts",
           "test": "a caller has the inferred result of its callee"
+        },
+        {
+          "file": "tests/backend/control-faults.test.ts",
+          "test": "a default import is the function proved at its call site"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "default-import-neighbor"
+        },
+        {
+          "file": "tests/backend/builtins.test.ts",
+          "test": "every built-in of Number and Object has the value of Node, and not another"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "number-is-nan-neighbor"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "number-is-finite-neighbor"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "number-is-integer-neighbor"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "number-is-safe-integer-neighbor"
+        },
+        {
+          "file": "tests/backend/builtins.test.ts",
+          "test": "Node built-in values reject changed identity and constant translations"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "number-max-safe-integer-neighbor"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "object-is-bigint-neighbor"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "object-is-boolean-neighbor"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "object-is-number-neighbor"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "object-is-record-neighbor"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "object-is-string-neighbor"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "object-is-tagged-neighbor"
+        },
+        {
+          "file": "tests/backend/arrays.test.ts",
+          "test": "array rules match Node and Silicon rejects each wrong emitted translation"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "argument-array-neighbor"
+        },
+        {
+          "file": "tests/backend/builtins.test.ts",
+          "test": "Silicon rejects isNaN as the test of infinity"
+        },
+        {
+          "file": "tests/backend/builtins.test.ts",
+          "test": "Silicon rejects isFinite that takes NaN"
+        },
+        {
+          "file": "tests/backend/builtins.test.ts",
+          "test": "Silicon rejects isInteger without isFinite"
+        },
+        {
+          "file": "tests/backend/builtins.test.ts",
+          "test": "Silicon rejects a safe integer up to 2 ** 53"
+        },
+        {
+          "file": "tests/backend/builtins.test.ts",
+          "test": "Silicon rejects Object.is as the equality of the numbers"
         }
       ]
     },
@@ -1261,7 +1729,16 @@
         "read-field-string",
         "write-field-string",
         "read-field-tagged",
-        "write-field-tagged"
+        "write-field-tagged",
+        "array-length",
+        "read-element",
+        "read-element-boolean",
+        "read-element-number",
+        "read-element-string",
+        "write-element",
+        "write-element-boolean",
+        "write-element-number",
+        "write-element-string"
       ],
       "cases": [
         "reject-heap-readonly-write"
@@ -1318,6 +1795,46 @@
         {
           "file": "tests/unit/receipt.test.ts",
           "test": "the assumptions about records, and those about a target without one as they were"
+        },
+        {
+          "file": "tests/backend/arrays.test.ts",
+          "test": "array rules match Node and Silicon rejects each wrong emitted translation"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "array-length-neighbor"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "read-element-neighbor"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "read-element-boolean-neighbor"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "read-element-number-neighbor"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "read-element-string-neighbor"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "write-element-neighbor"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "write-element-boolean-neighbor"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "write-element-number-neighbor"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "write-element-string-neighbor"
         }
       ]
     },
@@ -1329,7 +1846,12 @@
         "initial-field-boolean",
         "initial-field-number",
         "initial-field-string",
-        "initial-field-tagged"
+        "initial-field-tagged",
+        "allocate-array",
+        "initial-element",
+        "initial-element-boolean",
+        "initial-element-number",
+        "initial-element-string"
       ],
       "cases": [
         "reject-heap-returned",
@@ -1373,6 +1895,30 @@
         {
           "file": "tests/unit/emit.test.ts",
           "test": "no program has a construct with which Silicon could report a false success"
+        },
+        {
+          "file": "tests/backend/arrays.test.ts",
+          "test": "array rules match Node and Silicon rejects each wrong emitted translation"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "allocate-array-neighbor"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "initial-element-neighbor"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "initial-element-boolean-neighbor"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "initial-element-number-neighbor"
+        },
+        {
+          "file": "tests/unit/subset.test.ts",
+          "test": "initial-element-string-neighbor"
         }
       ]
     },

@@ -97,7 +97,8 @@ test('literals that are no constants keep the message of an unknown name', LIMIT
     assert.ok(got.rejections.some(([, m]) => m === unknown[0]![1]), JSON.stringify(got.rejections));
     assert.ok(!got.rejections.some(([, m]) => /literal|constant|object|runs/.test(m!)), JSON.stringify(got.rejections));
   }
-  assert.deepEqual((await found(t, reads('', 'NaN', 'number'))).rejections, unsupported('NaN is not a parameter or local variable'));
+  // The global value NaN is a built-in, not such a name; builtins.test.ts has the closed gate.
+  assert.deepEqual((await found(t, reads('', 'NaN', 'number'))).rejections, []);
 });
 
 test('without the option for constants a constant is an unknown name', LIMIT, async (t) => {
@@ -121,7 +122,7 @@ const RUNS: Record<string, string> = {
   'a call': 'export function g(): void {}\ng();',
   'an early call of the reader': 'export const early = f();',
   'a computed constant': 'const M = 1n + 1n;',
-  'a function held by a constant': 'const g = () => 1n;',
+  'an async function held by a constant': 'const g = async () => 1n;',
   'a let': 'let m = 1n;',
   'a class': 'class C {}',
   'an enum': 'enum E { a }',
@@ -291,6 +292,7 @@ for (const [name, [source, files, message]] of Object.entries(NOT_IMPORTED)) {
 test('the other forms of import keep the message of an unknown name', LIMIT, async (t) => {
   const forms: [string, Record<string, string>, string][] = [
     ["import N from './k.js';", { 'src/k.ts': 'const N = 5n;\nexport default N;' }, 'N'],
+    ["import N from './k.js';", { 'src/k.ts': 'const N = 5n;\nexport { N as default };' }, 'N'],
     ["import { N } from './k.js';", { 'src/k.ts': "export * from './r.js';", 'src/r.ts': K }, 'N'],
     ["import * as ns from './k.js';", { 'src/k.ts': K }, 'ns.N'],
     ["import { N } from './k.js';", { 'src/k.ts': 'export declare const N: bigint;' }, 'N'],
@@ -388,7 +390,8 @@ test('the inputs of the witness search have the values of the constants', LIMIT,
   const source = `import { TAG } from './k.js';
 const BODY = -37n, ASKED = 4100n, ENSURED = 512.25;
 export function f(x: bigint, y: number, s: string): bigint { return s === TAG && y > 0 ? BODY : x; }`;
-  const got = await judged(t, source, { requires: ['x < ASKED'], ensures: ['y === ENSURED'] },
+  // The clause reads two parameters, so no value is taken out of a list by it.
+  const got = await judged(t, source, { requires: ['x < ASKED || y !== y'], ensures: ['y === ENSURED'] },
     { 'src/k.ts': "export const TAG = 'tagged';" });
   assert.deepEqual(got.said, []);
   const inputs = [...candidates(got.fn!)].map((input) => input.arguments);

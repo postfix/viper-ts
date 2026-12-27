@@ -10,6 +10,7 @@ import {
   type PrefixUnaryExpression, type PropertyAssignment, type ShorthandPropertyAssignment, type SourceFile,
   type SpreadElement, type StringLiteral, type VariableDeclarationList, type VariableStatement,
 } from 'typescript/ast';
+import { nameOf, statementOf, type FunctionNode } from './functions.ts';
 import type { ProjectTarget } from './project.ts';
 
 export interface Replacement {
@@ -254,6 +255,11 @@ function factsOf(file: SourceFile): FileFacts {
         for (const specifier of (exportClause as NamedExports).elements) found.exported.set(specifier.name.text, specifier);
       }
     } else if (hasModifier(statement, SyntaxKind.ExportKeyword) && !isDeclared(statement)) {
+      // A default export is exported as `default`, not under its own name, which another export can have.
+      if (hasModifier(statement, SyntaxKind.DefaultKeyword)) {
+        found.exported.set('default', statement);
+        continue;
+      }
       const names = new Set<string>();
       if (statement.kind === SyntaxKind.VariableStatement) {
         for (const declaration of (statement as VariableStatement).declarationList.declarations) namesIn(declaration, names);
@@ -361,10 +367,13 @@ function at(file: SourceFile, node: Node): { where: string; range: Replacement['
  * Call inside OpenProject.analyze().
  */
 export async function replacements(
-  fn: FunctionDeclaration, checker: Checker, target: Loader & Pick<ProjectTarget, 'runsAsScript'>,
+  fn: FunctionNode, checker: Checker, target: Loader & Pick<ProjectTarget, 'runsAsScript'>,
 ): Promise<Replacement[]> {
   const file = fn.getSourceFile();
-  const name = fn.name!.text;
+  const named = nameOf(fn);
+  const name = named.text;
+  // The function's own `export`: on the declaration, or on the statement of its constant.
+  const own_ = statementOf(fn);
   const found: Replacement[] = [];
   const refuse = (node: Node, message: (where: string) => string) => {
     const { where, range } = at(file, node);
@@ -374,14 +383,14 @@ export async function replacements(
   // As CommonJS a script gives its callers what it wants through `module.exports`, `this` or `require`, and as a
   // classic script it shares its functions with every other script.
   if (target.runsAsScript) {
-    refuse(fn.name!, () =>
+    refuse(named, () =>
       `the compiled file has no import and no export, so it runs as a script, where ${name} can be replaced; export the function`);
     return found;
   }
   const facts = factsOf(file);
   // The compiler is asked only for a file that has something to judge.
   let asked: Promise<number> | undefined;
-  const own = () => (asked ??= checker.getSymbolAtLocation(fn.name!).then((symbol) => symbol!.id));
+  const own = () => (asked ??= checker.getSymbolAtLocation(named).then((symbol) => symbol!.id));
 
   const assigned = facts.writes.get(name)?.filter(reachesTopLevel).sort((a, b) => a.pos - b.pos)[0];
   if (assigned) refuse(assigned, (where) => `${name} is assigned at ${where}, so a call can run another function`);
@@ -394,8 +403,8 @@ export async function replacements(
   // every symbol there that is not the function counts.
   for (const exported of new Set([name, 'then', 'module.exports'])) {
     const node = facts.exported.get(exported) ?? facts.star;
-    // The function's own `export` is the function.
-    if (!node || node.pos === fn.pos) continue;
+    // The function's own `export` is the function under its own name only: one statement can export other names.
+    if (!node || (exported === name && node.pos === own_.pos)) continue;
     if (!facts.star && node.kind === SyntaxKind.ExportSpecifier && (node as ExportSpecifier).isTypeOnly) continue;
     let symbol = (await exportsOf(file, checker)).get(exported);
     if (!symbol) continue;

@@ -1,0 +1,57 @@
+{
+  "schemaVersion": 2,
+  "targets": [
+    {
+      "file": "src.ts",
+      "symbol": "fill",
+      "requires": [],
+      "ensures": [
+        "forall(i, 0, a.length, a[i] === v)"
+      ],
+      "effects": [
+        {
+          "root": "a",
+          "elements": true,
+          "mode": "write"
+        }
+      ],
+      "invariants": [
+        {
+          "loop": {
+            "startByte": 70,
+            "endByte": 119
+          },
+          "clauses": [
+            "i >= 0",
+            "i <= a.length",
+            "forall(k, 0, i, a[k] === v)"
+          ]
+        }
+      ]
+    },
+    {
+      "file": "src.ts",
+      "symbol": "f",
+      "requires": [
+        "a !== b",
+        "forall(i, 0, b.length, b[i] < 10n)"
+      ],
+      "ensures": [
+        "forall(i, 0, b.length, b[i] < 10n)"
+      ],
+      "effects": [
+        {
+          "root": "a",
+          "elements": true,
+          "mode": "write"
+        },
+        {
+          "root": "b",
+          "elements": true,
+          "mode": "read"
+        }
+      ],
+      "invariants": []
+    }
+  ]
+}

@@ -13,7 +13,7 @@ import { test, type TestContext } from "node:test";
 import { loadSchema } from "../../src/json.ts";
 import {
   checkContainerEngine, checkEnv as check, checkPlatform, checkTools, containerEnvironment, hostConfigPath, installedPrograms,
-  loadHostConfig, loadLockFile, LOCK_PATH, requireTools, toolchainUsed, typescriptDigest,
+  codeDigest, loadHostConfig, loadLockFile, LOCK_PATH, requireTools, toolchainUsed, typescriptDigest,
 } from "../../src/toolchain.ts";
 import { probeCompiler } from "../../src/compiler-probe.ts";
 import { probeReplay } from "../../src/evidence/container.ts";
@@ -603,6 +603,29 @@ for (const [cgroup, name] of [["none", "is not ready"], ["group", "is ready"]] a
   });
 }
 
+test("codeDigest is of the modules and the schemas, wherever they are, and of nothing else there", async (t) => {
+  const s = installation(t);
+  const files = { "dist/toolchain.js": "a", "dist/evidence/harness.mjs": "b", "schemas/receipt.schema.json": "{}" };
+  for (const copy of ["one", "two"]) for (const [path, text] of Object.entries(files)) s.write(`${copy}/${path}`, text);
+  const of = (copy: string) => codeDigest(pathToFileURL(s.at(`${copy}/dist/toolchain.js`)));
+  const first = await of("one");
+  assert.match(first, /^[0-9a-f]{64}$/);
+  assert.equal(await of("two"), first);
+  for (const path of ["dist/.toolchain.js.swp", "dist/notes.md", "schemas/notes.txt", "tests/a.test.ts", "doc/design.md"]) s.write(`two/${path}`, "x");
+  assert.equal(await of("two"), first);
+  // They are not read: neither a file that cannot be, nor the link that an editor makes beside an open module.
+  chmodSync(s.write("two/dist/secret.txt", "x"), 0);
+  symlinkSync("user@computer.1", s.at("two/dist/.#toolchain.js"));
+  assert.equal(await of("two"), first);
+  // A change of any of the three, and a module more.
+  const seen = new Set([first]);
+  for (const path of [...Object.keys(files), "dist/more.ts"]) {
+    s.write(`two/${path}`, "changed");
+    seen.add(await of("two"));
+  }
+  assert.equal(seen.size, 5);
+});
+
 test("toolchainUsed records the tools that were reached, in the form of its schema", async (t) => {
   const s = installation(t);
   const validate = loadSchema("toolchain-used");
@@ -615,6 +638,7 @@ test("toolchainUsed records the tools that were reached, in the form of its sche
     tools: await checkTools(s.lock, s.config, s.installed),
     engine: { name: "podman", version: "5.4.2", path: "/usr/bin/podman", env: { HOME: "/h" } },
     semanticsDigest: HEX,
+    codeDigest: HEX,
   });
   const { url: _, ...runner } = s.lock.tools.runner!;
   assert.deepEqual(full, {
@@ -630,6 +654,7 @@ test("toolchainUsed records the tools that were reached, in the form of its sche
     replayImage: s.lock.replayImage,
     containerEngine: { name: "podman", version: "5.4.2" },
     semanticsDigest: HEX,
+    codeDigest: HEX,
   });
   assert.equal(validate(full), null);
   assert.equal(validate(toolchainUsed({})), null);

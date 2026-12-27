@@ -14,10 +14,34 @@ export function integralConstant(e: Expression): bigint | undefined {
   return found === undefined ? undefined : -found;
 }
 
+/** `.length` of a string or of an array. */
+export const isLength = (e: Expression): e is Extract<Expression, { kind: 'length' | 'array-length' }> =>
+  e.kind === 'length' || e.kind === 'array-length';
+
 /** Whether `e` compares a length with a length or with an integral constant. */
 export function comparesLengths(e: Expression): boolean {
   if (e.kind !== 'binary' || !COMPARISONS.has(e.operator)) return false;
   const sides = [e.left, e.right];
-  return sides.some((side) => side.kind === 'length')
-    && sides.every((side) => side.kind === 'length' || integralConstant(side) !== undefined);
+  return sides.some(isLength) && sides.every((side) => isLength(side) || integralConstant(side) !== undefined);
+}
+
+/**
+ * The constants that `e` compares with the length of an array and that can be one: no other fact says which
+ * number such a length is (M6 design "Indexes"). Each once.
+ */
+export function lengthConstants(e: Expression): bigint[] {
+  const found = new Set<bigint>();
+  const walk = (node: unknown): void => {
+    if (typeof node !== 'object' || node === null) return;
+    const one = node as Expression;
+    if (one.kind === 'binary' && comparesLengths(one) && [one.left, one.right].some((side) => side.kind === 'array-length')) {
+      for (const side of [one.left, one.right]) {
+        const value = integralConstant(side);
+        if (value !== undefined && value >= 0n && value <= 4294967295n) found.add(value);
+      }
+    }
+    Object.values(node).forEach(walk);
+  };
+  walk(e);
+  return [...found];
 }

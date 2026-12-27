@@ -2,7 +2,12 @@
 // result and the changed one the wrong result, which shows that the program detects the fault (M4 design
 // "Backend tests").
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import type { RunnerRun } from '../../src/backend/runner.ts';
 import { emitProgram } from '../../src/silver/emit.ts';
 import { judgeProof } from '../../src/silver/obligations.ts';
@@ -150,6 +155,67 @@ test('a call bound to a function of the same name in another file proves a false
   assert.deepEqual(await prove(right.text, right.obligations), ['postcondition ensures[0]']);
   const wrong = await emitted(files, contracts('b.ts:step'));
   assert.deepEqual(await prove(wrong.text, wrong.obligations), []);
+});
+
+function retarget(text: string, from: string, to: string): string {
+  const call = text.match(new RegExp(`(m\\d+_${from})(\\(v\\d+_x\\))`));
+  const binding = text.match(new RegExp(`m\\d+_${to}(?=\\()`))?.[0];
+  assert.ok(call, `call to ${from} not in\n${text}`);
+  assert.ok(binding, `binding for ${to} not in\n${text}`);
+  return replace(text, call[0], `${binding}${call[2]}`);
+}
+
+async function runSource(source: Source): Promise<bigint> {
+  const files = typeof source === 'string' ? { 'a.ts': source } : source;
+  const dir = mkdtempSync(join(tmpdir(), 'viper-ts-control-source-'));
+  try {
+    writeFileSync(join(dir, 'package.json'), '{"type":"module"}');
+    for (const [name, text] of Object.entries(files)) {
+      writeFileSync(join(dir, name.replace(/\.ts$/, '.js')), stripTypeScriptTypes(text, { mode: 'strip', sourceUrl: name }));
+    }
+    const entry = typeof source === 'string' ? 'a.js' : 'b.js';
+    const module = await import(pathToFileURL(join(dir, entry)).href) as { f(x: bigint): bigint };
+    return module.f(0n);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+async function functionValueBinding(source: Source, contracts: Controlled[]): Promise<void> {
+  const { fn, text, obligations } = await emitted(source, contracts);
+  assert.equal(textProblem(text, fn), undefined);
+  assert.equal(await runSource(source), -1n);
+  assert.deepEqual(await prove(text, obligations), []);
+  assert.deepEqual(await prove(retarget(text, 'step', 'other'), obligations), ['postcondition ensures[0]']);
+}
+
+test('an exported function value is the function proved at its call site', LIMIT, async () => {
+  await functionValueBinding(
+    'export const step = (x: bigint): bigint => x + 1n;\n' +
+      'export function other(x: bigint): bigint { return x + 2n; }\n' +
+      'export function f(x: bigint): bigint { return step(x) - other(x); }',
+    [
+      { symbol: 'step', ensures: ['result === x + 1n'] },
+      { symbol: 'other', ensures: ['result === x + 2n'] },
+      { symbol: 'f', ensures: ['result === -1n'] },
+    ],
+  );
+});
+
+test('a default import is the function proved at its call site', LIMIT, async () => {
+  await functionValueBinding(
+    {
+      'a.ts': 'export default function step(x: bigint): bigint { return x + 1n; }',
+      'b.ts': "import step from './a.js';\n" +
+        'function other(x: bigint): bigint { return x + 2n; }\n' +
+        'export function f(x: bigint): bigint { return step(x) - other(x); }',
+    },
+    [
+      { symbol: 'step', file: 'a.ts', ensures: ['result === x + 1n'] },
+      { symbol: 'other', file: 'b.ts', ensures: ['result === x + 2n'] },
+      { symbol: 'f', file: 'b.ts', ensures: ['result === -1n'] },
+    ],
+  );
 });
 
 // b.value is written, and a can be the same object: the result is not the value at entry.

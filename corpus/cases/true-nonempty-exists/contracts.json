@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 2,
+  "targets": [
+    {
+      "file": "src.ts",
+      "symbol": "f",
+      "requires": [
+        "a.length === 1 && a[0] === 7n"
+      ],
+      "ensures": [
+        "exists(i, 0, a.length, a[i] === 7n)"
+      ],
+      "effects": [
+        {
+          "root": "a",
+          "elements": true,
+          "mode": "read"
+        }
+      ],
+      "invariants": []
+    }
+  ]
+}

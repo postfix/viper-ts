@@ -46,7 +46,7 @@
           "heap": { "$ref": "#/definitions/heap" },
           "accesses": { "$ref": "#/definitions/accesses" },
           "agree": { "type": "boolean" },
-          "violates": { "type": ["string", "null"], "pattern": "^((requires|ensures)\\[(0|[1-9][0-9]*)\\]|division-by-zero|undeclared-access)$" },
+          "violates": { "type": ["string", "null"], "pattern": "^((requires|ensures)\\[(0|[1-9][0-9]*)\\]|division-by-zero|negative-exponent|undeclared-access)$" },
           "pastLimit": { "const": true }
         },
         "oneOf": [{ "required": ["returned"] }, { "required": ["threw"] }, { "required": ["noResult"] }],
@@ -107,16 +107,39 @@
         }
       }
     },
+    "arrayObject": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "elements"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^o(0|[1-9][0-9]{0,3})$" },
+        "elements": { "type": "array", "items": { "$ref": "#/definitions/value" } }
+      }
+    },
+    "arrayHeap": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "length", "elements"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^o(0|[1-9][0-9]{0,3})$" },
+        "length": { "type": "integer", "minimum": 0, "maximum": 4294967295 },
+        "elements": {
+          "type": "object",
+          "propertyNames": { "type": "string", "pattern": "^(0|[1-9][0-9]{0,9})$" },
+          "additionalProperties": { "$ref": "#/definitions/value" }
+        }
+      }
+    },
     "input": {
       "type": "object",
       "additionalProperties": false,
       "required": ["arguments", "objects"],
       "properties": {
         "arguments": { "type": "array", "items": { "anyOf": [{ "$ref": "#/definitions/value" }, { "$ref": "#/definitions/reference" }] } },
-        "objects": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/object" } }
+        "objects": { "type": "array", "minItems": 1, "items": { "anyOf": [{ "$ref": "#/definitions/object" }, { "$ref": "#/definitions/arrayObject" }] } }
       }
     },
-    "heap": { "type": "array", "items": { "$ref": "#/definitions/object" } },
+    "heap": { "type": "array", "items": { "anyOf": [{ "$ref": "#/definitions/object" }, { "$ref": "#/definitions/arrayHeap" }] } },
     "accesses": {
       "type": "array",
       "items": {

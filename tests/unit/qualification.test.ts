@@ -7,10 +7,12 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { loadSchema } from "../../src/json.ts";
+import type { Rule } from "../../src/lower/lower.ts";
+import { testNameExists } from "./helpers/traceability.ts";
 import { reviewHash, testedHash, treeHashes } from "./helpers/content.ts";
-import { entriesOf, expectedCorpus, inputs, linkedOf, read, REQUIRED_RUNS, ruleDigest, type Inputs } from "./helpers/qualification.ts";
+import { entriesOf, expectedCorpus, inputs, linkedOf, preludeFiles, read, REQUIRED_RUNS, ruleDigest, type Inputs } from "./helpers/qualification.ts";
 
-const CAPABILITIES = ["scalar.bool", "scalar.bigint", "scalar.number", "scalar.string", "scalar.tagged", "heap.record", "control.loop", "call.closed", "function.inferred-result", "scalar.math", "module.constant"];
+const CAPABILITIES = ["scalar.bool", "scalar.bigint", "scalar.number", "scalar.string", "scalar.tagged", "heap.record", "control.loop", "call.closed", "function.inferred-result", "scalar.math", "module.constant", "function.value", "scalar.number-bits", "scalar.number-shift", "scalar.bigint-bits", "scalar.number-remainder", "scalar.bigint-power", "scalar.builtins", "heap.array", "contract.quantifier"];
 const committed = inputs();
 const lock = JSON.parse(read("toolchain.lock.json").toString());
 
@@ -22,6 +24,7 @@ function problems(input: Inputs): string[] {
   const ids = (list: { id: string }[]) => list.map(({ id }) => id).join();
   if (ids(qualification.capabilities) !== CAPABILITIES.join()) found.push("the capabilities are not those of the spec");
   if (ids(qualification.rules) !== ids(rules)) found.push("the entries are not one for each rule, in order");
+  const ruleIds = rules.map(({ id }) => id);
   const listed = rules.filter((rule) => qualification.rules.some(({ id }) => id === rule.id));
   const entries = new Map(entriesOf(input, listed).map((one) => [one.id, one]));
   for (const rule of rules) {
@@ -47,7 +50,7 @@ function problems(input: Inputs): string[] {
     for (const { file, test: name } of [...expected.differential, ...expected.adversarial, ...expected.unsupportedNeighbor]) {
       const source = read(file).toString();
       // A neighbor test is named from a list of the rules.
-      const there = name.endsWith("-neighbor") ? new RegExp(`^\\s*'?${rule.id}'?: `, "m").test(source) : source.includes(name);
+      const there = name.endsWith("-neighbor") ? new RegExp(`^\\s*'?${rule.id}'?: `, "m").test(source) : source.includes(name) || testNameExists(source, ruleIds, name);
       if (!there) found.push(`${rule.id}: ${file} has no test "${name}"`);
     }
   }
@@ -197,4 +200,22 @@ test("the hashes are those of the files that git does not ignore, committed or n
   git("add", "src/deleted.ts");
   rmSync(join(root, "src/deleted.ts"));
   assert.deepEqual(Object.keys(treeHashes(root)).sort(), [...committed, "src/new.ts"].sort());
+});
+
+// A change of the Viper text behind a form is a change of the rule: its digest has the file that holds the text
+// (code review 30-3).
+test("the digest of a rule has the Viper files of its capability, and a helper in no named file is refused", (t) => {
+  const all: Rule[] = ["rules", "rules-closed"].flatMap((file) => JSON.parse(read(`semantics/${file}.json`).toString()).rules);
+  const texts = new Map(all.map((rule) => [rule.id, preludeFiles(rule)]));
+  assert.deepEqual(texts.get("bit-and-number"), ["number.vpr", "bits.vpr"]);
+  assert.deepEqual(texts.get("shift-left-number"), ["number.vpr", "bits.vpr"]);
+  assert.deepEqual(texts.get("remainder-number"), ["number.vpr", "remainder.vpr"]);
+  assert.deepEqual(texts.get("shift-left"), ["bigint-shift.vpr"]);
+  assert.deepEqual(texts.get("power"), ["power.vpr"]);
+  assert.deepEqual(texts.get("bit-not"), []);
+  assert.deepEqual(texts.get("read-element"), ["number.vpr", "string.vpr", "length.vpr", "math.vpr", "array.vpr", "index.vpr", "element.vpr"]);
+  assert.deepEqual(preludeFiles({ ...all.find(({ id }) => id === "power")!, id: "forall", capability: "contract.quantifier" as Rule["capability"], helper: null }), ["quantifier.vpr"]);
+  const rule = all.find(({ id }) => id === "power")!;
+  assert.throws(() => preludeFiles({ ...rule, helper: "js_not_there" }), /js_not_there/);
+  assert.throws(() => preludeFiles({ ...rule, capability: "scalar.not-there" as Rule["capability"] }), /scalar\.not-there/);
 });

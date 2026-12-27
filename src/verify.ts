@@ -17,17 +17,18 @@ import { fitBundle, olderObligations } from "./evidence/fit.ts";
 import { decideConfinement } from "./confine.ts";
 import { probeReplay, replayInContainer, type ReplayRequest, type ReplayResult } from "./evidence/container.ts";
 import type { Input } from "./evidence/input.ts";
-import { explained, explainTarget, exitCode, RECEIPT_VERSION, type Diagnostic, type Receipt, type ReasonCode, type Status, type TargetResult } from "./evidence/receipt.ts";
+import { explained, explainTarget, exitCode, RECEIPT_VERSION, type Diagnostic, type OlderVersion, type Receipt, type ReasonCode, type Status, type TargetResult } from "./evidence/receipt.ts";
 import type { replayTarget } from "./evidence/replay.ts";
 import type { CapabilityId } from "./frontend/capabilities.ts";
 import type { parseClauses } from "./frontend/contracts.ts";
+import type { emitPrecondition, emitProgram } from "./silver/emit.ts";
 import type { ProjectRecord, Saved } from "./frontend/project.ts";
 import { readChecked } from "./frontend/read.ts";
 import { loadSchema, parsePlainJson } from "./json.ts";
 import { onInterrupt, type HostEnvironment } from "./process.ts";
 import { portableMessage, printStack, removeFolderOrName, shortened } from "./terminal.ts";
 import {
-  checkContainerEngine, checkPlatform, checkTools, folderDigest, hostConfigPath, loadHostConfig, loadLockFile,
+  checkContainerEngine, checkPlatform, checkTools, codeDigest, folderDigest, hostConfigPath, loadHostConfig, loadLockFile,
   requireTools, toolchainUsed, type Installed, type ReplayReason, type ToolchainUsed,
 } from "./toolchain.ts";
 
@@ -72,13 +73,15 @@ export interface VerifyOptions {
   runner?: (input: RunnerInput) => Promise<RunnerRun>;
   replay?: typeof replayTarget;
   parse?: typeof parseClauses;
+  /** A stand-in for the lowering to Viper. Only for tests. */
+  emit?: { program: typeof emitProgram; precondition: typeof emitPrecondition };
   skipProjectCompiler?: boolean;
   saved?: Saved;
   // Told when a repeat found the container engine too slow to say its version.
   onSlowEngine?: () => void;
   // Only reproduce sets this, when it repeats a bundle of version 2: the run then writes that version. No
   // caller of the command line can set it.
-  receiptVersion?: 2;
+  receiptVersion?: OlderVersion;
   // By the place of the target in contracts.json.
   recorded?: readonly (Recorded | undefined)[];
 }
@@ -266,19 +269,20 @@ export interface Tools {
 async function checkToolchain(options: VerifyOptions, gathered: Gathered, work: string) {
   checkPlatform();
   const semanticsDigest = await folderDigest(fileURLToPath(new URL("../semantics", import.meta.url)));
-  gathered.toolchain = toolchainUsed({ semanticsDigest });
+  const digests = { semanticsDigest, codeDigest: await codeDigest() };
+  gathered.toolchain = toolchainUsed(digests);
   const lock = loadLockFile(options.lockPath);
-  gathered.toolchain = toolchainUsed({ lock, semanticsDigest });
+  gathered.toolchain = toolchainUsed({ lock, ...digests });
   // A repeat has no project on disk: what this computer has at the sender's project path says nothing about where
   // a tool may be, and the approved roots are those of the receipt. So the checks against a project are of verify only.
   const projectRoot = options.saved ? undefined : projectRootOf(options.projectFile);
   const config = loadHostConfig(options.configPath ?? hostConfigPath(options.host), projectRoot);
   const found = await checkTools(lock, config, options.installed);
-  gathered.toolchain = toolchainUsed({ lock, tools: found, semanticsDigest });
+  gathered.toolchain = toolchainUsed({ lock, tools: found, ...digests });
   requireTools(found);
   // Recorded also when nothing is replayed. It does not affect a proof.
   const answer = await checkContainerEngine(config, options.host);
-  if ("engine" in answer) gathered.toolchain = toolchainUsed({ lock, tools: found, engine: answer.engine, semanticsDigest });
+  if ("engine" in answer) gathered.toolchain = toolchainUsed({ lock, tools: found, engine: answer.engine, ...digests });
   const launcher = found.find((tool) => tool.name === "confine")!;
   // Before anything starts the compiler.
   const { start, ...confinement } =
@@ -365,7 +369,7 @@ async function write(options: VerifyOptions, gathered: Gathered, failure: Failur
     Buffer.byteLength(JSON.stringify({ diagnostics, inputs: record?.inputs, targets: judged.map((one) => explainTarget(one)) }, null, 2));
   // What version 3 adds to the receipt counts in the room of its own that fitBundle gives.
   const older = written(targets.map(({ claim, obligations, ...one }) => ({
-    ...one, ...(claim && { claim: { ...claim, permissionPolicy: undefined } }), obligations: olderObligations(obligations),
+    ...one, ...(claim && { claim: { ...claim, permissionPolicy: undefined, result: undefined } }), obligations: olderObligations(obligations),
   })));
   const added = written(targets) - older;
   const others = older +

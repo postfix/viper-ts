@@ -5,8 +5,17 @@ import { fileListDigest, sha256 } from "../../src/hash.ts";
 import type { RunnerError, RunnerRun, Outcome } from "../../src/backend/runner.ts";
 import { assumptionsOf, PERMISSION_POLICY, explained, obligationsFile, validateReceipt, type NonVacuity, type ReasonCode, type Receipt, type Replay, type Status } from "../../src/evidence/receipt.ts";
 import { decide, readMainProof, readPrecondition, runDecision, statusOf, type Facts, type UnjudgedObligation } from "../../src/decision.ts";
-import type { Input } from "../../src/evidence/input.ts";
+import type { HeapObject, Input } from "../../src/evidence/input.ts";
 import type { ObligationKind } from "../../src/evidence/receipt.ts";
+import { capabilitiesOf, inputTypes, RULE_IDS } from "../../src/frontend/capabilities.ts";
+import type { Parameter } from "../../src/frontend/subset.ts";
+
+// The features of a claim with these rules. A name that is no rule, which a case gives as one that is not
+// enabled, is left out of the claim.
+function featuresOf(names: readonly string[], domain: readonly Parameter[]): string[] {
+  const rules = names.filter((name) => RULE_IDS.has(name));
+  return [...rules, ...capabilitiesOf(rules, inputTypes(domain)).capabilities].sort();
+}
 
 const MEMBERS = ["js_bigint_div", "m_f"];
 const SPAN = { file: "src/f.ts", startByte: 0, endByte: 5, startUtf16: 0, endUtf16: 5 };
@@ -69,6 +78,22 @@ function facts(extra: Partial<Facts> = {}): Facts {
 const is = (got: { status: Status; reasonCode: ReasonCode | null }, status: Status, reasonCode: ReasonCode | null) =>
   assert.deepEqual([got.status, got.reasonCode], [status, reasonCode]);
 const states = (got: { obligations: { state: string }[] }) => got.obligations.map((o) => o.state);
+
+test("only a mapped quantified call-requires site accepts an insufficient-permission error", () => {
+  const call: UnjudgedObligation = {
+    id: "call_requires:0", kind: "call_requires", callee: { index: 0, id: "requires[0]" }, sourceSpan: SPAN,
+    silverSpan: silver(9), origin: "contract", sourceSha256: "a".repeat(64),
+  };
+  const failed = error("assert.failed", 9, { reason: "insufficient.permission" });
+  const site = { id: call.id, kind: "call_requires" as const, silverSpan: call.silverSpan };
+  const quantified = readMainProof({ ...main("verification_failure", [failed]), quantifiedPermissionSites: [site] }, [call]);
+  assert.equal(quantified.failure, null);
+  assert.deepEqual(states(quantified), ["REJECTED"]);
+
+  const plain = readMainProof(main("verification_failure", [failed]), [call]);
+  assert.notEqual(plain.failure, null);
+  assert.deepEqual(states(plain), ["UNKNOWN"]);
+});
 
 test("row 7: PROVED needs a complete success", () => {
   const got = decide(facts());
@@ -210,6 +235,14 @@ test("row 3: a violation found by replay", () => {
   is(decide(facts({ main: main("out_of_memory"), replay: divided })), "VIOLATION", "RUNTIME_ERROR");
 });
 
+test("a negative exponent is a runtime error, and in a clause its check says that the clause has no value", () => {
+  const negative: Replay = { ...broke, concreteOutcome: { threw: { name: "RangeError", message: "undefined must be positive" } }, clauseId: null };
+  is(decide(facts({ ...unsettled(), main: main("verification_failure", [rejected]), replay: negative })), "VIOLATION", "RUNTIME_ERROR");
+  const obligations = [POST, SRC, { ...CLAUSE, id: "contract_exponent:0", kind: "contract_exponent" as const }];
+  const failed = main("verification_failure", [error("application.precondition", 3)]);
+  is(decide(facts({ obligations, main: failed })), "NOT_PROVED", "CONTRACT_NOT_WELL_DEFINED");
+});
+
 test("a returned number that breaks a clause is a violation", () => {
   const nan = { type: "number", value: "7ff8000000000000" } as const;
   const replay: Replay = { ...broke, witness: [nan], concreteOutcome: { returned: nan } };
@@ -257,6 +290,37 @@ test("row 4: rejected obligations", () => {
   for (const status of ["no_violation_found", "unavailable", "failed"] as const) {
     is(decide(facts({ main: main("verification_failure", [rejected]), replay: { status } })), "NOT_PROVED", "OBLIGATION_REJECTED");
   }
+});
+
+test("a quantified invariant permission failure keeps the paired well-formedness classification", () => {
+  const invariant: UnjudgedObligation = {
+    id: "invariant_entry:0", kind: "invariant_entry", clauseId: "invariants[0].clauses[0]",
+    sourceSpan: SPAN, silverSpan: silver(9), origin: "contract", sourceSha256: "a".repeat(64),
+  };
+  const wellFormed: UnjudgedObligation = {
+    id: "well_formed:0", kind: "well_formed", clauseId: invariant.clauseId,
+    sourceSpan: SPAN, silverSpan: silver(9), origin: "contract", sourceSha256: "a".repeat(64),
+  };
+  const permission = error("invariant.not.established", 9, { reason: "insufficient.permission" });
+  const undefinedRead = error("not.wellformed", 9, { reason: "insufficient.permission" });
+  const permissionSite = { id: invariant.id, kind: "invariant_entry" as const, silverSpan: invariant.silverSpan };
+  const got = decide(facts({
+    obligations: [POST, SRC, invariant, wellFormed],
+    main: { ...main("verification_failure", [permission, undefinedRead]), quantifiedPermissionSites: [permissionSite] },
+  }));
+  is(got, "NOT_PROVED", "CONTRACT_NOT_WELL_DEFINED");
+  assert.deepEqual(got.obligations.filter(({ kind }) => kind === "invariant_entry" || kind === "well_formed")
+    .map(({ kind, state }) => [kind, state]), [["invariant_entry", "UNKNOWN"], ["well_formed", "REJECTED"]]);
+
+  const unrelated: UnjudgedObligation = {
+    ...invariant, id: "invariant_kept:0", kind: "invariant_kept", silverSpan: silver(10),
+  };
+  const mixed = decide(facts({
+    obligations: [POST, SRC, invariant, wellFormed, unrelated],
+    main: { ...main("verification_failure", [permission, undefinedRead,
+      error("invariant.not.preserved", 10, { reason: "assertion.false" })]), quantifiedPermissionSites: [permissionSite] },
+  }));
+  is(mixed, "NOT_PROVED", "OBLIGATION_REJECTED");
 });
 
 // M1 design "How a status is chosen": the two reasons with which Z3 says that it stopped looking.
@@ -368,7 +432,7 @@ test("every reason code has the status that the receipt schema gives it", () => 
       count += 1;
     }
   }
-  assert.equal(count, 45);
+  assert.equal(count, 46);
 });
 
 test("the run's status comes from the first target with the highest exit code", () => {
@@ -424,7 +488,7 @@ test("every decision can be written to a receipt", () => {
     ...record, main: unwritten,
     replay: {
       ...undeclared, witness: apart, effect: toSecond,
-      concreteOutcome: { returned: { type: "bigint", value: "0" }, heap: apart.objects, accesses: [toSecond] },
+      concreteOutcome: { returned: { type: "bigint", value: "0" }, heap: apart.objects as HeapObject[], accesses: [toSecond] },
     },
   });
   cases.push({ main: main("verification_failure", [gaveUp("canceled")]), replay: due },
@@ -446,7 +510,7 @@ test("every decision can be written to a receipt", () => {
     const { status, reasonCode, obligations, diagnostics } = decide({ ...given, obligations: [...mapped, ...added],
       added: added.map(({ kind, clauseId, sourceSpan }) => ({ kind, ...(clauseId !== undefined && { clauseId }), sourceSpan })) });
     const receipt: Receipt = {
-      schemaVersion: 3, requestId: "00000000-0000-4000-8000-000000000000", status, reasonCode, diagnostics: [], scope: "targets",
+      schemaVersion: 4, requestId: "00000000-0000-4000-8000-000000000000", status, reasonCode, diagnostics: [], scope: "targets",
       confinement: { mode: "confined", mechanism: "the launcher" },
       inputs: {
         snapshotDigest: fileListDigest([{ path: "src/f.ts", sha256: sha }, { path: "tsconfig.json", sha256: sha }]),
@@ -462,7 +526,7 @@ test("every decision can be written to a receipt", () => {
         target: { relativePath: "src/f.ts", symbol: "f", sourceSha256: sha, utf16Span: { start: 0, end: 1 }, byteSpan: { start: 0, end: 1 } },
         status, reasonCode, diagnostics, obligations,
         claim: {
-          kind: "functional", permissionPolicy: PERMISSION_POLICY, profile: "m3", features: claimed.length > 0 ? ["read-field", "return", "write-field"] : given.rules, inputDomain,
+          kind: "functional", permissionPolicy: PERMISSION_POLICY, profile: "m3", result: { type: "bigint" }, features: featuresOf(claimed.length > 0 ? ["read-field", "return", "write-field"] : given.rules, inputDomain), inputDomain,
           assumptions: assumptionsOf("src/f.ts", inputDomain, [], claimed), conditionalOn: "external-callers",
           preconditions: [], postconditions: [{ id: "ensures[0]", text: "result >= 0n" }], effects: claimed,
         },
@@ -481,6 +545,42 @@ test("every decision can be written to a receipt", () => {
       if (listed.relativePath === "targets/0/obligations.json") listed.sha256 = sha256(obligationsFile(obligations));
     }
     assert.equal(validateReceipt(explained(receipt)), null, `case ${i} ${status} ${reasonCode}`);
+    if (given.replay === broke) {
+      const tagged = structuredClone(explained(receipt));
+      const target = tagged.targets[0]!;
+      const claim = target.claim!;
+      claim.profile = "m5";
+      claim.result = { type: "number", nullable: ["null", "undefined"] };
+      claim.features = [...new Set([
+        ...featuresOf(["return-tagged"], claim.inputDomain), ...capabilitiesOf([], ["number?" as never]).capabilities,
+      ])].sort();
+      claim.postconditions[0]!.text = "result === 1";
+      target.replay!.concreteOutcome = { returned: { type: "number", value: "0000000000000000" } };
+      for (const returned of [
+        { type: "number", value: "0000000000000000" }, { type: "null" }, { type: "undefined" },
+      ] as const) {
+        const allowed = structuredClone(tagged);
+        allowed.targets[0]!.replay!.concreteOutcome = { returned };
+        assert.equal(validateReceipt(allowed), null, `allowed ${returned.type} replay result`);
+      }
+      const mismatched = structuredClone(tagged);
+      mismatched.targets[0]!.replay!.concreteOutcome = { returned: { type: "bigint", value: "0" } };
+      assert.equal(validateReceipt(mismatched), "targets/0: replay's returned value fits claim.result");
+
+      const missingRule = structuredClone(tagged);
+      missingRule.targets[0]!.claim!.features = claim.features.filter((feature) => feature !== "return-tagged");
+      assert.equal(validateReceipt(missingRule), "targets/0: the rules of return in features are not that of claim.result");
+      const conflictingRule = structuredClone(tagged);
+      conflictingRule.targets[0]!.claim!.features = claim.features.map((feature) => feature === "return-tagged" ? "return-number" : feature).sort();
+      assert.equal(validateReceipt(conflictingRule), "targets/0: the rules of return in features are not that of claim.result");
+
+      const legacy = structuredClone(tagged);
+      legacy.schemaVersion = 3;
+      delete legacy.targets[0]!.claim!.result;
+      legacy.artifacts.find(({ relativePath }) => relativePath === "targets/0/obligations.json")!.sha256 =
+        sha256(obligationsFile(legacy.targets[0]!.obligations, 3));
+      assert.equal(validateReceipt(explained(legacy)), null, "version 3 keeps its existing return-rule policy");
+    }
     reached.add(reasonCode);
   }
   // Every reason that decide() gives.
@@ -510,6 +610,30 @@ test("an error must have the whole position of an obligation", () => {
 test("a precondition program without members says nothing", () => {
   const got = readPrecondition({ run: run("success", [], []), members: [] });
   assert.equal(got.kind, "tool_error");
+});
+
+test("only an insufficient-permission error inside a mapped quantified requires defers to the main proof", () => {
+  const quantifiedRequires = [{
+    member: "m_f",
+    silverSpan: { startLine: 10, startColumn: 3, endLine: 10, endColumn: 50 },
+  }];
+  const notWellFormed = (extra: Partial<RunnerError> = {}) => error("not.wellformed", 10, {
+    reason: "insufficient.permission", start: { line: 10, column: 15 }, end: { line: 10, column: 28 }, ...extra,
+  });
+  const read = (errors: RunnerError[]) => readPrecondition({
+    ...pre("verification_failure", errors), preconditionClauses: quantifiedRequires,
+  });
+
+  assert.equal(read([notWellFormed()]).kind, "not_shown");
+  for (const wrong of [
+    notWellFormed({ member: "m_other" }),
+    notWellFormed({ start: { line: 10, column: 2 } }),
+    notWellFormed({ reason: "assertion.false" }),
+    error("assignment.failed", 10, { reason: "insufficient.permission" }),
+  ]) {
+    assert.equal(read([wrong]).kind, "tool_error");
+  }
+  assert.equal(read([notWellFormed(), error("assignment.failed", 20)]).kind, "tool_error");
 });
 
 test("a run target whose status does not fit its reason code is an internal error", () => {
@@ -555,7 +679,7 @@ test("a known input of a record target is the object form", () => {
 const write = { operation: "write", object: "o0", field: "value" } as const;
 const undeclared: Replay = {
   status: "violation_found", witness: shared, clauseId: null, effect: write, executionIdentity: identity,
-  concreteOutcome: { returned: { type: "bigint", value: "0" }, heap: shared.objects, accesses: [write] },
+  concreteOutcome: { returned: { type: "bigint", value: "0" }, heap: shared.objects as HeapObject[], accesses: [write] },
 };
 const recordFailed = (replay: Replay) =>
   decide(facts({ nonVacuity: sharedKnown, main: main("verification_failure", [rejected]), replay }));
@@ -566,7 +690,7 @@ test("row 3: an access that no effect allows is EFFECT_VIOLATED", () => {
   // The other violations of a record target have the heap and the accesses beside the result.
   const { effect: _, ...plain } = undeclared;
   is(recordFailed({ ...plain, clauseId: "ensures[0]" }), "VIOLATION", "POSTCONDITION_VIOLATED");
-  const threw = { threw: { name: "RangeError", message: "Division by zero" }, heap: shared.objects, accesses: [write] };
+  const threw = { threw: { name: "RangeError", message: "Division by zero" }, heap: shared.objects as HeapObject[], accesses: [write] };
   is(recordFailed({ ...plain, concreteOutcome: threw }), "VIOLATION", "RUNTIME_ERROR");
   for (const replay of [
     { ...undeclared, clauseId: "ensures[0]" },
@@ -574,8 +698,8 @@ test("row 3: an access that no effect allows is EFFECT_VIOLATED", () => {
     { ...undeclared, concreteOutcome: threw },
     { ...undeclared, concreteOutcome: { returned: { type: "bigint" as const, value: "0" } } },
     { ...undeclared, concreteOutcome: { returned: { type: "bigint" as const, value: "0" }, accesses: [write] } },
-    { ...undeclared, concreteOutcome: { returned: { type: "other" } as never, heap: shared.objects, accesses: [write] } },
-    { ...undeclared, concreteOutcome: { returned: { type: "bigint" as const, value: "0" }, heap: shared.objects, needed: [] } },
+    { ...undeclared, concreteOutcome: { returned: { type: "other" } as never, heap: shared.objects as HeapObject[], accesses: [write] } },
+    { ...undeclared, concreteOutcome: { returned: { type: "bigint" as const, value: "0" }, heap: shared.objects as HeapObject[], needed: [] } },
     { ...undeclared, effect: { ...write, operation: "read" as const } },
   ]) {
     is(recordFailed(replay), "TOOL_ERROR", "RESULT_INCONSISTENT");
@@ -659,6 +783,31 @@ test("PROVED needs one read_effect or write_effect for each access of the body",
   is(decide(ofRecord({ needed: [] })), "TOOL_ERROR", "RESULT_INCONSISTENT");
   // A target without a record has neither.
   is(decide(facts({ needed: ACCESSES })), "TOOL_ERROR", "RESULT_INCONSISTENT");
+});
+
+// A caller relies on these lines through the header of the callee, and Silicon does not say that one is missing.
+test("PROVED needs one element_frame and element_return for each that the arrays need", () => {
+  const line = (kind: "element_frame" | "element_return", at: number): UnjudgedObligation =>
+    ({ id: `${kind}:0`, kind, sourceSpan: SPAN, silverSpan: silver(at), origin: "source", sourceSha256: "a".repeat(64) });
+  const all = [POST, SRC, line("element_frame", 30), line("element_return", 31)];
+  const elementLines = ["element_frame", "element_return"];
+  is(decide(facts({ obligations: all, elementLines })), "PROVED", null);
+  for (const left of elementLines) {
+    is(decide(facts({ obligations: all.filter(({ kind }) => kind !== left), elementLines })), "TOOL_ERROR", "RESULT_INCONSISTENT");
+  }
+  is(decide(facts({ obligations: all })), "TOOL_ERROR", "RESULT_INCONSISTENT");
+});
+
+// A fact of the translation in front of an access can be why its index is not shown to be inside.
+test("a rejected translation_check is reported also beside a rejected index_bounds", () => {
+  const line = (kind: "index_bounds" | "translation_check", at: number): UnjudgedObligation =>
+    ({ id: `${kind}:0`, kind, sourceSpan: SPAN, silverSpan: silver(at), origin: "source", sourceSha256: "a".repeat(64) });
+  const got = decide(facts({
+    obligations: [POST, SRC, line("index_bounds", 30), line("translation_check", 31)],
+    main: main("verification_failure", [error("assert.failed", 30), error("assert.failed", 31)]),
+  }));
+  assert.equal(got.reasonCode, "INDEX_NOT_IN_BOUNDS");
+  assert.deepEqual(got.diagnostics.map(({ message }) => message.slice(0, 9)).sort(), ["Viper-TS ", "the index"]);
 });
 
 test("two obligations of one kind at one place in the Viper program are never PROVED", () => {
@@ -867,4 +1016,41 @@ test("an open closure obligation, one too many and an ill-formed clause decide t
   const clause = added("well_formed", 0, { clauseId: "ensures[0]" });
   const illFormed = main("verification_failure", [error("not.wellformed", 20, { reason: "division.by.zero" })]);
   is(given([clause], { main: illFormed }), "NOT_PROVED", "CONTRACT_NOT_WELL_DEFINED");
+});
+
+// An index that is not shown to be inside the array is no violation: the domain is not admitted (M6 design).
+test("a rejected index_bounds ends as INDEX_NOT_IN_BOUNDS, and each element read needs one", () => {
+  const BOUNDS: UnjudgedObligation = {
+    id: "index_bounds:0", kind: "index_bounds", sourceSpan: SPAN, silverSpan: silver(6), origin: "source", sourceSha256: "a".repeat(64),
+  };
+  const all = { obligations: [POST, BOUNDS], needed: [needed(BOUNDS)], divisions: [] };
+  is(decide(facts({ ...all, main: main("verification_failure", [error("assert.failed", 6)]) })), "NOT_PROVED", "INDEX_NOT_IN_BOUNDS");
+  assert.deepEqual(decide(facts({ ...all, main: main("verification_failure", [error("assert.failed", 6)]) })).diagnostics,
+    [{ message: "the index was not shown to be a whole number from 0 to below the length", span: SPAN }]);
+  is(decide(facts({ ...all, needed: [] })), "TOOL_ERROR", "RESULT_INCONSISTENT");
+  is(decide(facts({ obligations: [POST], needed: [needed(BOUNDS)], divisions: [] })), "TOOL_ERROR", "RESULT_INCONSISTENT");
+});
+
+// A clause that reads outside an array says nothing: it is the contract that is not well-defined (M6 design).
+test("a rejected contract_index ends as CONTRACT_NOT_WELL_DEFINED, and each element read of a clause needs one", () => {
+  const READ: UnjudgedObligation = {
+    id: "contract_index:0", kind: "contract_index", clauseId: "ensures[0]", sourceSpan: SPAN, silverSpan: silver(6), origin: "contract",
+    sourceSha256: "a".repeat(64),
+  };
+  const all = { obligations: [POST, READ], needed: [], divisions: [needed(READ)] };
+  const failed = main("verification_failure", [error("application.precondition", 6)]);
+  is(decide(facts({ ...all, main: failed })), "NOT_PROVED", "CONTRACT_NOT_WELL_DEFINED");
+  is(decide(facts({ ...all, divisions: [] })), "TOOL_ERROR", "RESULT_INCONSISTENT");
+});
+
+test("a rejected contract_range ends as CONTRACT_NOT_WELL_DEFINED, and a lost one is noticed", () => {
+  const RANGE: UnjudgedObligation = {
+    id: "contract_range:0", kind: "contract_range", clauseId: "ensures[0]", sourceSpan: SPAN, silverSpan: silver(6), origin: "contract",
+    sourceSha256: "a".repeat(64),
+  };
+  const all = { obligations: [POST, RANGE], needed: [], divisions: [needed(RANGE)] };
+  const failed = main("verification_failure", [error("application.precondition", 6)]);
+  is(decide(facts({ ...all, main: failed })), "NOT_PROVED", "CONTRACT_NOT_WELL_DEFINED");
+  is(decide(facts({ ...all, divisions: [] })), "TOOL_ERROR", "RESULT_INCONSISTENT");
+  is(decide(facts({ ...all, obligations: [POST] })), "TOOL_ERROR", "RESULT_INCONSISTENT");
 });

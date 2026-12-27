@@ -40,7 +40,7 @@ A user can prove contracts of functions that loop and that call other functions 
 | Recursion, direct or through other functions | `UNSUPPORTED_CALL` |
 | A callee that is not a target, is in a package or in a file outside the project folder, is declared with `declare`, or has several declarations | `UNSUPPORTED_CALL` |
 | A constant of the module that holds a function: `const k = g;`, then `k(n)` | `UNSUPPORTED_CALL` |
-| A callee that comes through a default import, `export *`, an import of a package, a path that names a folder (`./`, `./d/`), or a path that only `paths` or `rootDirs` resolves | `UNSUPPORTED_CALL` |
+| A callee that comes through `export default` of an expression, a default export without a name, `export *`, an import of a package, a path that names a folder (`./`, `./d/`), or a path that only `paths` or `rootDirs` resolves | `UNSUPPORTED_CALL` |
 | `a.m()`, also `m.f()` after `import * as m`, `(p ? f : g)()`, `f?.()`, `new F()`, a function in a local variable or a parameter, or passed as an argument, a tagged template | `UNSUPPORTED_SYNTAX` |
 | An object literal or a conditional expression with records as an argument. Give it a name first. | `UNSUPPORTED_SYNTAX` |
 | A call in a contract clause, except `old` | `INVALID_CONTRACT` |
@@ -1058,7 +1058,7 @@ In a `false` case of the category `call`, the last target has the false claim, a
 | `reject-loop-for-in`, `reject-loop-for-of` | `for (const k in a) { }` with `a: Cell`; `for (const x of [n]) { }` | `UNSUPPORTED_SYNTAX` |
 | `reject-loop-no-condition` | `for (let i = 0n; ; i = i + 1n) { }` | `UNSUPPORTED_SYNTAX` |
 | `reject-loop-var` | `for (var i = 0n; i < n; i = i + 1n) { }` | `UNSUPPORTED_SYNTAX` |
-| `reject-loop-increment`, `reject-loop-compound` | `j = i++` and `i **= 2n` as the update. Until [viper-ts-updates-design.md](viper-ts-updates-design.md): `i++` and `i += 1n` | `UNSUPPORTED_SYNTAX` |
+| `reject-loop-increment`, `reject-loop-compound` | `j = i++` and `i \|\|= 2n` as the update. Until [viper-ts-updates-design.md](viper-ts-updates-design.md): `i++` and `i += 1n`; until `**` on `bigint` got its rules, `i **= 2n`. | `UNSUPPORTED_SYNTAX`, and `UNSUPPORTED_TYPE` for `reject-loop-compound` |
 | `reject-loop-comma` | `for (; i < n; i = i + 1n, j = j + 1n) { }` | `UNSUPPORTED_SYNTAX` |
 | `reject-call-recursive` | `return n > 0n ? f(n - 1n) : 0n;` | `UNSUPPORTED_CALL` |
 | `reject-call-cycle` | `g` and `h` call each other, `f` calls `g` | `UNSUPPORTED_CALL` for all three |
@@ -1067,7 +1067,7 @@ In a `false` case of the category `call`, the last target has the false claim, a
 | `reject-call-package` | `import { p } from "pkg";`, with `declare module "pkg"` in `types.d.ts` | `UNSUPPORTED_CALL` |
 | `reject-call-declare` | `declare function p(x: bigint): bigint;`. `p` is a target too, behind `f`: `UNSUPPORTED_SYNTAX` | `UNSUPPORTED_CALL` |
 | `reject-call-overload` | A function with two signatures before its body. It cannot be a target | `UNSUPPORTED_CALL` |
-| `reject-call-default-import`, `reject-call-export-star` | `import g from "./g.js";`; `import { g } from "./all.js";` where `all.ts` has `export * from "./g.js";` | `UNSUPPORTED_CALL` |
+| `reject-call-default-import`, `reject-call-export-star` | `import g from "./g.js";` where `g.ts` has `export default g;`; `import { g } from "./all.js";` where `all.ts` has `export * from "./g.js";` | `UNSUPPORTED_CALL` |
 | `reject-call-paths`, `reject-call-root-dirs` | An import that only `paths` or `rootDirs` of `tsconfig.json` resolves | `UNSUPPORTED_CALL` |
 | `reject-call-replaced` | `(g as any) = evil;` in the file of `g`, which `f` imports. `g`: `UNSUPPORTED_SYNTAX`, "g is assigned at ..." | `UNSUPPORTED_CALL` |
 | `reject-call-commonjs-barrel` | `module` `nodenext`; `f` imports `count` from `./sub/barrel.js`; `sub/package.json` has `"type": "commonjs"`, and `sub/barrel.ts` has `export { count } from "../count.js";` and `module.exports = { count: ... }`. The project of the review, `cjs/`. | `UNSUPPORTED_CALL` |
@@ -1112,6 +1112,8 @@ The other two cases were chosen before the search and are refused. They have the
 | | `pow` | `UNSUPPORTED_SYNTAX` | `throw`, then `_0n` and `&` |
 | | `pow2` | `UNSUPPORTED_SYNTAX` | `power--`, `*=`, `%=`. In M3 it was the `while`. |
 | | `invert` | `UNSUPPORTED_SYNTAX` | `throw`, then the comma operator |
+
+The rows of `real-vscode-numbers` hold until `Math`, inferred result types and `%` on `number` got their rules; from then on its three targets are accepted.
 
 The run of each case is `UNSUPPORTED` / `UNSUPPORTED_SYNTAX`. The origin of a case in the manifest has project, version and path, and its category is `real-world`; the manifest check counts the targets of this category, at least 5. There are 15.
 

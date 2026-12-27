@@ -217,7 +217,7 @@ test("TARGET_NOT_FOUND: no file, not in the project, or not exactly one top-leve
     "a.ts": [
       `namespace n { ${f("nested")} }`,
       "export function outer(): void { function inner(): void {} inner(); }",
-      "export const arrow = (x: bigint) => x;",
+      "export let arrow = (x: bigint) => x;",
       "function twice(x: bigint): void;",
       "function twice(x: boolean): void;",
       "function twice(x: bigint | boolean) {}",

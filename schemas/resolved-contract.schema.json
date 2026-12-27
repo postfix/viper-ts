@@ -84,7 +84,6 @@
         "required": [
           "id",
           "root",
-          "field",
           "mode",
           "span"
         ],

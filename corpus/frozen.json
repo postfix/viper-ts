@@ -1209,6 +1209,1466 @@
    "id": "manifest",
    "sha256": "9dcc3db1a1a304b87b7b7347e65677aa1b70572e47a274d9e290e03e6d658864",
    "reason": "real-vscode-numbers: clamp and isPointWithinTriangle are supported since Math and inferred result types; the reviews of both refused real-world cases name the reasons that hold now"
+  },
+  {
+   "id": "manifest",
+   "sha256": "76d330aa7e6a84210d958d011d72bab9b1a7cfc20df3ed9313605f3342944bba",
+   "reason": "function values: a default import of a function declaration is accepted; six new cases, and the refused default import now exports an expression"
+  },
+  {
+   "id": "reject-call-default-import",
+   "sha256": "746363b43b95ca88900ce97ef86e358d8158c41fcffb6eb85e411f616a2cd4f3",
+   "reason": "function values: a default import of a function declaration is accepted; six new cases, and the refused default import now exports an expression"
+  },
+  {
+   "id": "true-function-value",
+   "sha256": "d02e60485e11a0fae84d15a6361a2e0508c88495863382b7975f8b6d4c6ee5df",
+   "reason": "function values: a default import of a function declaration is accepted; six new cases, and the refused default import now exports an expression"
+  },
+  {
+   "id": "false-function-value",
+   "sha256": "61d5522c3a16bb42813ee461d857502638b0d5e943fdbb2dcc5990e23d4f2c32",
+   "reason": "function values: a default import of a function declaration is accepted; six new cases, and the refused default import now exports an expression"
+  },
+  {
+   "id": "true-function-value-call",
+   "sha256": "f9a41f2ba5a9dcc8fa212bb2a122aa17d8c942026aefd7ed8dd7f5bb5c55b8a4",
+   "reason": "function values: a default import of a function declaration is accepted; six new cases, and the refused default import now exports an expression"
+  },
+  {
+   "id": "true-default-export",
+   "sha256": "bc9cdd5647cb9f6ad69c6d7cbc0bc87420b0fd1dbf227a0b4e9269a15168dc2e",
+   "reason": "function values: a default import of a function declaration is accepted; six new cases, and the refused default import now exports an expression"
+  },
+  {
+   "id": "false-default-export",
+   "sha256": "d071e4e13dab6b85175ad54855a3b03c576f3e236dcd9c25ad49030ffaeca523",
+   "reason": "function values: a default import of a function declaration is accepted; six new cases, and the refused default import now exports an expression"
+  },
+  {
+   "id": "true-default-import",
+   "sha256": "f0bb087d514b007a65a1acc81dbed9851fd08c7512690eb0fc446e73fc6c0489",
+   "reason": "function values: a default import of a function declaration is accepted; six new cases, and the refused default import now exports an expression"
+  },
+  {
+   "id": "manifest",
+   "sha256": "34dcf8b66b4a9ccf164d1a42e1089adf978aadc6430da3218a31be2889f41b7d",
+   "reason": "function values: four more cases, for the default import and a function value of another file"
+  },
+  {
+   "id": "false-default-import",
+   "sha256": "ee26d8591055a2f604560e96fc2a9f0a569d09f78fd1fe485f4310fb36c76214",
+   "reason": "function values: four more cases, for the default import and a function value of another file"
+  },
+  {
+   "id": "true-default-function-import",
+   "sha256": "8b42f36a8bbb319e17339ebfa14987f867412c6b7a05d714947a1480b43c84bc",
+   "reason": "function values: four more cases, for the default import and a function value of another file"
+  },
+  {
+   "id": "true-function-value-import",
+   "sha256": "e68e94393ca6bc69f8e51b2e1866126dbf67828c6c5136175b8acabc7d55c780",
+   "reason": "function values: four more cases, for the default import and a function value of another file"
+  },
+  {
+   "id": "reject-call-function-value-runs",
+   "sha256": "b78cd3f8be5b08b565e48497f12d859edb9739a530880534e78ac234b4966255",
+   "reason": "function values: four more cases, for the default import and a function value of another file"
+  },
+  {
+   "id": "manifest",
+   "sha256": "ca1f51a6c86550fdfb45fba1b2ccafb9681aafe34b5424390651f77028bad5d2",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "true-bit-and-number",
+   "sha256": "c4bbdee137b4f37112183c973ea59fd3cbd16f47a12fba629d4efe5392e59799",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "false-bit-and-number",
+   "sha256": "82f2a1ac7b4b4576f23504ebe8340cfaa7282d333799bc25c59c6a1187fe9ef1",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "reject-bit-and-number",
+   "sha256": "1b5914d46b3b9ed60403e3f010452064d5beb0eeac547300d34f655d6bb82dca",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "true-bit-or-number",
+   "sha256": "0b21d381fa461858bbaf1909998ebafa664ba2ac69c85fa8131736b3ffcc8d76",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "false-bit-or-number",
+   "sha256": "8412854f32bcb27b01ecab4e53d6217a8d5e3e8d92f7b9ca7066816645d4453a",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "reject-bit-or-number",
+   "sha256": "d2732f75714e28e32a37b3b3c8e6790222309b4a185e8de9a8e8c8a574ebb9a2",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "true-bit-xor-number",
+   "sha256": "7188a52d2f2a963362db497a2059035ba34728ca0f5fa9c656dc661f4aaafe27",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "false-bit-xor-number",
+   "sha256": "d9040562ea7100a73b5efa9aed165f2fc38ec0c1cb62ed19a555f33f12f2f76d",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "reject-bit-xor-number",
+   "sha256": "c2aa0daf393798f27e3c389ec88d457640b4453753b277304e87a9ad9ce8f07c",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "true-bit-not-number",
+   "sha256": "708d1638b96fec54dc96e92da86c10f8db818309aeca5593f6ef118bf15f8e4c",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "false-bit-not-number",
+   "sha256": "e5bef769c9c01cc412db8ff739ad6bed575a0ff0d2901ed08aab27ec957333e8",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "reject-bit-not-number",
+   "sha256": "f9265849e866c80a2df45215a8be3a20623a601a619542890ea4c6356d6fdf65",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "true-shift-left-number",
+   "sha256": "900bbbc166280c2d6fb659cb62e30672b90cc2d4eda85012799c4f458e4ef6f5",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "false-shift-left-number",
+   "sha256": "ba11941ad1effb7e3d0c41610b40e0ee36591074bde460308290a06c53b96138",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "reject-shift-left-number",
+   "sha256": "6bf10dd76a00b91794f2b9dafcb97ab5f80f2b22a4f5de5e8429ddc2c1c27f29",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "true-shift-right-number",
+   "sha256": "3c338f6dd6c00f9e6e277e5d7429ba246b86009cdd30d09b20e21fc614be4786",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "false-shift-right-number",
+   "sha256": "9f3277b2a6d4274de30dcca485b1664bcfac124a6eedc06f8a77d6bda9236ce1",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "reject-shift-right-number",
+   "sha256": "96cf50146723f118eb1cd0b728d384eb7161184a8bf8c6f56e26c1e75a38e786",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "true-shift-right-unsigned-number",
+   "sha256": "d477d435d31a98df7eda0e8597127279873b78d2fca4a67b5edf739e896088eb",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "false-shift-right-unsigned-number",
+   "sha256": "202cab81d41c255857d9ac4a7c5b7fe79f190a3c933240e4d454659a0da8821c",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "reject-shift-right-unsigned-number",
+   "sha256": "f111f0c831efccb1e99fcc35b11b2f10b748b9115b085f302b2fff1c83e22f51",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "true-bit-and-assign-number",
+   "sha256": "175577cdf6751216487eaf5de85866964519873b6b8e91c6e9daceeade527aa5",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "false-bit-and-assign-number",
+   "sha256": "0f83d0a17758317f0f6495e807d459fa60eb76c7ab38098a2baea679b8d3475b",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "reject-bit-and-assign-number",
+   "sha256": "3305d6366a6df0df101f0a61a1c5047d6f2beb11c4ce131a285af6a4d470702b",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "true-bit-or-assign-number",
+   "sha256": "24ff6db7b89336a2b3933d952ff7d28dff68f8c18d9462f969401a4dd0b8eaa7",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "false-bit-or-assign-number",
+   "sha256": "a5142992e05292505e684395a986406807ca67330cc7073145ce61dd9cd946c3",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "reject-bit-or-assign-number",
+   "sha256": "2c5fb4c05f4cc3f617b2cd83036b6e6cc75d0d3dde97865ee147d32d443a3c53",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "true-bit-xor-assign-number",
+   "sha256": "bfbb6a0d954572c8e722f7da678afeb787c099b2fb5ff12f719bf2df3fce12da",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "false-bit-xor-assign-number",
+   "sha256": "c538343b1e360f9682adf05c16577f84ddba33492f62b556b70223d3d9a49f99",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "reject-bit-xor-assign-number",
+   "sha256": "a355dbf04e520de5ad70e1916d525b157077bce59bc7f85502226a1afaa88e82",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "true-shift-left-assign-number",
+   "sha256": "6d559a13ffc006b7292d45749857ed1432ba7d4edaf3779141b9ef52390ed21b",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "false-shift-left-assign-number",
+   "sha256": "d97062fd2e189f92811164cef3e808ec61107f468e2b5e3b5d581fea66233140",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "reject-shift-left-assign-number",
+   "sha256": "c375b784e4ea0c4a1164dc24b6e08bde375c282d8af208f6e28b8dc4770a0e2d",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "true-shift-right-assign-number",
+   "sha256": "4e49905036e9e91305aee1705b58e84c280082221b2b835fdbb788c54e7ffdde",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "false-shift-right-assign-number",
+   "sha256": "99b5b904c2996f552aa2bf3e0f4f7bb42bb5be675e4a54d2976f0281994331b6",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "reject-shift-right-assign-number",
+   "sha256": "0b6f3e79a8f344c562ca5c4ac350e69d4a5361586511a188d7c2ec2345024d0f",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "true-shift-right-unsigned-assign-number",
+   "sha256": "a9a9245f8d4cce3a805eb260d1148df50b6c04ac875baf5e48a47680af10cee6",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "false-shift-right-unsigned-assign-number",
+   "sha256": "b021203012d1590f2d2b319985ced8cef22914c26761d239433bc52e5077cf2a",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "reject-shift-right-unsigned-assign-number",
+   "sha256": "71135ddf3b7967e74cc4ea2ff2a12629903f1d7ba9cb9afe766e64cb9ae74018",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "t262-true-bit-and",
+   "sha256": "7a2e1cd8fc01e0fa4c9f6e791b0bbc5e5841ea8c9b3b64fec4c556886a2582dd",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "t262-true-bit-and-assign",
+   "sha256": "25c0cd02cc97ee7a3b204f1323b2aed8839cf0aa07ea38ce4a8251d93536339b",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "t262-true-bit-and-mask-bigint",
+   "sha256": "5c27c66625796387291ca2646ba2f7cfa7c38714b92d49a2b6614b3f3cc15e57",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "t262-true-bit-not",
+   "sha256": "7d789729f334c1a992428f830220467b6267f861a21c18db99260f010a6c28df",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "t262-true-bit-not-bigint",
+   "sha256": "07e473547f74709ea92a7bf0bce329b03015bfaf17fd8d92cdf07eac40ffc088",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "t262-true-bit-or",
+   "sha256": "e35b3fb2b25e17476e3a9c49d5472398f2579eb59a2ce82959a57dbb455e2a9e",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "t262-true-bit-or-assign",
+   "sha256": "1614ab7900f07c4aec8aa44d20a8f90b8aedee82d659824e426f3b70cb8f9ac3",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "t262-true-bit-xor",
+   "sha256": "865b0e7c2d861b00deef0d888adbdbfece86bb9cc2fbdd800f8b14d7aa0a31e1",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "t262-true-bit-xor-assign",
+   "sha256": "e9a209908b82e3da07d2cc6c4eb5535cb8eb404839419579969ef30a4d3dd5fc",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "t262-true-shift-left",
+   "sha256": "ea3c5af7c332930fccad7f634d82d306f388dfbff78cc4f953d3defee4473acb",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "t262-true-shift-left-assign",
+   "sha256": "d6e083e50d6636c765d452c9115bbc0edbe758fbcf3dc65bb74c109fe0f4c473",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "t262-true-shift-left-bigint",
+   "sha256": "49882bf0a36dadd378b7d5249743b757e290dc5c59e1d43267cd8bb91b4e3db4",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "t262-true-shift-right",
+   "sha256": "d542a981a4de59e0ead3802a47736e5886b59dc58e7cacd3e82c84ba46b188f1",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "t262-true-shift-right-assign",
+   "sha256": "0b4a4c2f47659e2862b4d827938d0830d29a9dc63bc8ec70fa5dc4b75e53625d",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "t262-true-shift-right-bigint",
+   "sha256": "f2f6db2677dafb1ac71821cb8adf80687684a81be4a266cfc4ea46be493986d3",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "t262-true-shift-right-unsigned",
+   "sha256": "cd2c2fd4cc5e868e72cdaab6db666a8c79af54efefb6a127f591112d980cfedb",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "t262-true-shift-right-unsigned-assign",
+   "sha256": "f8de5ff924c1a3252e97627aa28703c17d3390df1710c67a9d531dc1615e1d60",
+   "reason": "56 cases of the bit operators and shifts (number) and of Test262 for them, with their review records; the prover has not run them, gates closed"
+  },
+  {
+   "id": "manifest",
+   "sha256": "01cee1b7c5d96ba5869421dd346f3a202386e8ba1a07c0c0b64f3ab168f1e0bd",
+   "reason": "merge of next/campaign-2b (4cc3a78) with the cases of the bit operators: both changes of the manifest together"
+  },
+  {
+   "id": "manifest",
+   "sha256": "e203743befce40624d4581d95dd1a7c3f7df8d07d4f310b5b9d674b6cf8a2801",
+   "reason": "Stale cases with % and ** open: real-vscode-numbers is accepted, reject-number-remainder and reject-loop-compound use forms that are still refused, true-number-remainder-by-zero is new; reviewed, no prover run"
+  },
+  {
+   "id": "reject-number-remainder",
+   "sha256": "41ce35d19d5d36d4582cf72eba8302120df0cd837de82ff5740223e340f52aed",
+   "reason": "Stale cases with % and ** open: real-vscode-numbers is accepted, reject-number-remainder and reject-loop-compound use forms that are still refused, true-number-remainder-by-zero is new; reviewed, no prover run"
+  },
+  {
+   "id": "reject-loop-compound",
+   "sha256": "56a1ba6b99a69bf9ca00bb469b74b1583242a59b01af72e732ec654f12ff74ae",
+   "reason": "Stale cases with % and ** open: real-vscode-numbers is accepted, reject-number-remainder and reject-loop-compound use forms that are still refused, true-number-remainder-by-zero is new; reviewed, no prover run"
+  },
+  {
+   "id": "true-number-remainder-by-zero",
+   "sha256": "f36445cf7330eb8831bd3ba1a37b17ee58344b73e334d762bd31ba921eac07a4",
+   "reason": "Stale cases with % and ** open: real-vscode-numbers is accepted, reject-number-remainder and reject-loop-compound use forms that are still refused, true-number-remainder-by-zero is new; reviewed, no prover run"
+  },
+  {
+   "id": "manifest",
+   "sha256": "37002a4d4c429dec81bd4b4c5ec85e5c7b44600b5d4f0d604844ca28cc8ec928",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "true-remainder-number",
+   "sha256": "86db545fcd7938c5f28ce527e0263cc0d6191bd56c5e4d6e6037b05df4960162",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "false-remainder-number",
+   "sha256": "315e45fa04a4fb1bc84708a7df0e9dc5ca4ec4ee26d2f39f5d724bdec54efc8d",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "true-remainder-assign-number",
+   "sha256": "fbb50977753423b0f3c58a2007c820686aacbe4aec6e6907d27cd61f5b593f00",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "false-remainder-assign-number",
+   "sha256": "3c369f5589d24f169a7d98f09e54218ac7af51f683dfa7b071d92023c2987aea",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "true-bit-not",
+   "sha256": "3701d4477f491404e6990da5a6354c19d1edf518566fa948c53170fdda66764e",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "false-bit-not",
+   "sha256": "6a4fa718cc79b4092db851e0c1ad68591fa142128d6ab2ad4f811e930e73e476",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "true-bit-and-mask",
+   "sha256": "03162f57077d93aad98ea81b088e7f16b7769496afa506238fcbd13487e7fdf1",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "false-bit-and-mask",
+   "sha256": "70c46e5cfac42a4bfe09a4039a65f79ae84821804a7afa35ec5e6b571dc3c012",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "reject-bit-and-mask",
+   "sha256": "a757c66da5ebed468daf0baa0d66412bd782e2ab5e3f903a6bc36358f57961a5",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "true-shift-left",
+   "sha256": "d2e3b7e123687864841a2716148b233efc77ca2e1c90af86efa23a1c7546d83e",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "false-shift-left",
+   "sha256": "f7e097628276c9c10914b1e988cad1e7f42fca8998f01553c89fa985a1ec7092",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "true-shift-right",
+   "sha256": "ed1856e33229f42aaa09048ec67815ebcec7c0d0c45fad466bfe1a6c56391e27",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "false-shift-right",
+   "sha256": "3f932140ea3e1a1af795d1768760ca76e699a9b6ad332612ba6a7134874461ce",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "true-bit-and-mask-assign",
+   "sha256": "2ac08c3525d202aca92ed901eb1543a11e3909cde904d305218ccbdd2045b53b",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "false-bit-and-mask-assign",
+   "sha256": "8d93c84ae8cad850f05351cda450aa0d81e08728d410871b22cb171bf0c35612",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "reject-bit-and-mask-assign",
+   "sha256": "2722505399cb679f95c7c8df37c5e853d4409a39d403c013eca9ffc50c18fedb",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "true-shift-left-assign",
+   "sha256": "9f11709328fcc1438b558fe7b0dbb3ea43c5a829111af7692813a728e27effe0",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "false-shift-left-assign",
+   "sha256": "0b7d2704f6d1df9f4053dc481e7fcc82f01bb8601916b9fc39ad6e81df77c072",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "reject-shift-left-assign",
+   "sha256": "69ebdf4bd516109fa11472f38342b3cc563188063dfb2a1c22cecc19d3c5b4eb",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "true-shift-right-assign",
+   "sha256": "51760e10e600ffda8a9473b5b77ef5bd3deb3334ef63edfff1163df90e82127b",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "false-shift-right-assign",
+   "sha256": "bace26726b9d16ed7b597abcd9f88974086934ec5efbec26b7c95d9467cc4a41",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "reject-shift-right-assign",
+   "sha256": "a94e976f226452075b76b10fefa0a08c56d4a8ea761635d684ff417dcfcd9cd9",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "t262-true-remainder-number",
+   "sha256": "6698b292751b40c0791099948eb3466a77bad29334f5520bc68b1ab94cba43cd",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "t262-true-remainder-assign-number",
+   "sha256": "e7732a4c815a62e9407acc4f46c95f475734f20257cf19a128f1c584577b9d9c",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "true-power-loop",
+   "sha256": "f79c35e0824fe803723163a2b2d55cc02d0474dc89fdc327b7909254673cb041",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "false-power-loop",
+   "sha256": "2345ef583ce8ed62f99ec9b7b4c97fa36649929729e0922780ca00e3191c768b",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "true-power-literal",
+   "sha256": "9b6e9466653a493da6dfe481e405f8a2e822a081a886a0b0d298db5144f3ae1a",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "false-power-literal",
+   "sha256": "bbb33cbd7065aba0394e6ebfb5c30bda8c6c41a595e48bf1acffcd1c015051a1",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "true-power-zero",
+   "sha256": "32fa3232111aabdda5b629816145beb9274e06ec5bd6fa87f3761806f18126e8",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "false-power-negative",
+   "sha256": "2cae0bc4559a3410dd0eca3900de6860a862732546fe6a8b13f575ea4f621f3c",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "true-power-assign",
+   "sha256": "832cf90900294ef593687d44f94a4f5092c82bd587d39a7d5c3446c88589159a",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "false-power-assign",
+   "sha256": "be869f368babcb69433bd375f337a9d25a08a45bd72fae5b638d9ea24e8cf016",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "reject-power-number",
+   "sha256": "1da6ad6450eff11278d3e2785a6af6b39910d370089736465dd2fbd6e94fca1c",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "true-power-recursion",
+   "sha256": "dd214acf6c9310fb541076e7364be7e9308511f1bdc136661a6e54c0f60b96c8",
+   "reason": "34 reviewed cases of %, of the bit operators on bigint and of ** on bigint, two of them from Test262; the prover has not run them, gates closed"
+  },
+  {
+   "id": "manifest",
+   "sha256": "173f9aba7e2455fbf5e3ba9d47ec9fc37431222322b27bcf90af0fc57e8015a3",
+   "reason": "join of the operators with function values: the manifest holds the cases of both"
+  },
+  {
+   "id": "reject-number-nan-name",
+   "sha256": "f006f1ac6fcfb46df71c709c9d69073b483bdd2384ad90375fce24494202e2de",
+   "reason": "the global NaN is a built-in now (R-SEM-01), so the refused case uses Number.NaN, which is not one"
+  },
+  {
+   "id": "manifest",
+   "sha256": "7c1b50a41156c089caf562a9c654cc6f2fbeaff38f11f95513da32388cec0711",
+   "reason": "reject-number-nan-name: the independent record of its new source"
+  },
+  {
+   "id": "manifest",
+   "sha256": "ca42803ecdd5bb2dc917b7b49516f0c1117e8366b16f21e7ef35753486ac2482",
+   "reason": "built-ins: a true and a false case for each new rule (R-SEM-01)"
+  },
+  {
+   "id": "true-global-nan",
+   "sha256": "3da76115c0c8945cb418b5ed1786e90f1ea8c7a04c637018e9b8f5d44138a77f",
+   "reason": "built-ins: a true and a false case for each new rule (R-SEM-01)"
+  },
+  {
+   "id": "false-global-nan",
+   "sha256": "5776d7d3c90572755bb49a61ffed00a1cf904c375e21df8bf80f4f1c0162f45d",
+   "reason": "built-ins: a true and a false case for each new rule (R-SEM-01)"
+  },
+  {
+   "id": "true-global-infinity",
+   "sha256": "a6869af76dd423cd961acd95f7ca1afb69bddd857b5d7f50ff71ac501d97a1ea",
+   "reason": "built-ins: a true and a false case for each new rule (R-SEM-01)"
+  },
+  {
+   "id": "false-global-infinity",
+   "sha256": "c0065988d624e17d8ead37604df3d0d79ad2ead5e620f3ab304be9ed16dced13",
+   "reason": "built-ins: a true and a false case for each new rule (R-SEM-01)"
+  },
+  {
+   "id": "true-number-max-safe-integer",
+   "sha256": "0426fa280dee415081d05d9c644fdda3c0c9af1b5aab0352b1690f58f7fb8121",
+   "reason": "built-ins: a true and a false case for each new rule (R-SEM-01)"
+  },
+  {
+   "id": "false-number-max-safe-integer",
+   "sha256": "96115fdf76269c1cc5e16da5adedc9e4426dc2fcc77702b756b142685f22dbb4",
+   "reason": "built-ins: a true and a false case for each new rule (R-SEM-01)"
+  },
+  {
+   "id": "true-number-is-nan",
+   "sha256": "ea514ec214b5a37b3bfbc78c5b147850e303cbe9948fe98c77742d53b0b62741",
+   "reason": "built-ins: a true and a false case for each new rule (R-SEM-01)"
+  },
+  {
+   "id": "false-number-is-nan",
+   "sha256": "107bbee076dbacdda24e81a9fa926062d3d9a0c618399c52cd40d4652d8d9d9a",
+   "reason": "built-ins: a true and a false case for each new rule (R-SEM-01)"
+  },
+  {
+   "id": "true-number-is-finite",
+   "sha256": "da10ad69db4eb6ac857207a101f8e2145a64c6f3f502a04f5f2d146ebc80c8ba",
+   "reason": "built-ins: a true and a false case for each new rule (R-SEM-01)"
+  },
+  {
+   "id": "false-number-is-finite",
+   "sha256": "0b69fa58bbaf46b7ebc406f8d064c9117fc5e3c94a9ef9a53642882a26b16f1a",
+   "reason": "built-ins: a true and a false case for each new rule (R-SEM-01)"
+  },
+  {
+   "id": "true-number-is-integer",
+   "sha256": "6d07d7e605af69198e7c7af948269836ca1259af528a9d07af6fdbabec319a68",
+   "reason": "built-ins: a true and a false case for each new rule (R-SEM-01)"
+  },
+  {
+   "id": "false-number-is-integer",
+   "sha256": "b15feebf270a9ec5dea7419c1c6a315ba8bec58bda63017a20be4a14dd850b52",
+   "reason": "built-ins: a true and a false case for each new rule (R-SEM-01)"
+  },
+  {
+   "id": "true-number-is-safe-integer",
+   "sha256": "dc137d4dceb64572863dd8f2976f4cbdbf96f7a2019b6adf42c213f581307473",
+   "reason": "built-ins: a true and a false case for each new rule (R-SEM-01)"
+  },
+  {
+   "id": "false-number-is-safe-integer",
+   "sha256": "9036ae42f6d21ffe9e8b5a2866abc797baae53d6faed7d4fbfde1662118e7878",
+   "reason": "built-ins: a true and a false case for each new rule (R-SEM-01)"
+  },
+  {
+   "id": "true-object-is-number",
+   "sha256": "7505ea99db78f766dfaf4ed812057d19fe7700cb71d922cf7507e1c81c39f7e2",
+   "reason": "built-ins: a true and a false case for each new rule (R-SEM-01)"
+  },
+  {
+   "id": "false-object-is-number",
+   "sha256": "cd14df8b678571c54d389fa27ea0ed660940d1173b0e189999d0bc0a73bf6d66",
+   "reason": "built-ins: a true and a false case for each new rule (R-SEM-01)"
+  },
+  {
+   "id": "true-object-is-bigint",
+   "sha256": "90d69399212be0d2021ab598ae06e6b1596df1de56a4bba9c1de75e08814b3ba",
+   "reason": "built-ins: a true and a false case for each new rule (R-SEM-01)"
+  },
+  {
+   "id": "false-object-is-bigint",
+   "sha256": "a977a5a2ab0ddcca64bded0615261bb6f812b0f4cd0f9544a7eb9049490dc237",
+   "reason": "built-ins: a true and a false case for each new rule (R-SEM-01)"
+  },
+  {
+   "id": "true-object-is-boolean",
+   "sha256": "9c7ec9dcd1d8abd81939572437456a323d67c2d277c22d9490ed7162900b5b10",
+   "reason": "built-ins: a true and a false case for each new rule (R-SEM-01)"
+  },
+  {
+   "id": "false-object-is-boolean",
+   "sha256": "a5f37131b3582175da3de69935439cb202009daf1150a506cea18ed07d880dba",
+   "reason": "built-ins: a true and a false case for each new rule (R-SEM-01)"
+  },
+  {
+   "id": "true-object-is-string",
+   "sha256": "97f5ed57624dcc0b0b22d32fc82765023bd0724bab0d3c4f9319fa1504e2ab99",
+   "reason": "built-ins: a true and a false case for each new rule (R-SEM-01)"
+  },
+  {
+   "id": "false-object-is-string",
+   "sha256": "260e067cd3c9605dc09e792ac69f080288a1cbac7d35b6c9880c4c7d76951aa1",
+   "reason": "built-ins: a true and a false case for each new rule (R-SEM-01)"
+  },
+  {
+   "id": "true-object-is-record",
+   "sha256": "fb63f786b342f954d07fe6e113af23d6d1d3c1e7e3b0533609284dd07aafa054",
+   "reason": "built-ins: a true and a false case for each new rule (R-SEM-01)"
+  },
+  {
+   "id": "false-object-is-record",
+   "sha256": "cdb0a997a3d1789f9a3c6782b1fdd0653c4a8166dfd5b4ff5fdae149b78c48f5",
+   "reason": "built-ins: a true and a false case for each new rule (R-SEM-01)"
+  },
+  {
+   "id": "true-object-is-tagged",
+   "sha256": "c7152c3acf621f02c13026547da7d7134d921408cd6deee1a9632954e4bd6e04",
+   "reason": "built-ins: a true and a false case for each new rule (R-SEM-01)"
+  },
+  {
+   "id": "false-object-is-tagged",
+   "sha256": "a9d796c6a623c2a56de286b0df382a45a9adc2773550b032833575df9c4ae223",
+   "reason": "built-ins: a true and a false case for each new rule (R-SEM-01)"
+  },
+  {
+   "id": "manifest",
+   "sha256": "910b10f0b26178642b48be43f11bcebe262352634abb7e74619f22f4ec40a91b",
+   "reason": "built-ins: three true cases also reject a wrong translation, and a predicate on a value that can be undefined (R-SEM-01)"
+  },
+  {
+   "id": "true-number-is-safe-integer",
+   "sha256": "1b83d0cc52a9b5c35c047b067a8627f85d24529c572070c20e250b77ea69805a",
+   "reason": "built-ins: three true cases also reject a wrong translation, and a predicate on a value that can be undefined (R-SEM-01)"
+  },
+  {
+   "id": "true-object-is-number",
+   "sha256": "77f427fe76b0199c699ad2064f0f527a7bd1860cc00454cff90f4f8c5afe1963",
+   "reason": "built-ins: three true cases also reject a wrong translation, and a predicate on a value that can be undefined (R-SEM-01)"
+  },
+  {
+   "id": "true-object-is-tagged",
+   "sha256": "4b87da8ab423add428bca0afc723d3bc451530fd126638060c935cbcc5def4d0",
+   "reason": "built-ins: three true cases also reject a wrong translation, and a predicate on a value that can be undefined (R-SEM-01)"
+  },
+  {
+   "id": "true-number-is-nan-tagged",
+   "sha256": "7173cf2dfe25735b839278c728b299a9176a7ca14305befb6a7d73e4ba59c150",
+   "reason": "built-ins: three true cases also reject a wrong translation, and a predicate on a value that can be undefined (R-SEM-01)"
+  },
+  {
+   "id": "false-number-is-nan-tagged",
+   "sha256": "aba39d02df3564f6c389a8b721c217c06d00f665b6b18f98a08479b47741acac",
+   "reason": "built-ins: three true cases also reject a wrong translation, and a predicate on a value that can be undefined (R-SEM-01)"
+  },
+  {
+   "id": "manifest",
+   "sha256": "a64fca556ce23fa0f1d089643ec7117e6c4202233fd95348dce2e3fcb76f5e69",
+   "reason": "built-ins: the records of the pair for a value that can be undefined (R-SEM-01)"
+  },
+  {
+   "id": "manifest",
+   "sha256": "f2ed5439f0509f5f586cac1bd3b112776b91d4b393350448769ccfb66237043a",
+   "reason": "merge of operators and built-ins; manifest union with existing case reviews"
+  },
+  {
+   "id": "manifest",
+   "sha256": "c734ff160c40c7986292872504b98fa1594faf8f8a81ef08533e332707111b62",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "true-get",
+   "sha256": "d7476be6146dbbcdf3dca0b670b7dcfbd5e26552e2f7c6e4e69ef22804692c0a",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "false-get",
+   "sha256": "f69cda1093aac603861e3cac587f57e389f580a4207691da0158b36f136a6c71",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "true-negzero",
+   "sha256": "54b5a82e9417bb162b5a9ec78e70146134d24676a7a6affd35b3160380a9b166",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "false-negzero",
+   "sha256": "8e9d76eeb23ae52a9ec4a38af899574f6692a2c48db072c987b0890ff8381d4c",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "false-fraction",
+   "sha256": "3aaf7db51d06219d393a0061d4059786a51920a5839a01cf6ab1d66a1d81ebd6",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "false-past-end",
+   "sha256": "10c5ce84b302d7c61e48d159ded0ea084b6a0f4cf09279150ea13acdee609ba1",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "true-clause-guard",
+   "sha256": "67bfe7dac4431c6c64da6e605d246bf51ebf98469559e953f46edad4d6a4bed8",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "false-clause-guard",
+   "sha256": "8defb39d575d5f244da12c1956fe74d6063162339d9f86bb81ef2399f8265854",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "bad-clause-requires",
+   "sha256": "fd34f9cd702833711de4e4e53364d337bd7268131ea23cbc7959284ed0c9f1ae",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "bad-clause-ensures",
+   "sha256": "76d562166fa641412dde1382eb1be8a380fa0bfb03805a2cf2ddba849344f651",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "bad-clause-invariant",
+   "sha256": "1f28efb87d55ec6350c638b8f6fca6b055fad88ff8547ec3641eae697c333623",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "bad-clause-old",
+   "sha256": "c1f8e940f220dd3039e49de20fd89c174833d3d96da5265479b8e792b693e917",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "bad-clause-tagged-compare",
+   "sha256": "232b9688592ea928e1f1e78799b7502e5f264009041994aa5087d05dce3a78de",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "bad-clause-past-end",
+   "sha256": "f3180f0890774576c7dbe5902a74bf0e0d287b3907ff869bb43c736d4c920313",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "open-clause-nested-index",
+   "sha256": "a1223ccd4faf8e819a00363f12063d3471af91a2c27c4d77354748a8e70292af",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "false-not-whole",
+   "sha256": "743a16d6e64f7105560dfe98dd8e204c2270493b33255389867c1a486aa1df2b",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "true-alias",
+   "sha256": "0ff3f1d434b2cf9988513293daa7a0ffb90614921d576cc9952e581e5708bffc",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "false-alias",
+   "sha256": "e1bdde637116290f6d1f3801594f0870786c330bd10219820b3cd6011934b588",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "true-two-names",
+   "sha256": "3a5a384650440698666ae82eb2ba035216837a1d60681e09df8146010266551e",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "false-two-names",
+   "sha256": "bbcf2e519f32add8c66dae728f4c7e714d4071180c7011965f714946658c6fbe",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "true-frame-element",
+   "sha256": "fec9f05517ad431cebddfa667e8d566a4ebe76ed63d7e74f7452df5cc265ac88",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "false-frame-element",
+   "sha256": "96a7ddca529c1970b96fb4ca66287783c9965a4ece249331bb26dd4e2eddc1a8",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "false-undeclared",
+   "sha256": "111a9bac75f12bf65afe809718b10266be516eac6c43a3336f74658a64f1e732",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "true-sum",
+   "sha256": "73e0e0250d3345367f53f189be90b5c31379b321dfe2ad775cd88e85c86d1863",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "false-sum-past-end",
+   "sha256": "d8df704c22a2d9c03b24d07d977a06ec8c54b5b21be649d324a9e4758ef6120b",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "true-countdown",
+   "sha256": "993ef6c8a30ab13c6302f920f0c64f1439df19411e0cd74ac4c8279c53ba936d",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "false-countdown",
+   "sha256": "a68031e106e1b1c3b62ecd832b305e5616198269ca7c5040ae409cb0f3d98a8e",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "true-fill-other",
+   "sha256": "275d836f01f3cdbdb5a8b893fa03b72343ae0516ca41b43d515fede698126c34",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "false-fill-alias",
+   "sha256": "c5c91fbe9a8d8384679c755247611eb7690449c9393d8357e6c1d14586441edb",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "true-literal",
+   "sha256": "6c3b05d7537235925abf27d25c70c68acb987ac2cf92d610d994463881846808",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "false-literal",
+   "sha256": "2b28e0947a4bd93635031bc60159000f3943107402df2a8e06cbc2ce1be2c764",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "true-element-call",
+   "sha256": "7e4921f9e3090d41008e0c89f2819a368ae98f6ae827238bb82a259206282d8a",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "false-element-call-alias",
+   "sha256": "9e5a6497344319d448772caad546af7f058a0c75866ff988076fd985133033d8",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "true-tuple",
+   "sha256": "01362e615d037191480f59a85b916c43b7804b82d654a3596d55a3f5dbdd2cef",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "false-tuple",
+   "sha256": "83cae8cd1ee73ddd287d2056b0256e59ba530bec2470e5fa4489afbf29867c77",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "unsupported-push",
+   "sha256": "dccc6fd94577664913136c93918ae4d60d17d846becc9c3c03905a5337bd65c2",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "unsupported-hole",
+   "sha256": "2c27520087dacb882663f75ef7e92db40dc0a159e04f6edbb93b1743c33acd4f",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "unsupported-length-write",
+   "sha256": "56cf46f6964b24e6cea0b78d23b12232021a2284f66713226d876ac3d07e9b60",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "unsupported-for-of",
+   "sha256": "b4ed06f7bf1a7fb2f4c31160a0281af89bc0e4091f426e902c502891d4e96d99",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "unsupported-spread",
+   "sha256": "c640ad33b0cf63b48c4c681b3fd3f9ef553eaab0ce85cfa617df5edd05c8386d",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "unsupported-typed-array",
+   "sha256": "3a4fb1169b19fa335bc9e9c1223b8ea6069d554da95bc91804e655dda692d222",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "unsupported-array-result",
+   "sha256": "bb75af5f347e6d0f9da976c76e02bd75875c071be3cc687196969b72c97b715f",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "unsupported-mixed-elements",
+   "sha256": "a3d9380ebb2a26ed8d4e02e7d54afb22385b46cdfd090b638965af2258404eda",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "true-elements-number",
+   "sha256": "de55a96c5c865a494c4e1cade5156c855dcccf6eb8b5105c15710e7d311398e1",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "false-elements-number",
+   "sha256": "e16f381f2023ede9476201ba06ec37b74dbb5784423332d3ca1c67b516300b71",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "true-elements-nan",
+   "sha256": "81e4a55b64d835c183efcdb219762afa985c00c64cf44d3b10dac14c8629fff2",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "false-elements-nan",
+   "sha256": "171532d30000323b6e7a5e44ca43e1e2e8ffcda248690f9ef1c330d817def2ea",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "true-elements-boolean",
+   "sha256": "02716afd429b288c53403206c9878d52093db10fddd9dcecc58c8ce3d45806c1",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "false-elements-boolean",
+   "sha256": "17e195f852070875663de03a82c6b271f6d0e3bb928b3a8b6d45d63b1c964ee8",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "true-elements-string",
+   "sha256": "8e7a2a90bb725cf328cf3dac5a40a9146b8e5ca75dcdc4746cd8b9844d458f74",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "false-elements-string",
+   "sha256": "e3b1683c83f06189465263b37797160ae76b857599e380ccf12ff30224e399b4",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "true-chosen-array",
+   "sha256": "2899ac9c04526cddb4e6400241a575f17d369382bcb44321ca34ee5a1ccd7d20",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "false-chosen-array",
+   "sha256": "16011a2184ca9470c97b572313ce1403ff7f7763495f689dc75bf7f9d1282308",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "false-equal-array",
+   "sha256": "94487965fc77711add4655ca03231181fec99b0e68862cbe67af8580647b01fb",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "false-not-equal-array",
+   "sha256": "9db41cef5b8345272ba7e3afb966373749cafc396661cd6656afc92ca0f101c0",
+   "reason": "55 cases for heap.array, whose gate is closed, reviewed independently"
+  },
+  {
+   "id": "manifest",
+   "sha256": "29753a2bcc8da4e1c99ae51d2a56553139bca284ffeda1539a9ae82442a1d9ba",
+   "reason": "added array corpus cases"
+  },
+  {
+   "id": "true-literal-alone",
+   "sha256": "9cc3a4c7c48917d42fcabf90967ba77f06c2d8bd2f4412a9a79e2a60fe34a467",
+   "reason": "added array corpus cases"
+  },
+  {
+   "id": "false-literal-alone",
+   "sha256": "55c4f0a3b93c98c32a6e6989adea4f9ba093c06540846dc00add0c42eec2bf7d",
+   "reason": "added array corpus cases"
+  },
+  {
+   "id": "manifest",
+   "sha256": "6c17812f349ff23fac85f8503f3fbd3cdad1f70ed71e6524f74ab680d3b6066d",
+   "reason": "merged M6 array cases with existing operator and built-in corpus"
+  },
+  {
+   "id": "manifest",
+   "sha256": "d8aa7a2f95d663cc35c18c94b3c85161fdb64231977c53a2d0f83974bc08599c",
+   "reason": "Add verified scalar quantifier contract cases"
+  },
+  {
+   "id": "true-empty-range",
+   "sha256": "9b8cea1f509d6c213842d84a9bf710cc3c6e76440873208e12b71bf3c65d92bd",
+   "reason": "Add verified scalar quantifier contract cases"
+  },
+  {
+   "id": "false-empty-exists",
+   "sha256": "158dd64390636868bd1ae9bbe5eff16b068cb78dd07888941906d7b76d2a9d4a",
+   "reason": "Add verified scalar quantifier contract cases"
+  },
+  {
+   "id": "false-past-end-requires",
+   "sha256": "88b2dcde262f66e703483b26aa6bb4ceeaf8231c69bb9b8306785798b5cac377",
+   "reason": "Add verified scalar quantifier contract cases"
+  },
+  {
+   "id": "false-past-end-witness",
+   "sha256": "29d18106216d305bb5624afbe939c4c7803320c7c4c70059e940dc820fcffa68",
+   "reason": "Add verified scalar quantifier contract cases"
+  },
+  {
+   "id": "false-quantified-past-end",
+   "sha256": "900ccf266979a7536d7e18951a6266cf3b417df8fece0a5e1e9620d57e51a403",
+   "reason": "Add verified scalar quantifier contract cases"
+  },
+  {
+   "id": "true-nonempty-range",
+   "sha256": "bec1665c6550bd2c2ff27798cbd5db1555044a72926416a541c395e167f13e54",
+   "reason": "Add verified scalar quantifier contract cases"
+  },
+  {
+   "id": "true-nonempty-exists",
+   "sha256": "523395c81de60a1252e9c6873d63d87941babb13611e58580cd7f300e9c33ae0",
+   "reason": "Add verified scalar quantifier contract cases"
+  },
+  {
+   "id": "false-forall-first-element",
+   "sha256": "b520a9f148b7f5d8e3ca7562e6288668bc0b688af1e1dbea68875436abbfd894",
+   "reason": "Add verified scalar quantifier contract cases"
+  },
+  {
+   "id": "manifest",
+   "sha256": "ef785fb15350a51088544cc7af1b06bdf03c6142f1a9542280524edf2f9453e2",
+   "reason": "Record independent reviews of scalar quantifier cases"
+  },
+  {
+   "id": "manifest",
+   "sha256": "82e442f7530ba14346d876673209769c576d10c37440f17ad7733f51750a8d49",
+   "reason": "Add five probed loop quantifier cases"
+  },
+  {
+   "id": "true-fill",
+   "sha256": "ac80a8755bc5f53ef18f136ea93bb435698ed01e8bc481d7df0f359c77439d8f",
+   "reason": "Add five probed loop quantifier cases"
+  },
+  {
+   "id": "false-fill",
+   "sha256": "b43d4febea2bd9d31ec5ca0c7b4c483d1ae55564ee70cafd98c8911fb4cac486",
+   "reason": "Add five probed loop quantifier cases"
+  },
+  {
+   "id": "false-search",
+   "sha256": "572e6e479ea8a15752bc6a41f8b1797772c49ee192fd7564ae9aefeba23f5ed0",
+   "reason": "Add five probed loop quantifier cases"
+  },
+  {
+   "id": "true-max",
+   "sha256": "da081c143ff744915731ab338a97c92549f2973d760a308cdbd0447980360b64",
+   "reason": "Add five probed loop quantifier cases"
+  },
+  {
+   "id": "false-max",
+   "sha256": "8aba5d95a76ab5be3c4e30ff0f5a5ce9f0d9937bc4027c0f4590fe3394e5501c",
+   "reason": "Add five probed loop quantifier cases"
+  },
+  {
+   "id": "manifest",
+   "sha256": "c3bd68735c323be6291f9deb6fcf1e0f0dc83ab9bf873bb2de3e54e059e6a495",
+   "reason": "Add probed true-search case with index-integrality lemma"
+  },
+  {
+   "id": "true-search",
+   "sha256": "a5e330e7486ae6bb30d438a064e083be49f2c946e42a8d7fc440c74c49114895",
+   "reason": "Add probed true-search case with index-integrality lemma"
+  },
+  {
+   "id": "manifest",
+   "sha256": "48417a844df3497584dc518b7979128f1bcbf37cb0557cc11d4f12588d9af650",
+   "reason": "Record independent reviews of six scalar loop quantifier cases"
+  },
+  {
+   "id": "manifest",
+   "sha256": "cf12ef9105b0dc6a34c519a43e3ec41917765216106ae78bd620de2321771c9b",
+   "reason": "Preserve integrated quantifier corpus formatting"
+  },
+  {
+   "id": "manifest",
+   "sha256": "b28991ea205d015d60f640d9c86bd0fb2aa050ffb187d1fce2ad61be9f556f08",
+   "reason": "Add independently reviewed scalar quantifier loops and invalid contracts"
+  },
+  {
+   "id": "true-sorted-check",
+   "sha256": "00a87f873e1109d26bf56e9b9fbd8466886f8e24c935975a3281b8341e9a43cd",
+   "reason": "Add independently reviewed scalar quantifier loops and invalid contracts"
+  },
+  {
+   "id": "false-sorted-check",
+   "sha256": "e8ad2a721afa4c77a3a471a7cff41ff12455cf0bb1d342bb2c8eca565f844d9a",
+   "reason": "Add independently reviewed scalar quantifier loops and invalid contracts"
+  },
+  {
+   "id": "false-sorted-nan",
+   "sha256": "71c1b836c494721cfe1b9dc1285429d56ae8ee97d86c8f2ac8bdc31622b10486",
+   "reason": "Add independently reviewed scalar quantifier loops and invalid contracts"
+  },
+  {
+   "id": "true-equal",
+   "sha256": "753341e04799157d9e7f859c124645f0b0bb108b32c5b5415a3b2c62ff8995d1",
+   "reason": "Add independently reviewed scalar quantifier loops and invalid contracts"
+  },
+  {
+   "id": "true-add-one",
+   "sha256": "0bed8807156181cb02a552258209af7cea8e86620ba43b06bc5fa929bbbace83",
+   "reason": "Add independently reviewed scalar quantifier loops and invalid contracts"
+  },
+  {
+   "id": "false-add-one-alias",
+   "sha256": "8eb235d4443027cecb0be268e5ca9e1d0531e1145a5463c8e13d5fbed4368539",
+   "reason": "Add independently reviewed scalar quantifier loops and invalid contracts"
+  },
+  {
+   "id": "false-insertion-sort",
+   "sha256": "fe2f623d506a5aed1bea770784a138a13f5322c01c67c4dcee90a712f8dfc664",
+   "reason": "Add independently reviewed scalar quantifier loops and invalid contracts"
+  },
+  {
+   "id": "true-swap",
+   "sha256": "f3f8b6a75067ec9aad7913d62a2dafb862c6860b0b908d707b999e0c5c527b46",
+   "reason": "Add independently reviewed scalar quantifier loops and invalid contracts"
+  },
+  {
+   "id": "true-quantified-call",
+   "sha256": "598325cddc6983bc8a29db9cbd43b939272000ba89fa60dd13721123aeafa842",
+   "reason": "Add independently reviewed scalar quantifier loops and invalid contracts"
+  },
+  {
+   "id": "false-swap",
+   "sha256": "db095d19a7941dfa3a15817614eefcb7721c830a80188a4f8ec54443ba8e8072",
+   "reason": "Add independently reviewed scalar quantifier loops and invalid contracts"
+  },
+  {
+   "id": "reject-quantifier-element-in-bound",
+   "sha256": "788f3db6c2b47d6f77e937bb7da9d433dbcbeeb0c4b840ed119684133fe89e98",
+   "reason": "Add independently reviewed scalar quantifier loops and invalid contracts"
+  },
+  {
+   "id": "reject-quantifier-nonboolean-condition",
+   "sha256": "987426352e1b2f242baf1bc9a86106804e5a1cd396f1b272643a84921989a83f",
+   "reason": "Add independently reviewed scalar quantifier loops and invalid contracts"
+  },
+  {
+   "id": "reject-quantifier-not-array-index-use",
+   "sha256": "e3ed951902cd05109c101e6de0d69d78e24bd38f5e5606a9a426db6d21153e05",
+   "reason": "Add independently reviewed scalar quantifier loops and invalid contracts"
+  },
+  {
+   "id": "reject-quantifier-reused-nested-binder",
+   "sha256": "16ae770f41a0324176da67db3e44a372e24c018a3729f54dee49cc0ef422aa0f",
+   "reason": "Add independently reviewed scalar quantifier loops and invalid contracts"
+  },
+  {
+   "id": "reject-quantifier-unsupported-offset-access",
+   "sha256": "166b0c81deba04459b0554f08409d8b1415e3b477f2a532865418f5498b55657",
+   "reason": "Add independently reviewed scalar quantifier loops and invalid contracts"
+  },
+  {
+   "id": "reject-quantifier-wrong-arity",
+   "sha256": "468ff497b08eab8f15d2d9aa328461fc0d5e3efe6e68bd8bcaf4096a6f0aa368",
+   "reason": "Add independently reviewed scalar quantifier loops and invalid contracts"
+  },
+  {
+   "id": "manifest",
+   "sha256": "468c20d5603b8fc37a7dc8ca575a293dc4b270b1b2471fca986a7a8d0c8e595c",
+   "reason": "Add ten independently reviewed adaptations of the pinned Test262 suite"
+  },
+  {
+   "id": "t262-true-bigint-power-zero",
+   "sha256": "8582343d85de06f8fa2f56dcb9f1cc2f3e4cad72973a69b56023e882fef2a840",
+   "reason": "Add ten independently reviewed adaptations of the pinned Test262 suite"
+  },
+  {
+   "id": "t262-true-number-is-finite",
+   "sha256": "2f32d48eb940dccd3e2b7057745805ad71bca8d52d9824166b525227b6d04d7b",
+   "reason": "Add ten independently reviewed adaptations of the pinned Test262 suite"
+  },
+  {
+   "id": "t262-true-number-is-integer",
+   "sha256": "a9e2aa95b90c394d2b56ce6d86a8e0ba972ea44b6f00c12baf168c0d801d3eb1",
+   "reason": "Add ten independently reviewed adaptations of the pinned Test262 suite"
+  },
+  {
+   "id": "t262-true-number-is-nan",
+   "sha256": "4cdfdc035111546ad83f77873c49e75bff0dec1e228c11f0390ce96c3924c57b",
+   "reason": "Add ten independently reviewed adaptations of the pinned Test262 suite"
+  },
+  {
+   "id": "t262-true-number-is-safe-integer",
+   "sha256": "c246466dc3d3d934ff5f33a93ad12cdc323c9f4a68c7210839b5bb2c0352816f",
+   "reason": "Add ten independently reviewed adaptations of the pinned Test262 suite"
+  },
+  {
+   "id": "t262-true-number-max-safe-integer",
+   "sha256": "9a85013b7845cd530108e0c6c84be2db9e45b598a31036bae5e42a08fc6bdbdd",
+   "reason": "Add ten independently reviewed adaptations of the pinned Test262 suite"
+  },
+  {
+   "id": "t262-true-default-import",
+   "sha256": "09c3e77a246a9bc3df458eed16832d5e5c52af8917a753e4f75961bc4a30b4f5",
+   "reason": "Add ten independently reviewed adaptations of the pinned Test262 suite"
+  },
+  {
+   "id": "t262-true-object-is-number",
+   "sha256": "8024dd7ca3831d79c57d10e646348da64a01d1aa31c71f485db4b79e76fa35f7",
+   "reason": "Add ten independently reviewed adaptations of the pinned Test262 suite"
+  },
+  {
+   "id": "t262-true-arrow-implicit-return",
+   "sha256": "7564ff40298fa894373061a5471658918510a8b273dc4ec8caa4f928f51e8376",
+   "reason": "Add ten independently reviewed adaptations of the pinned Test262 suite"
+  },
+  {
+   "id": "t262-true-array-dense-literal",
+   "sha256": "4987ddda309970538d1e46d70ff080626f5b3d47e0e8783728131aca79af8552",
+   "reason": "Add ten independently reviewed adaptations of the pinned Test262 suite"
+  },
+  {
+   "id": "manifest",
+   "sha256": "bf5677bd23580a6d977cf9ad444e7e75e8410ad4113ed17621e90191a5a31316",
+   "reason": "Register the proven and independently reviewed insertion sort case"
+  },
+  {
+   "id": "true-insertion-sort",
+   "sha256": "0e83750085680a804b0d7dac9923c15b7ea8b64918c3e695201fa2c5c0422da5",
+   "reason": "Register the proven and independently reviewed insertion sort case"
+  },
+  {
+   "id": "manifest",
+   "sha256": "89123f0b3b5cfcdda82e5e1ba6ef7e984e5f5a24d2fa3e71705806f9fbe84954",
+   "reason": "Add nine independently reviewed Test262 value cases"
+  },
+  {
+   "id": "t262-true-bigint-power-small",
+   "sha256": "d2c0db8187d088a68ae02116745bae9932c37d55df9c4ad70f8d998663b5b9c0",
+   "reason": "Add nine independently reviewed Test262 value cases"
+  },
+  {
+   "id": "t262-true-global-infinity",
+   "sha256": "6b53bf849edc1e213332b9e64f78e49be389d117c971e8ee61d24b3ecee8a564",
+   "reason": "Add nine independently reviewed Test262 value cases"
+  },
+  {
+   "id": "t262-true-global-nan",
+   "sha256": "046df8492bf2194e86b7612e548b55aa8829adc1861b2c5e8d659859a671d7e3",
+   "reason": "Add nine independently reviewed Test262 value cases"
+  },
+  {
+   "id": "t262-true-number-is-finite-values",
+   "sha256": "559ccf39f5e89604b87974ee789e66207222ec5d7c1e9653411d79ba9e0847e4",
+   "reason": "Add nine independently reviewed Test262 value cases"
+  },
+  {
+   "id": "t262-true-number-is-integer-values",
+   "sha256": "6e9154a96b7f2fe877036906a87bb40a03aeb09783705277aff16670fc8a6abf",
+   "reason": "Add nine independently reviewed Test262 value cases"
+  },
+  {
+   "id": "t262-true-number-is-nan-values",
+   "sha256": "a687f5152495e63071c135b12e0be4dae65ecd653026ac5a4d131dd76969e8cf",
+   "reason": "Add nine independently reviewed Test262 value cases"
+  },
+  {
+   "id": "t262-true-number-is-safe-integer-values",
+   "sha256": "8d3a48e106cf9714ca73ccb55dd69605ac3ef2fcb4e75c700d8905f3c10e9fd6",
+   "reason": "Add nine independently reviewed Test262 value cases"
+  },
+  {
+   "id": "t262-true-object-is-booleans",
+   "sha256": "8fbe14d62eecdd9b6911245e503a77fbb8fe2f927f47922a479bc857945a431d",
+   "reason": "Add nine independently reviewed Test262 value cases"
+  },
+  {
+   "id": "t262-true-object-is-string",
+   "sha256": "71a51d1d62644bb27b9fce84234fad69f1f04e3c4759a1f1a330e442d5368d4e",
+   "reason": "Add nine independently reviewed Test262 value cases"
+  },
+  {
+   "id": "manifest",
+   "sha256": "87c5fac9836247b9d1814aaae4d200554d3fb74ba2c807078c3f95a97ea70876",
+   "reason": "Add independently reviewed Test262 arrow returns and negative BigInt exponentiation"
+  },
+  {
+   "id": "t262-true-arrow-block-return",
+   "sha256": "3ab9112c7966930fc74f7da60db34923c9f8d6b4bc37fa16935b42d7e715d273",
+   "reason": "Add independently reviewed Test262 arrow returns and negative BigInt exponentiation"
+  },
+  {
+   "id": "t262-true-arrow-lower-precedence",
+   "sha256": "6888778362ebae33a6f4c2f33f1ed61694f72e36be2a186b0f1d6d5bd32f5652",
+   "reason": "Add independently reviewed Test262 arrow returns and negative BigInt exponentiation"
+  },
+  {
+   "id": "t262-false-bigint-power-negative",
+   "sha256": "4253131719a92e343ecd51d5beab9e737fb79b40c17b3d1910c5b8d2fd413afe",
+   "reason": "Add independently reviewed Test262 arrow returns and negative BigInt exponentiation"
+  },
+  {
+   "id": "manifest",
+   "sha256": "934b4e322b33f8384910fb6f5fab5bd5e0a858fed3a9e1533acad5275f36862f",
+   "reason": "Add independently reviewed Test262 observations of empty and dense array literals"
+  },
+  {
+   "id": "t262-true-array-empty-literal",
+   "sha256": "60ce7f75cc7cfabc446dd2ba885dbd2f5d9c06c5d61473390467a5a565ea216a",
+   "reason": "Add independently reviewed Test262 observations of empty and dense array literals"
+  },
+  {
+   "id": "t262-true-array-dense-initial-elements",
+   "sha256": "8d0e84474d50fdd95c6fa250036e02095fba150a8ee547fe1c0949887993f45d",
+   "reason": "Add independently reviewed Test262 observations of empty and dense array literals"
+  },
+  {
+   "id": "manifest",
+   "sha256": "7c1041fdf321140c6984f493a5937a73e829bd6ad8ec25cedfb240a7a42c7c19",
+   "reason": "Add independently reviewed Test262 infinity checks for Number predicates"
+  },
+  {
+   "id": "t262-true-number-is-integer-infinity",
+   "sha256": "fd85f31bfcd4a7116e1d1b56c3a18f28415fe0de90f461e4337e598ac8d3a6f1",
+   "reason": "Add independently reviewed Test262 infinity checks for Number predicates"
+  },
+  {
+   "id": "t262-true-number-is-safe-integer-infinity",
+   "sha256": "83d1e73ddbac7d6198e466d419291c3f82fae38cefea620ba8c4f89aa0837995",
+   "reason": "Add independently reviewed Test262 infinity checks for Number predicates"
+  },
+  {
+   "id": "manifest",
+   "sha256": "139456a5248260e9372b493dcef7911bd2fdff9ed1c4c6e5e8b0c8e71be725f7",
+   "reason": "Cover the pinned arrow-function folder with reviewed eligible forms and documented exclusions"
+  },
+  {
+   "id": "t262-true-arrow-cover-expression",
+   "sha256": "0cc46167ba45ac82212e4440f10fbae227cc2487291af8140a14254f1b9b1850",
+   "reason": "Cover the pinned arrow-function folder with reviewed eligible forms and documented exclusions"
+  },
+  {
+   "id": "t262-true-arrow-cover-block",
+   "sha256": "6adf2c029d9806b53354b9e2f960719e04179956a5ff69531a0fc22b0e275008",
+   "reason": "Cover the pinned arrow-function folder with reviewed eligible forms and documented exclusions"
+  },
+  {
+   "id": "t262-true-arrow-cover-newline-expression",
+   "sha256": "516da3bd9a108bf18c8196fcaff6f5d6a1a1a4f0e6fa3340631ee7f3667a40dc",
+   "reason": "Cover the pinned arrow-function folder with reviewed eligible forms and documented exclusions"
+  },
+  {
+   "id": "t262-true-arrow-cover-newline-block",
+   "sha256": "a06cd8204763ee5611a1e418871df4ddcf5d88fa8ebb91abfde4f2a8d2945ed3",
+   "reason": "Cover the pinned arrow-function folder with reviewed eligible forms and documented exclusions"
+  },
+  {
+   "id": "manifest",
+   "sha256": "3a97e12723a6e2bbe24d300bb9fde3a7815ffd933792a2238aa1682eb75d7dfc",
+   "reason": "Cover the pinned Object.is folder with reviewed SameValue cases and documented exclusions"
+  },
+  {
+   "id": "t262-true-object-is-same-null",
+   "sha256": "fc463addfc0660f76d470066bdb0ff24b99c8fb764836f2adf563d7c2c35b907",
+   "reason": "Cover the pinned Object.is folder with reviewed SameValue cases and documented exclusions"
+  },
+  {
+   "id": "t262-true-object-is-same-undefined",
+   "sha256": "54375478a8f47849f07912a895950b5bab263594dbba601626a7c8ac7c2fac2e",
+   "reason": "Cover the pinned Object.is folder with reviewed SameValue cases and documented exclusions"
+  },
+  {
+   "id": "t262-true-object-is-null-undefined",
+   "sha256": "0ea9bfdc074c3f2a7a93ed3feefeec6d32f1481c889f655507f1b9659899bc5f",
+   "reason": "Cover the pinned Object.is folder with reviewed SameValue cases and documented exclusions"
+  },
+  {
+   "id": "t262-true-object-is-undefined-null",
+   "sha256": "63a01d61c89ca168f4ed2f74960617791cc6d62bd38c76124243cc07d125bd65",
+   "reason": "Cover the pinned Object.is folder with reviewed SameValue cases and documented exclusions"
+  },
+  {
+   "id": "t262-true-object-is-string-nullish",
+   "sha256": "8feeb3f774c102d55e7eb52466f7450158f5c293a8209065260a01ceab958afc",
+   "reason": "Cover the pinned Object.is folder with reviewed SameValue cases and documented exclusions"
+  },
+  {
+   "id": "t262-true-object-is-scalar-nullish",
+   "sha256": "bf65815715d9ebae87e75e40d790eccf119e6146243505422e52d6849e917c32",
+   "reason": "Cover the pinned Object.is folder with reviewed SameValue cases and documented exclusions"
+  },
+  {
+   "id": "manifest",
+   "sha256": "3f202e45ba3c5a3de30a9b24b8365a7d9278ec66777c8be315178fb39396a990",
+   "reason": "Isolate the fractional body-index safety obligation from contract definedness"
+  },
+  {
+   "id": "false-not-whole",
+   "sha256": "c296ceaf70a21774f6944f33d7240c5db0041e666cc787c3c45df39e931dfbc7",
+   "reason": "Isolate the fractional body-index safety obligation from contract definedness"
   }
  ]
 }

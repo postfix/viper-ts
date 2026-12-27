@@ -349,6 +349,23 @@ test("a division by zero is a violation without a clause", LIMIT, async () => {
   assert.equal(got.record!.runs[0]!.violates, "division-by-zero");
 });
 
+// Node's message names no operator, so the violation counts only where the trace reaches a negative exponent.
+test("a negative exponent is a violation without a clause, when the trace of the input reaches one", LIMIT, async () => {
+  const power: FunctionIr = { ...fn, requires: [], ensures: [], body: [{ kind: "return", value: bin("**", lit(2n), X), span }] };
+  const message = "undefined must be positive";
+  const stand = container((value) => (value < 0n ? threw("RangeError", message) : returned(2n ** (value % 8n))));
+  const got = await replay({ run: stand.run, fn: power, counterexamples: [{ v0_x: "(- 3)" }] });
+  assert.deepEqual(got.replay, {
+    status: "violation_found", witness: [big(-3n)], concreteOutcome: { threw: { name: "RangeError", message } },
+    clauseId: null, executionIdentity: identity,
+  });
+  assert.equal(valid(got.record), null);
+  assert.equal(got.record!.runs[0]!.violates, "negative-exponent");
+  // The same error from a target without a power is none that the proof models.
+  const other = await replay({ run: stand.run, fn: { ...power, body: [{ kind: "return", value: X, span }] }, counterexamples: [{ v0_x: "(- 3)" }] });
+  assert.equal(other.replay.status, "failed");
+});
+
 test("an input without a usable result counts as failed, never as a violation", LIMIT, async () => {
   const bad: (Outcome | null)[] = [
     null, { returned: { type: "other" } }, { returned: { type: "boolean", value: false } },
@@ -693,7 +710,7 @@ const shared = { arguments: [reference("o0"), reference("o0")], objects: [object
 const access = (operation: "read" | "write" | "other", id: string, field = "value") => ({ operation, object: id, field });
 type Records = Extract<ReplayRequest["inputs"][number], { objects: unknown }>;
 // What a function that does nothing prints.
-const idle = ({ objects }: Records): Outcome => ({ returned: big(0n), heap: objects, accesses: [], agree: true });
+const idle = ({ objects }: Records): Outcome => ({ returned: big(0n), heap: objects as Outcome['heap'] & object, accesses: [], agree: true });
 
 // Replays `first` before every generated input, which does nothing.
 async function replayRecords(first: Records, outcome: Outcome, fn: FunctionIr = records, resultBudget?: number) {
@@ -1300,4 +1317,39 @@ test("a target that is exported keeps its way when a file imports another name",
     links: [["module.mjs", "./lib.ts", "m1.mjs"], ["m1.mjs", "./t0.ts", "module.mjs"]],
   });
   assert.deepEqual(await eligibility(found[0]!, { start: DIRECT, modules }), { exportName: "k" });
+});
+
+// As "the search judges the values in several turns of the event loop" in witness.test.ts (code-review-28).
+test("replay judges the values in several turns of the event loop", LIMIT, async () => {
+  let turn = 0, running = true;
+  const reads: number[] = [];
+  const tick = () => { turn++; if (running) setImmediate(tick); };
+  const counted: Expression = { kind: "literal", type: "bigint", span, get value() { reads[turn] = (reads[turn] ?? 0) + 1; return -1n; } };
+  const square: Expression = { kind: "binary", operator: "*", left: X, right: X, type: "bigint", span };
+  const heavy: FunctionIr = {
+    ...fn, body: Array.from({ length: 500 }, (_, i) => ({ kind: "return" as const, value: lit(BigInt(10 * i + 5)), span })),
+    requires: [{ id: "requires[0]", expression: bin(">", square, counted), span }],
+  };
+  setImmediate(tick);
+  await replay({ run: container().run, fn: heavy });
+  running = false;
+  const most = Math.max(...reads.filter((n) => n !== undefined));
+  assert.ok(most > 0 && most < 500, `${most} reads in one turn`);
+});
+
+// Function values design "Replay": their statements load nothing. Only while their gate is open.
+test("a file with function values is eligible only while their gate is open, with the export name of each form", LIMIT, async (t) => {
+  const g = "const g = (x: bigint): bigint => x;\n";
+  const { found, close } = await targets([
+    "export const f = (x: bigint): bigint => x;", "const f = function h(x: bigint): bigint { return x; };\nexport {};",
+    "const f = (x: bigint): bigint => x;\nexport { f as k };", `${F}${g}export {};`,
+    "export default function f(x: bigint): bigint { return x; }",
+  ]);
+  t.after(close);
+  const eligible = (functionValues: boolean) => Promise.all(found.map((target) => eligibility(target, { start: DIRECT, functionValues })));
+  assert.deepEqual(await eligible(true), [{ exportName: "f" }, { exportName: "f", addedExport: "f" }, { exportName: "k" },
+    { exportName: "f", addedExport: "f" }, { exportName: "default" }]);
+  const closed = await eligible(false);
+  assert.deepEqual(closed.map((one) => ("reason" in one ? one.reason : one.exportName)),
+    [...Array(4).fill("the file has more than functions and types"), "default"]);
 });

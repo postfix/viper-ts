@@ -1,13 +1,14 @@
 // Finds an input that satisfies the preconditions (design "Witness search" and "Witness file").
-import { baseOf, type Nullish, type ValueType } from "../values.ts";
+import { baseOf, elementOf, isArray, type Nullish, type ScalarType, type ValueType } from "../values.ts";
 import { setImmediate } from "node:timers/promises";
 import { readPrecondition, type ProgramRun } from "../decision.ts";
-import { argumentsOf, clauseValue, OutOfWork, Work, WORK_BUDGET } from "../evaluate.ts";
+import { argumentsOf, clauseValue, concrete, JS_NULL, JS_UNDEFINED, OutOfWork, Work, WORK_BUDGET, type Concrete, type Operand } from "../evaluate.ts";
 import { JsonInputError, loadSchema, parseProjectJson } from "../json.ts";
 import type { Parameter } from "../frontend/subset.ts";
 import type { Clause, Expression, FunctionIr, Statement, Type } from "../lower/ir.ts";
 import { nextHigher, nextLower, numberText, stringText, type Value } from "../values.ts";
-import { checkInput, fromFile, isTooLarge, toFile, type FileInput, type Input } from "./input.ts";
+import { checkInput, fromFile, isTooLarge, MAX_ELEMENTS, toFile, type FileInput, type Input } from "./input.ts";
+import { integralConstant } from "../lower/lengths.ts";
 import { readCounterexample, type ModelParameter } from "./model.ts";
 import type { NonVacuity } from "./receipt.ts";
 
@@ -73,12 +74,21 @@ function literals(expression: Expression, found: (bigint | number | string)[]): 
         found.push(-(expression.operand.value as number));
       } else literals(expression.operand, found);
       return;
+    case "array-length":
+      literals(expression.operand, found);
+      return;
+    case "element":
+      literals(expression.index, found);
+      return;
     case "binary":
       literals(expression.left, found);
       literals(expression.right, found);
       return;
     case "conditional":
       for (const part of [expression.condition, expression.whenTrue, expression.whenFalse]) literals(part, found);
+      return;
+    case "array-literal":
+      for (const value of expression.elements) literals(value, found);
       return;
     case "allocate":
       for (const { value } of expression.fields) literals(value, found);
@@ -140,9 +150,22 @@ function bigintValues(found: readonly (bigint | number | string)[]): Value[] {
 // For a target with Math: the ties of round, and the number below the first of them.
 const MATH_NUMBERS = [1.5, -1.5, 2.5, -2.5, 0.49999999999999994];
 
-function numberValues(found: readonly (bigint | number | string)[], math: boolean): Value[] {
+// For a target with a bitwise operator or a shift on numbers: the edges of the 32 bits of a conversion. They come
+// behind all other values, without neighbors: in front, they would push the small values that meet preconditions on
+// several parameters out of the first inputs.
+const BIT_EDGES = [2 ** 31 - 1, 2 ** 32, 2 ** 32 + 1];
+const BIT_OPERATORS: ReadonlySet<unknown> = new Set(["&", "|", "^", "~", "<<", ">>", ">>>"]);
+
+// Whether a node of the function is one of these operators on numbers, in the body or in a clause.
+function hasBits(node: unknown): boolean {
+  if (typeof node !== "object" || node === null) return false;
+  const { operator, type } = node as { operator?: unknown; type?: unknown };
+  return (type === "number" && BIT_OPERATORS.has(operator)) || Object.values(node).some(hasBits);
+}
+
+function numberValues(found: readonly (bigint | number | string)[], math: boolean, bits: boolean): Value[] {
   const own = found.filter((n) => typeof n === "number");
-  const values = [...own.flatMap((n) => [n, n - 1, n + 1, nextLower(n), nextHigher(n)]), ...FIXED_NUMBERS, ...(math ? MATH_NUMBERS : [])];
+  const values = [...own.flatMap((n) => [n, n - 1, n + 1, nextLower(n), nextHigher(n)]), ...FIXED_NUMBERS, ...(math ? MATH_NUMBERS : []), ...(bits ? BIT_EDGES : [])];
   // Repeats are told by the bits: a set of numbers would take 0 and -0 as one value.
   const texts = new Set(values.map(numberText));
   return [...texts].slice(0, MAX_CANDIDATES).map((value) => ({ type: "number", value }));
@@ -158,20 +181,21 @@ function stringValues(found: readonly (bigint | number | string)[]): Value[] {
 
 const BOOLEANS: Value[] = [{ type: "boolean", value: true }, { type: "boolean", value: false }];
 
+// The invariants have the bounds of the loops, and the callees' preconditions what their arguments need.
+const clausesOf = ({ requires, ensures, body, callees }: Pick<FunctionIr, "requires" | "ensures" | "body" | "callees">) => [
+  ...requires, ...ensures, ...loopsOf(body).flatMap(({ invariants }) => invariants),
+  ...callees.flatMap(({ fn }) => fn.requires),
+];
+
 // The values that a parameter of each type takes, in their order.
 // The types that have a list of their own.
 type Listed = ValueType | "record";
 function valueLists({ requires, ensures, body, callees, math }: FunctionIr): Record<Listed, Value[]> {
   const found: (bigint | number | string)[] = [];
-  // The invariants have the bounds of the loops, and the callees' preconditions what their arguments need.
-  const clauses = [
-    ...requires, ...ensures, ...loopsOf(body).flatMap(({ invariants }) => invariants),
-    ...callees.flatMap(({ fn }) => fn.requires),
-  ];
-  for (const { expression } of clauses) literals(expression, found);
+  for (const { expression } of clausesOf({ requires, ensures, body, callees })) literals(expression, found);
   bodyLiterals(body, found);
   // A record has no list: its slots are its fields, see candidates().
-  return { bigint: bigintValues(found), boolean: BOOLEANS, number: numberValues(found, math === true), string: stringValues(found), record: [] };
+  return { bigint: bigintValues(found), boolean: BOOLEANS, number: numberValues(found, math === true, hasBits([clausesOf({ requires, ensures, body, callees }), body])), string: stringValues(found), record: [] };
 }
 
 // The list of a parameter or field: that of its type, or the strings of its literal union, one list for one union.
@@ -179,7 +203,7 @@ function listsOf(fn: FunctionIr): (type: Type, literals?: readonly string[], nul
   const values = valueLists(fn);
   const domains = new Map<string, Value[]>();
   return (type, literals, nullable) => {
-    const base = type === "record" || type === "nullish" ? type : baseOf(type) as ValueType;
+    const base = type === "record" || type === "nullish" ? type : baseOf(type as ScalarType) as ValueType;
     if (!literals && !nullable) return values[base as Listed];
     const key = `${base} ${literals?.join() ?? "*"} ${nullable?.join() ?? ""}`;
     let list = domains.get(key);
@@ -189,6 +213,288 @@ function listsOf(fn: FunctionIr): (type: Type, literals?: readonly string[], nul
     }
     return list;
   };
+}
+
+const unwrapped = (e: Expression): Expression => (e.kind === "wrap" || e.kind === "narrow" ? unwrapped(e.operand) : e);
+
+// The name of the parameter or field that the expression reads: its index among the parameters, and the field.
+function slotOf(e: Expression): string | undefined {
+  const read = unwrapped(e);
+  if (read.kind === "variable") return read.variable.kind === "parameter" ? `${read.variable.index}` : undefined;
+  if (read.kind === "array-length" || read.kind === "element") {
+    const array = unwrapped(read.kind === "element" ? read.array : read.operand);
+    if (array.kind !== "variable" || array.variable.kind !== "parameter") return undefined;
+    if (read.kind === "array-length") return `${array.variable.index}.length`;
+    // An element at a constant index has a slot of its own.
+    const index = integralConstant(read.index);
+    return index === undefined || index < 0n ? undefined : `${array.variable.index}[${index}]`;
+  }
+  return read.kind === "field" ? `${read.object.index}.${read.field}` : undefined;
+}
+
+// The value of a literal, also of one with a minus before it.
+function constantOf(e: Expression): { value: unknown } | undefined {
+  const read = unwrapped(e);
+  if (read.kind === "literal") return { value: read.value };
+  if (read.kind !== "unary" || read.operator !== "-" || read.operand.kind !== "literal") return undefined;
+  // The minus of a bigint and of a number; TypeScript has no type for "either of the two".
+  return { value: -(read.operand.value as number) };
+}
+
+// The value of a literal as concrete() gives that of a candidate.
+const operand = (value: unknown): unknown => (value === null ? JS_NULL : value === undefined ? JS_UNDEFINED : value);
+
+// The literals that the preconditions say a parameter or field is, and those that they say it is not.
+interface Facts { is: Set<unknown>; isNot: Set<unknown> }
+
+/**
+ * Takes from a list of values those that the preconditions rule out by themselves: each parameter or field that a
+ * precondition, or a part of a `&&` in one, compares with a literal, or reads as a condition. An input with such a
+ * value does not satisfy the preconditions, so no input that does is lost. A list that would be left empty stays,
+ * and so does a list that loses nothing: it is the same array, so the order of the inputs does not change.
+ *
+ * Each value is looked up in sets, so the time does not grow with the number of preconditions times that of values.
+ */
+export function narrowing(requires: readonly Clause[]): (list: Value[], slot: string) => Value[] {
+  const facts = new Map<string, Facts>();
+  const add = (slot: string | undefined, equal: boolean, literal: unknown) => {
+    if (slot === undefined) return;
+    let found = facts.get(slot);
+    if (!found) facts.set(slot, (found = { is: new Set(), isNot: new Set() }));
+    // Nothing is `!==` to NaN by being it, and a set would say so.
+    if (equal) found.is.add(literal);
+    else if (literal === literal) found.isNot.add(literal);
+  };
+  const walk = (e: Expression): void => {
+    if (e.kind === "binary" && e.operator === "&&") {
+      walk(e.left);
+      walk(e.right);
+    } else if (e.kind === "binary" && (e.operator === "===" || e.operator === "!==")) {
+      for (const [read, other] of [[e.left, e.right], [e.right, e.left]] as const) {
+        const constant = constantOf(other);
+        if (constant) add(slotOf(read), e.operator === "===", operand(constant.value));
+      }
+    } else if (e.kind === "unary" && e.operator === "!") add(slotOf(e.operand), true, false);
+    else add(slotOf(e), true, true);
+  };
+  for (const { expression } of requires) walk(expression);
+  return (list, slot) => {
+    const found = facts.get(slot);
+    if (!found) return list;
+    const { is, isNot } = found;
+    // A value is one literal at most, so with two different ones nothing fits; `===` takes 0 and -0 as one.
+    const [only] = is;
+    const left = list.filter((value) => {
+      const read: unknown = concrete(value);
+      return (is.size === 0 || (is.size === 1 && read === only)) && !isNot.has(read);
+    });
+    return left.length === 0 || left.length === list.length ? list : left;
+  };
+}
+
+// The lengths of the arrays among the candidates (M6 design "Inputs"): these, and those that a clause compares an
+// array's length with, each with its neighbours, up to the most elements of an input.
+const LENGTHS = [0, 1, 2, 3];
+const lengthValue = (length: number): Value => ({ type: "number", value: numberText(length) });
+const lengthOf = (value: Value) => concrete(value) as number;
+
+function lengthValues(fn: FunctionIr): Value[] {
+  const found = new Set(LENGTHS);
+  const walk = (e: Expression): void => {
+    if (e.kind === "binary") {
+      for (const [read, other] of [[e.left, e.right], [e.right, e.left]] as const) {
+        const constant = unwrapped(read).kind === "array-length" ? integralConstant(unwrapped(other)) : undefined;
+        if (constant === undefined) continue;
+        for (const length of [constant - 1n, constant, constant + 1n]) {
+          if (length >= 0n && length <= BigInt(MAX_ELEMENTS)) found.add(Number(length));
+        }
+      }
+      walk(e.left);
+      walk(e.right);
+    } else if (e.kind === "unary" || e.kind === "wrap" || e.kind === "narrow") walk(e.operand);
+    else if (e.kind === "conditional") for (const part of [e.condition, e.whenTrue, e.whenFalse]) walk(part);
+  };
+  for (const { expression } of clausesOf(fn)) walk(expression);
+  return [...found].sort((a, b) => a - b).map(lengthValue);
+}
+
+// Whether `e` reads no parameter or field but the ones that it adds to `slots`, and calls and makes nothing.
+function reads(e: Expression, slots: Set<string>): boolean {
+  switch (e.kind) {
+    case "literal": return true;
+    case "variable":
+    case "field":
+    case "array-length":
+    case "element": {
+      const slot = e.type === "record" || (typeof e.type === "string" && isArray(e.type)) ? undefined : slotOf(e);
+      if (slot !== undefined) slots.add(slot);
+      return slot !== undefined;
+    }
+    case "unary":
+    case "wrap":
+    case "narrow":
+    case "length": return reads(e.operand, slots);
+    case "binary": return reads(e.left, slots) && reads(e.right, slots);
+    case "conditional": return reads(e.condition, slots) && reads(e.whenTrue, slots) && reads(e.whenFalse, slots);
+    case "quantifier":
+    case "allocate":
+    case "array-literal":
+    case "call": return false;
+  }
+}
+
+// The parts of the preconditions, split at `&&`, that read one parameter or field alone, by its name. Those that
+// narrowing() reads off are left out.
+function judgeable(requires: readonly Clause[]): Map<string, Clause[]> {
+  const parts = new Map<string, Clause[]>();
+  const walk = (clause: Clause, e: Expression): void => {
+    if (e.kind === "binary" && e.operator === "&&") {
+      walk(clause, e.left);
+      walk(clause, e.right);
+      return;
+    }
+    const literal = e.kind === "binary" && (e.operator === "===" || e.operator === "!==") &&
+      ((slotOf(e.left) !== undefined && constantOf(e.right)) || (slotOf(e.right) !== undefined && constantOf(e.left)));
+    if (literal || slotOf(e.kind === "unary" && e.operator === "!" ? e.operand : e) !== undefined) return;
+    const slots = new Set<string>();
+    if (!reads(e, slots) || slots.size !== 1) return;
+    const slot = [...slots][0]!;
+    const found = parts.get(slot);
+    const part = { ...clause, expression: e };
+    if (found) found.push(part);
+    else parts.set(slot, [part]);
+  };
+  for (const clause of requires) walk(clause, clause.expression);
+  return parts;
+}
+
+// What evaluate() reads for the one parameter or field of a slot, with this value.
+function onlyValue(slot: string, value: Value, arrays: ReadonlySet<number>): Operand[] {
+  const [, index, field, element] = /^(\d+)(?:\.(.*)|\[(\d+)\])?$/s.exec(slot)!;
+  const values: Operand[] = [];
+  if (arrays.has(Number(index))) {
+    // The part reads the length or this one element alone.
+    const list: Concrete[] = [];
+    if (element === undefined) list.length = lengthOf(value);
+    else list[Number(element)] = concrete(value);
+    values[Number(index)] = { entry: list, current: list };
+    return values;
+  }
+  if (field === undefined) values[Number(index)] = concrete(value);
+  else {
+    const fields = new Map<string, Concrete>([[field, concrete(value)]]);
+    values[Number(index)] = { entry: fields, current: fields };
+  }
+  return values;
+}
+
+// The work between two turns of the event loop.
+const WORK_BETWEEN_TURNS = 5_000;
+
+interface Slot { slot: string; all: Value[]; list: Value[] }
+
+/**
+ * The lists of the parameters and fields, in order: that of its type (`all`), and without the values that its
+ * preconditions rule out by themselves (`list`). A part that reads one parameter or field alone is judged for
+ * each value, and a value for which it is false goes. The judging has `limit` units of work: what it did not
+ * reach keeps its values. It yields from time to time, for a turn of the event loop.
+ */
+function* judged(fn: FunctionIr, limit: number): Generator<undefined, Slot[]> {
+  const listOf = listsOf(fn);
+  const declared = new Map(fn.fields.map((field) => [field.name, field]));
+  const arrays = new Set(fn.parameters.flatMap(({ type }, i) => (isArray(type) ? [i] : [])));
+  const narrowed = narrowing(fn.requires);
+  const parts = judgeable(fn.requires);
+  const work = new Work(limit);
+  let turned = 0;
+  let over = false;
+  const result: Slot[] = [];
+  // Adds the slot and returns its list.
+  function* add(slot: string, all: Value[]): Generator<undefined, Value[]> {
+    let list = narrowed(all, slot);
+    const own = parts.get(slot);
+    if (own && !over) {
+      const left: Value[] = [];
+      for (const value of list) {
+        let ruledOut = false;
+        if (!over) {
+          try {
+            const values = onlyValue(slot, value, arrays);
+            for (const part of own) {
+              if (work.used - turned >= WORK_BETWEEN_TURNS) {
+                turned = work.used;
+                yield;
+              }
+              if (clauseValue(part, values, work) === false) {
+                ruledOut = true;
+                break;
+              }
+            }
+          } catch (error) {
+            if (!(error instanceof OutOfWork)) throw error;
+            over = true;
+          }
+        }
+        if (!ruledOut) left.push(value);
+      }
+      if (left.length > 0 && left.length < list.length) list = left;
+    }
+    result.push({ slot, all, list });
+    return list;
+  }
+  // One list for the arrays of every length and one for each length of a tuple.
+  const lengths = lengthValues(fn);
+  const tuples = new Map<number, Value[]>();
+  for (const [i, { type, fields, literals, nullable, length }] of fn.parameters.entries()) {
+    if (type === "record") {
+      for (const name of fields!) {
+        const field = declared.get(name)!;
+        yield* add(`${i}.${name}`, listOf(field.type, field.literals, field.nullable));
+      }
+    } else if (!isArray(type)) yield* add(`${i}`, listOf(type, literals, nullable));
+    else {
+      let all = lengths;
+      if (length !== undefined) {
+        all = tuples.get(length) ?? [lengthValue(length)];
+        tuples.set(length, all);
+      }
+      // A slot for each element that the array can have.
+      const most = lengthOf((yield* add(`${i}.length`, all)).at(-1)!);
+      const element = listOf(elementOf(type));
+      for (let k = 0; k < most; k++) yield* add(`${i}[${k}]`, element);
+    }
+  }
+  return result;
+}
+
+const prepared = new WeakMap<FunctionIr, Slot[]>();
+
+// Whether the tuples of the parameters have more elements than an input can, also where all that can be one
+// array are one: then no candidate could be used, and none is built. Two tuples can be one array when they have
+// one type and one length.
+const tooLong = ({ parameters }: FunctionIr) =>
+  [...new Map(parameters.map(({ type, length }) => [`${type} ${length}`, length ?? 0])).values()]
+    .reduce((sum, length) => sum + length, 0) > MAX_ELEMENTS;
+
+// judged() with a turn of the event loop at each yield: a signal is handled from the event loop. candidates()
+// then takes these lists. Without this call it makes the same ones in one go.
+export async function prepareCandidates(fn: FunctionIr, limit = WORK_BUDGET): Promise<void> {
+  if (prepared.has(fn) || tooLong(fn)) return;
+  const steps = judged(fn, limit);
+  let step = steps.next();
+  for (; !step.done; step = steps.next()) await setImmediate();
+  prepared.set(fn, step.value);
+}
+
+function slotsOf(fn: FunctionIr): Slot[] {
+  let found = prepared.get(fn);
+  if (!found) {
+    const steps = judged(fn, WORK_BUDGET);
+    let step = steps.next();
+    while (!step.done) step = steps.next();
+    prepared.set(fn, (found = step.value));
+  }
+  return found;
 }
 
 // Every choice of one position in each list, by the sum of the positions, then by the first list's position,
@@ -223,81 +529,120 @@ function* choices(lengths: readonly number[]): Generator<readonly number[]> {
   }
 }
 
-// Every way in which `count` record parameters can be the same object: the first gets 0, and each next one a
-// number from 0 to one more than the greatest before it. The greatest list comes first. It gives the same array
-// each time, and it does not recurse, because a function can have thousands of parameters.
-function* aliasCases(count: number): Generator<readonly number[]> {
+// What the objects of a reference parameter are: two parameters can be one object only of one representation,
+// and two tuples only of one length. An array of any length and a tuple can be one.
+interface Shape { type: string; length?: number }
+
+// Every way in which the reference parameters can be the same object: the first gets 0, and each next one a
+// number from 0 to one more than the greatest before it, of an object that it can be. The greatest list comes
+// first. It gives the same array each time, and it does not recurse, because a function can have thousands of
+// parameters.
+export function* aliasCases(shapes: readonly Shape[]): Generator<readonly number[]> {
+  const count = shapes.length;
   const objects = Array.from({ length: count }, (_, i) => i);
+  // Whether the parameter can be the object with those before it that are. A wrong beginning is left at once:
+  // made and refused afterwards, such cases would neither count to the limit of candidates nor end in time.
+  const joins = (at: number, object: number) => shapes.every(({ type, length }, i) => i >= at || objects[i] !== object ||
+    (type === shapes[at]!.type && (length === undefined || shapes[at]!.length === undefined || length === shapes[at]!.length)));
   for (;;) {
     yield objects;
     let at = count - 1;
-    while (at > 0 && objects[at] === 0) at--;
+    let next = -1;
+    for (; at > 0; at--) {
+      for (next = objects[at]! - 1; next >= 0 && !joins(at, next); next--);
+      if (next >= 0) break;
+    }
     if (at <= 0) return;
-    objects[at]! -= 1;
+    objects[at] = next;
     let greatest = 0;
     for (let i = 0; i <= at; i++) greatest = Math.max(greatest, objects[i]!);
     for (let i = at + 1; i < count; i++) objects[i] = ++greatest;
   }
 }
 
-// The inputs of a target with record parameters. A slot is a scalar parameter or one modeled field of a record
-// parameter. An input that was already given is left out.
-function* recordCandidates(fn: FunctionIr): Generator<Input> {
-  const listOf = listsOf(fn);
-  const declared = new Map(fn.fields.map((field) => [field.name, field]));
-  const lists = fn.parameters.flatMap(({ type, fields, literals, nullable }) => (type === "record"
-    ? fields!.map((name) => listOf(declared.get(name)!.type, declared.get(name)!.literals, declared.get(name)!.nullable))
-    : [listOf(type, literals, nullable)]));
-  const count = fn.parameters.filter(({ type }) => type === "record").length;
+// The inputs of a target with record or array parameters. A slot is a scalar parameter, one modeled field of a
+// record parameter, or the length or one element of an array parameter. An input that was already given is left out.
+function* objectCandidates(fn: FunctionIr): Generator<Input> {
+  if (tooLong(fn)) return;
+  const slots = slotsOf(fn);
+  const lists = slots.map(({ list }) => list);
+  // What the objects of each reference parameter are: two parameters can be one object only of one representation.
+  const shapes = fn.parameters.filter(({ type }) => type === "record" || isArray(type))
+    .map(({ type, length }): Shape => ({ type: String(type), ...(length !== undefined && { length }) }));
   const given = new Set<string>();
 
-  // The input of one choice of values and one alias case, or nothing when it was given before.
+  // The input of one choice of values and one alias case, or nothing when it was given before or when the two
+  // parameters of one array differ in their length.
   function* input(at: readonly number[], cases: readonly number[]): Generator<Input> {
-    const objects: Map<string, Value>[] = [];
-    // The positions that count: a shared object takes a field from the first parameter that declares it.
+    const objects: ({ fields: Map<string, Value> } | { length: number; elements: Value[] })[] = [];
+    // The positions that count: a shared object takes a part from the first parameter that has it.
     const used: number[] = [];
     let slot = 0;
-    let record = 0;
+    let reference = 0;
+    let fits = true;
     const take = () => {
       used.push(at[slot]!);
       return lists[slot]![at[slot]!]!;
     };
-    const args = fn.parameters.map(({ type, fields }): Input["arguments"][number] => {
-      if (type !== "record") {
-        const value = take();
+    const args = fn.parameters.map(({ type, fields, length }): Input["arguments"][number] => {
+      if (type !== "record" && !isArray(type)) {
+        const value = take() as Value;
         slot++;
         return value;
       }
-      const number = cases[record++]!;
-      const object = (objects[number] ??= new Map());
+      const number = cases[reference++]!;
+      if (isArray(type)) {
+        // The most elements that this parameter has slots for.
+        const own = lengthOf(lists[slot]!.at(-1)!);
+        const first = objects[number] === undefined;
+        const object = (objects[number] ??= { length: lengthOf(take() as Value), elements: [] }) as { length: number; elements: Value[] };
+        slot++;
+        if (length !== undefined && object.length !== length) fits = false;
+        for (let i = 0; i < own; i++, slot++) {
+          if (first && i < object.length) object.elements[i] = take() as Value;
+        }
+        return { type: "record", ref: `o${number}` };
+      }
+      const object = (objects[number] ??= { fields: new Map() }) as { fields: Map<string, Value> };
       for (const name of fields!) {
-        if (!object.has(name)) object.set(name, take());
+        if (!object.fields.has(name)) object.fields.set(name, take() as Value);
         slot++;
       }
       return { type: "record", ref: `o${number}` };
     });
+    if (!fits) return;
     const key = `${cases.join()};${used.join()}`;
     if (given.has(key)) return;
     given.add(key);
-    yield { arguments: args, objects: objects.map((fields, n) => ({ id: `o${n}`, fields: Object.fromEntries(fields) })) };
+    yield {
+      arguments: args,
+      objects: objects.map((object, n) => ("fields" in object
+        ? { id: `o${n}`, fields: Object.fromEntries(object.fields) }
+        : { id: `o${n}`, elements: object.elements })),
+    };
   }
 
   // First different values: each slot takes the value that counts the earlier slots of its type.
-  const seen = new Map<Value[], number>();
-  const different = lists.map((list) => {
-    const earlier = seen.get(list) ?? 0;
-    seen.set(list, earlier + 1);
-    return earlier % list.length;
+  // Of its own list, which can have lost values, the first one that no earlier slot of the type took.
+  const seen = new Map<Value[], { count: number; taken: Set<Value> }>();
+  const different = slots.map(({ all }, i) => {
+    let earlier = seen.get(all);
+    if (!earlier) seen.set(all, (earlier = { count: 0, taken: new Set() }));
+    const list = lists[i]!;
+    const free = list.findIndex((value) => !earlier.taken.has(value));
+    const at = free >= 0 ? free : earlier.count % list.length;
+    earlier.count += 1;
+    earlier.taken.add(list[at]!);
+    return at;
   });
-  for (const cases of aliasCases(count)) yield* input(different, cases);
+  for (const cases of aliasCases(shapes)) yield* input(different, cases);
   for (const at of choices(lists.map((list) => list.length))) {
-    for (const cases of aliasCases(count)) yield* input(at, cases);
+    for (const cases of aliasCases(shapes)) yield* input(at, cases);
   }
 }
 
 function* scalarCandidates(fn: FunctionIr): Generator<Input> {
-  const listOf = listsOf(fn);
-  const lists = fn.parameters.map(({ type, literals, nullable }) => listOf(type, literals, nullable));
+  const lists = slotsOf(fn).map(({ list }) => list);
   for (const at of choices(lists.map((list) => list.length))) {
     yield { arguments: lists.map((list, i) => list[at[i]!]!), objects: [] };
   }
@@ -305,7 +650,7 @@ function* scalarCandidates(fn: FunctionIr): Generator<Input> {
 
 // The first 1,000 inputs in the design's order. The witness search and replay share it.
 export function* candidates(fn: FunctionIr): Generator<Input> {
-  const all = fn.parameters.some(({ type }) => type === "record") ? recordCandidates(fn) : scalarCandidates(fn);
+  const all = fn.parameters.some(({ type }) => type === "record" || isArray(type)) ? objectCandidates(fn) : scalarCandidates(fn);
   let count = 0;
   for (const input of all) {
     yield input;
@@ -378,6 +723,7 @@ export async function findInput(
   const user = await first(userInputs, (i) => problems.push(
     `witness file: inputs[${i}] needs more evaluation work than the limit of one target, so it and the inputs after it were not used`));
   if (user) return found("user", user);
+  await prepareCandidates(fn);
   const counted = function* () {
     for (const input of candidates(fn)) {
       tried += 1;

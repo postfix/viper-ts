@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { clauseEnvironment, evaluate } from '../../src/evaluate.ts';
 import type { Expression } from '../../src/lower/ir.ts';
-import { searchWork } from '../../src/frontend/math.ts';
+import { commentWork, searchWork } from '../../src/frontend/math.ts';
 import { rules } from '../../src/lower/lower.ts';
 import { checked, project } from './helpers/loops.ts';
 
@@ -76,7 +76,7 @@ const REFUSED: Record<string, [string, RegExp]> = {
   'an augmentation of Math': [`export {};\ndeclare global { interface Math { twice(x: number): number } }\n${body('Math.abs(x)', 'x: number')}`, /./],
   'a declared global Math': [`export {};\ndeclare global { var Math: Math }\n${body('Math.abs(x)', 'x: number')}`, /./],
   'a constant of an augmented Math': [`export {};\ndeclare global { interface Math { readonly tau: number } }\n${body('Math.PI', 'x: number')}`, /./],
-  '** beside Math': [body('Math.abs(x) ** 2', 'x: number'), /this operator is not supported|\*\*/],
+  '** beside Math': [body('Math.abs(x) ** 2', 'x: number'), /the operator \*\* on numbers is not supported/],
 };
 
 for (const [name, [source, message]] of Object.entries(REFUSED)) {
@@ -84,7 +84,8 @@ for (const [name, [source, message]] of Object.entries(REFUSED)) {
     const found = await checked(t, source, {}, {});
     assert.notEqual(found.reasonCode, null);
     assert.ok(found.rejections.some((one) => message.test(one.message)), JSON.stringify(found.rejections));
-    assert.ok(!found.rules.some((rule) => rule.startsWith('math-')), found.rules.join());
+    // Beside Math, the operator is what is refused: its operands are read first, as `**` of bigint values is supported.
+    if (name !== '** beside Math') assert.ok(!found.rules.some((rule) => rule.startsWith('math-')), found.rules.join());
   });
 }
 
@@ -246,7 +247,7 @@ const SEARCHED = { 'tsconfig.json': JSON.stringify({ compilerOptions: { strict: 
 async function changeOf(t: Parameters<typeof project>[0], other: string) {
   const opened = await project(t, 'export function f(x: number): number { return Math.abs(x); }', { ...SEARCHED, 'src/other.ts': other });
   const target = await opened.target('src/main.ts', 'f');
-  return opened.analyze(() => target.mathChange());
+  return opened.analyze(() => target.changeOf("Math"));
 }
 
 for (const [name, source] of Object.entries(CHANGES)) {
@@ -322,6 +323,8 @@ const NOT_TAKEN: Record<string, { other: string; files?: Record<string, string>;
     other: 'declare namespace JSX { interface IntrinsicElements { a: {} } }\n// @ts-ignore\nexport const x = <a />;' },
   'a factory named in a line comment': { in: 'src/other.tsx', options: { jsx: 'react', jsxFactory: 'h', jsxFragmentFactory: 'h' },
     other: '// @jsxFrag Math\ndeclare namespace JSX { interface IntrinsicElements { a: {} } }\nfunction h(_: unknown, __: null) {}\n// @ts-ignore\nexport const x = <a />;' },
+  'a factory named in a pragma after a shebang': { in: 'src/other.tsx', options: { jsx: 'react' },
+    other: '#!/usr/bin/env node\n// @jsx Math.max\ndeclare namespace JSX { interface IntrinsicElements { a: {} } }\n// @ts-ignore\nexport const x = <a />;' },
   // Node: (global as any)['Ma' + 'th'] is Math.
   'a namespace global of const enums, and a key that nothing tells': {
     other: "export {};\nnamespace global { export const enum E { a } }\nconst k: string = 'Ma' + 'th';\n(global as any)[k].abs = () => -1;" },
@@ -381,13 +384,14 @@ const TAKEN: Record<string, { other: string; files?: Record<string, string>; opt
     other: 'export {};\nfunction dec(_: object, __: string) {}\nexport class A { @dec x!: number; }' },
 };
 
-async function changeIn(t: Parameters<typeof project>[0], { other, files = {}, options = {}, in: file = 'src/other.ts' }: (typeof TAKEN)[string]) {
+async function changeIn(t: Parameters<typeof project>[0], { other, files = {}, options = {}, in: file = 'src/other.ts' }: (typeof TAKEN)[string],
+  searched: 'Math' | 'Number' | 'Object' = 'Math') {
   const tsconfig = JSON.parse(SEARCHED['tsconfig.json']);
   Object.assign(tsconfig.compilerOptions, options);
   const opened = await project(t, 'export function f(x: number): number { return Math.abs(x); }',
     { 'tsconfig.json': JSON.stringify(tsconfig), ...files, [file]: other });
   const target = await opened.target('src/main.ts', 'f');
-  return { file, change: await opened.analyze(() => target.mathChange()) };
+  return { file, change: await opened.analyze(() => target.changeOf(searched)) };
 }
 
 for (const [name, given] of Object.entries(NOT_TAKEN)) {
@@ -400,6 +404,41 @@ for (const [name, given] of Object.entries(NOT_TAKEN)) {
 for (const [name, given] of Object.entries(TAKEN)) {
   test(`Math is not changed beside ${name}`, LIMIT, async (t) => {
     assert.equal((await changeIn(t, given)).change, undefined);
+  });
+}
+
+// The same for `Number` and `Object` (built-ins design "Shadowed and replaced globals"). For a decorated member the
+// compiler writes `Number` for `number`, and `Object` for an object type, so no type has to name them.
+for (const searched of ['Number', 'Object'] as const) {
+  const hidden = `// @ts-ignore\n(${searched} as any).x = 1;`;
+  const cases: Record<string, (typeof TAKEN)[string]> = {
+    'a namespace of const enums': { other: `export {};\nnamespace ${searched} { export const enum E { a } }\n${hidden}` },
+    'a type-only import': { other: `import type { ${searched} } from './third.js';\n${hidden}`, files: { 'src/third.ts': `export const ${searched} = { x: 0 };` } },
+    'a fragment factory': { in: 'src/other.tsx', options: { jsx: 'react', jsxFactory: 'h', jsxFragmentFactory: searched },
+      other: 'export {};\nfunction h(of: any, _: any) { of.x = 1; }\nexport const x = <></>;' },
+    'a decorated member of a number': { options: { emitDecoratorMetadata: true },
+      other: 'export {};\nfunction dec(_: object, __: string) {}\nexport class A { @dec x!: number; }' },
+    'a decorated member of an object type': { options: { emitDecoratorMetadata: true },
+      other: 'export {};\nfunction dec(_: object, __: string) {}\nexport class A { @dec x!: object; }' },
+  };
+  for (const [name, given] of Object.entries(cases)) {
+    test(`${searched} is the global one beside ${name}`, LIMIT, async (t) => {
+      const { file, change } = await changeIn(t, given, searched);
+      assert.equal(change?.file, file);
+    });
+  }
+}
+
+// More ways to `Number` and `Object`.
+const OTHER_WAYS: Record<string, [searched: 'Number' | 'Object', other: string]> = {
+  'constructor read by an assignment pattern': ['Number', 'let c: unknown;\n({ constructor: c } = 5 as unknown as { constructor: unknown });\nexport { c };'],
+  'a declared Number': ['Number', 'declare const Number: any;\nexport const n = Number;'],
+  'a declared Object': ['Object', 'declare const Object: any;\nexport const o = Object;'],
+  'a call of Object': ['Object', 'export const o: unknown = Object(1);'],
+};
+for (const [name, [searched, other]] of Object.entries(OTHER_WAYS)) {
+  test(`${searched} may be changed by ${name}`, LIMIT, async (t) => {
+    assert.equal((await changeIn(t, { other }, searched)).change?.file, 'src/other.ts');
   });
 }
 
@@ -437,7 +476,7 @@ test('a name that another file declares without JavaScript is not the global obj
   const opened = await project(t, 'export function f(x: number): number { return Math.abs(x); }', { ...SEARCHED, 'src/other.ts': other,
     'src/third.ts': 'export function h(parent: string[]) { const frames = parent; return frames; }' });
   const target = await opened.target('src/main.ts', 'f');
-  assert.equal(await opened.analyze(() => target.mathChange()), undefined);
+  assert.equal(await opened.analyze(() => target.changeOf("Math")), undefined);
 });
 
 test('Math of an imported namespace of the project is not a change of Math', LIMIT, async (t) => {
@@ -446,7 +485,7 @@ test('Math of an imported namespace of the project is not a change of Math', LIM
     'src/other.ts': "import * as lib from './lib.js'; import { Math as M } from './lib.js'; export const a = lib.Math.abs + M.abs;",
   });
   const target = await opened.target('src/main.ts', 'f');
-  assert.equal(await opened.analyze(() => target.mathChange()), undefined);
+  assert.equal(await opened.analyze(() => target.changeOf("Math")), undefined);
 });
 
 // The work of the search grows with the size of the project, not with its square: counted, never timed. Each of
@@ -496,4 +535,13 @@ test('a property read through many unions of classes is decided once for each', 
   assert.equal(await changeOf(t, branching(8)), undefined);
   const steps = searchWork.steps - before;
   assert.ok(steps <= 3000, `${steps} steps`);
+});
+
+// The comments in front of the first statement are the text that a file chooses freely (code-review-48).
+test('the comments in front of the first statement are read in one pass', LIMIT, async (t) => {
+  const other = `#!${'/*x'.repeat(20_000)}\nexport const q = 1;\n`;
+  const before = commentWork.read;
+  await changeIn(t, { other });
+  const read = commentWork.read - before;
+  assert.ok(read > 0.9 * other.length && read <= 2 * other.length, `${read} of ${other.length}`);
 });

@@ -8,10 +8,10 @@ import type { BinaryOperator, Expression, FunctionIr, Statement, ValueType, Vari
 import type { Callee } from "../../src/lower/lower.ts";
 import { canonicalInput, checkInput, inputText as textOfInput, isTooLarge as tooLarge, toFile, type Input } from "../../src/evidence/input.ts";
 import {
-  candidates as inputsOf, checkWitnesses as checkInputs, findInput as search, readWitnesses as readInputs, WitnessError,
+  candidates as inputsOf, checkWitnesses as checkInputs, findInput as search, readWitnesses as readInputs, satisfiesInTurns, WitnessError,
 } from "../../src/evidence/witness.ts";
 import { loadSchema } from "../../src/json.ts";
-import { CLAUSE_WORK } from "../../src/evaluate.ts";
+import { CLAUSE_WORK, WORK_BUDGET } from "../../src/evaluate.ts";
 import type { ProgramRun } from "../../src/decision.ts";
 import type { Parameter } from "../../src/frontend/subset.ts";
 import { createHash } from "node:crypto";
@@ -47,6 +47,8 @@ const bin = (operator: BinaryOperator, left: Expression, right: Expression): Exp
 });
 const minus = (operand: Expression): Expression => ({ kind: "unary", operator: "-", operand, type: "bigint", span });
 const X = read(parameter(0));
+// A clause that is always true: its literals are read as before, and no value is taken out by it.
+const kept = (e: Expression) => bin("||", e, lit(true));
 
 function func(types: ValueType[], extra: { requires?: Expression[]; ensures?: Expression[]; body?: Statement[] } = {}): FunctionIr {
   const clauses = (list: string, expressions: Expression[] = []) =>
@@ -80,7 +82,7 @@ test("literals come first: requires, ensures, body, each from left to right with
     { kind: "return", value: lit(900n), span },
   ];
   const fn = func(["bigint"], {
-    requires: [bin(">", bin("+", lit(100n), X), minus(lit(200n))), bin(">", X, lit(101n))],
+    requires: [kept(bin(">", bin("+", lit(100n), X), minus(lit(200n)))), kept(bin(">", X, lit(101n)))],
     // The minus of a subtraction does not belong to the literal; a repeated value is kept once.
     ensures: [bin("===", minus(minus(lit(300n))), lit(2n))],
     body,
@@ -292,7 +294,12 @@ test("limitReached is true when the 1,000th candidate is the first that fits", a
   const types = Array<ValueType>(10).fill("boolean");
   for (const [index, limitReached] of [[998, false], [999, true]] as const) {
     const wanted = every[index]!.map((position) => position === 0);
-    const requires = wanted.map((value, i) => bin("===", read(parameter(i, "boolean")), lit(value)));
+    // A disjunction that reads two parameters, so that the search does not take values out of the lists and
+    // tries the input at `index`.
+    const requires = wanted.map((value, i) => {
+      const other = read(parameter((i + 1) % wanted.length, "boolean"));
+      return bin("||", bin("===", read(parameter(i, "boolean")), lit(value)), bin("!==", other, other));
+    });
     const got = await findInput(func(types, { requires }), [], [], runner("success").run);
     assert.deepEqual(got.nonVacuity, { method: "candidate", status: "witness_found", witness: wanted.map(bool), limitReached });
   }
@@ -442,7 +449,7 @@ test("a number literal comes with n - 1, n + 1 and its two neighbours", () => {
 test("number literals are read from requires, then ensures, then the body", () => {
   const P = read(parameter(0, "number"));
   const fn = func(["number"], {
-    requires: [bin(">", P, lit(100))], ensures: [bin(">", P, lit(200))],
+    requires: [kept(bin(">", P, lit(100)))], ensures: [bin(">", P, lit(200))],
     body: [{ kind: "return", value: lit(300), span }],
   });
   const near = (n: number, below: number, above: number) => [n, n - 1, n + 1, below, above];
@@ -454,7 +461,7 @@ test("number literals are read from requires, then ensures, then the body", () =
 
 test("a bigint parameter takes only bigint literals, and a number parameter only number literals", () => {
   const fn = func(["bigint", "number"], {
-    requires: [bin(">", read(parameter(0)), lit(7n)), bin(">", read(parameter(1, "number")), lit(5))],
+    requires: [kept(bin(">", read(parameter(0)), lit(7n))), kept(bin(">", read(parameter(1, "number")), lit(5)))],
   });
   const inputs = all(fn);
   const column = (i: number) => [...new Set(inputs.map((input) => input[i]))];
@@ -477,7 +484,7 @@ const CELL: Shape = { value: "bigint" };
 // An input as its references and scalars, and the values of each object's fields in the order of their names.
 const short = ({ arguments: values, objects }: Input) => [
   values.map((v) => (v.type === "record" ? v.ref : plain([v])[0])),
-  objects.map(({ fields }) => plain(Object.keys(fields).sort().map((name) => fields[name]!))),
+  objects.map(({ fields }) => plain(Object.keys(fields!).sort().map((name) => fields![name]!))),
 ];
 const first = (fn: FunctionIr, count: number) => {
   const found: Input[] = [];
@@ -597,12 +604,14 @@ test("the candidate search stops at the limit of work, as after 1,000 candidates
 });
 
 test("the work of all candidates counts together, the same at each run", async () => {
-  // Each candidate costs 1 for its argument, the clause, and the nodes ===, +, x, 10n and 12n.
-  const cost = 1 + CLAUSE_WORK + 5;
-  // The candidates are 10, 9, 11, 12, 13, then the fixed 0, 1, -1 and 2: the ninth is 2.
-  const fn = func(["bigint"], { requires: [bin("===", bin("+", X, lit(10n)), lit(12n))] });
-  assert.equal((await searched(fn, [], notShown().run, 9 * cost - 1)).nonVacuity.status, "unknown");
-  const got = await searched(fn, [], noProgram, 9 * cost);
+  // Each candidate costs 1 for each argument, the clause, and the nodes ===, +, x, 10n, ?:, b and 12n. The clause
+  // reads two parameters, so no value is taken out of a list beforehand.
+  const cost = 2 + CLAUSE_WORK + 7;
+  // x is 10, 9, 11, 12, 13, then the fixed 0, 1, -1 and 2, and b is true or false: 2 comes first in the 17th input.
+  const either: Expression = { kind: "conditional", condition: read(parameter(1, "boolean")), whenTrue: lit(12n), whenFalse: lit(12n), type: "bigint", span };
+  const fn = func(["bigint", "boolean"], { requires: [bin("===", bin("+", X, lit(10n)), either)] });
+  assert.equal((await searched(fn, [], notShown().run, 17 * cost - 1)).nonVacuity.status, "unknown");
+  const got = await searched(fn, [], noProgram, 17 * cost);
   assert.deepEqual([got.nonVacuity.status, got.nonVacuity.limitReached, got.problem], ["witness_found", false, undefined]);
 });
 
@@ -634,7 +643,7 @@ const plainTargets = (): FunctionIr[] => {
     { kind: "if", span, condition: bin(">", X, lit(7n)), thenBody: [{ kind: "return", value: lit(400n), span }], elseBody: [] },
     { kind: "return", value: X, span },
   ];
-  const mixed = func(["bigint"], { requires: [bin(">", X, minus(lit(3n)))], ensures: [bin("<", X, lit(20n))], body });
+  const mixed = func(["bigint"], { requires: [kept(bin(">", X, minus(lit(3n))))], ensures: [bin("<", X, lit(20n))], body });
   return [
     mixed,
     func(["number", "boolean"], { ensures: [bin("<", read(parameter(0, "number")), lit(0.25))] }),
@@ -664,7 +673,7 @@ test("the literals of loops, invariants and a callee's requires have their place
   const inner = loop(1, 700n, 400n, [{ kind: "evaluate", value: call as Extract<Expression, { kind: "call" }>, span }], 900n);
   const fn = {
     ...func(["bigint"], {
-      requires: [bin(">", X, lit(100n))], ensures: [bin(">", X, lit(200n))],
+      requires: [kept(bin(">", X, lit(100n)))], ensures: [bin(">", X, lit(200n))],
       body: [loop(0, 600n, 300n, [inner], 1000n), { kind: "return", value: lit(1100n), span }],
     }),
     callees: [callee],
@@ -677,4 +686,48 @@ test("only a target with Math also tries the ties of Math.round and the number b
   const values = (math: boolean) => all({ ...func(["number"]), returnType: "number", ...(math && { math: true }) }).map(([value]) => value);
   const added = values(true).filter((value) => !values(false).includes(value));
   assert.deepEqual(added, [1.5, -1.5, 2.5, -2.5, 0.49999999999999994].map(numberText));
+});
+
+test("only a target with a bitwise operator or a shift also tries the edges of the 32 bits, after its other values", () => {
+  const x = read(parameter(0, "number"));
+  const fn = (body: Expression, requires: Expression[] = []) =>
+    ({ ...func(["number"], { requires, body: [{ kind: "return", value: body, span }] }), returnType: "number" as const });
+  const values = (target: FunctionIr) => all(target).map(([value]) => value);
+  const without = values(fn(x));
+  // 2 ** 31 and -1 are among the values of every target.
+  const edges = [2 ** 31 - 1, 2 ** 32, 2 ** 32 + 1].map(numberText);
+  const bits = { kind: "binary", operator: ">>>", left: x, right: x, type: "number", span } as Expression;
+  const not = { kind: "unary", operator: "~", operand: x, type: "number", span } as Expression;
+  assert.deepEqual(edges.filter((edge) => without.includes(edge)), []);
+  for (const target of [fn(bits), fn(not), fn(x, [{ kind: "binary", operator: "===", left: not, right: x, type: "boolean", span }])]) {
+    assert.deepEqual(values(target), [...without, ...edges]);
+  }
+});
+
+// The inputs that meet small preconditions on several numbers stay among the first: three bytes, packed.
+test("a bit operator leaves the first candidates of a target as they are", async () => {
+  const bytes = [0, 1, 2].map((i) => read(parameter(i, "number")));
+  const binary = (operator: BinaryOperator, left: Expression, right: Expression, type: ValueType = "number") =>
+    ({ kind: "binary", operator, left, right, type, span }) as Expression;
+  const requires = bytes.map((p) => binary("===", binary("&", p, lit(255) as Expression), p, "boolean"));
+  const fn = { ...func(["number", "number", "number"], { requires }), returnType: "number" as const };
+  let usable = 0;
+  for (const input of inputsOf(fn)) if (await satisfiesInTurns(fn.requires, input)) usable += 1;
+  assert.ok(usable > 0);
+});
+
+// Judging the values is work before the candidates: a signal must get its turn during it (code-review-28). The
+// literal of the precondition is read once for each value judged, so the reads of one turn tell it without a clock.
+test("the search judges the values in several turns of the event loop", async () => {
+  let turn = 0, running = true;
+  const reads: number[] = [];
+  const tick = () => { turn++; if (running) setImmediate(tick); };
+  const counted: Expression = { kind: "literal", type: "bigint", span, get value() { reads[turn] = (reads[turn] ?? 0) + 1; return -1n; } };
+  const body = Array.from({ length: 500 }, (_, i): Statement => ({ kind: "return", value: lit(BigInt(10 * i + 5)), span }));
+  setImmediate(tick);
+  const got = await searched(func(["bigint"], { requires: [bin(">", bin("*", X, X), counted)], body }), [], noProgram, WORK_BUDGET);
+  running = false;
+  const most = Math.max(...reads.filter((n) => n !== undefined));
+  assert.equal(got.nonVacuity.status, "witness_found");
+  assert.ok(most < 500, `${most} reads in one turn`);
 });

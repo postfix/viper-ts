@@ -12,7 +12,7 @@ import { entryOf, inputs } from './helpers/qualification.ts';
 
 const root = new URL('../../corpus/cases/', import.meta.url);
 const CANDIDATES: Record<string, unknown[]> = {
-  number: [0, -0, 1, -1, NaN, Infinity, -Infinity, 0.5, Number.MAX_VALUE, -Number.MAX_VALUE, Number.MIN_VALUE, -Number.MIN_VALUE, 2 ** 53],
+  number: [0, -0, 1, -1, 3, NaN, Infinity, -Infinity, 0.5, Number.MAX_VALUE, -Number.MAX_VALUE, Number.MIN_VALUE, -Number.MIN_VALUE, 2 ** 53],
   boolean: [true, false],
   // The last two are operands of the Test262 files about a zero divisor.
   bigint: [0n, 1n, -1n, 10n, 1000000000000000000n],
@@ -63,8 +63,9 @@ async function observe(t: TestContext, cases: string, ids: string[]): Promise<Ob
     for (const { file, symbol, requires, ensures } of targetsOf(cases, id)) {
       const module = await import(pathToFileURL(join(compiled, id, file.replace(/\.ts$/, '.js'))).href);
       const source = readFileSync(join(cases, id, file), 'utf8');
-      const signature = new RegExp(`function ${symbol}\\(([^)]*)\\)`).exec(source)![1]!;
-      const parameters = signature.split(',').filter(Boolean).map((one) => one.split(':').map((part) => part.trim()));
+      const declaration = new RegExp(`(?:function\\s+${symbol}|(?:const|let)\\s+${symbol}\\s*=)\\s*\\(([^)]*)\\)`).exec(source);
+      assert.ok(declaration, `${id} ${symbol}: no supported function declaration`);
+      const parameters = declaration[1]!.split(',').filter(Boolean).map((one) => one.split(':').map((part) => part.trim()));
       const names = parameters.map(([name]) => name!);
       const inputs = combined(parameters.map(([, type]) => candidatesOf(type!, source, `${id} ${symbol}`))) as (() => unknown)[][];
       // The clauses are files of this repository. No clause uses old(). A clause sees the argument as the caller
@@ -79,9 +80,11 @@ async function observe(t: TestContext, cases: string, ids: string[]): Promise<Ob
       const thrown: unknown[] = [];
       const broken = admitted.filter((make) => {
         const args = make.map((one) => one());
+        const run = module[symbol] ?? module.default;
+        assert.ok(typeof run === 'function', `${id} ${symbol}: no exported function binding`);
         let result: unknown;
         try {
-          result = module[symbol](...args);
+          result = run(...args);
         } catch (error) {
           thrown.push(error);
           return true;
@@ -166,4 +169,30 @@ test('the files of the pinned commit that apply to a scalar rule have a case', (
   assert.match(returns, /block-scope\/return-from\/block-let\.js/);
   assert.match(listed('literal-boolean'), /types\/boolean\/S8\.3_A3\.js/);
   assert.match(listed('not'), /types\/boolean\/S8\.3_A3\.js/);
+});
+
+
+test('a typed arrow and a default-exported function run through their exported bindings', async (t) => {
+  const cases = mkdtempSync(join(tmpdir(), 'viper-ts-bindings-'));
+  t.after(() => rmSync(cases, { recursive: true, force: true }));
+  const write = (id: string, files: Record<string, string>, targets: object[]) => {
+    mkdirSync(join(cases, id));
+    for (const [name, text] of Object.entries(files)) writeFileSync(join(cases, id, name), text);
+    writeFileSync(join(cases, id, 'contracts.json'), JSON.stringify({ schemaVersion: 1, targets }));
+  };
+  const target = (file: string, symbol: string, requires: string[], ensures: string[]) =>
+    ({ file, symbol, requires, ensures, effects: [], invariants: [] });
+  write('arrow', {
+    'src.ts': 'export const f = (value: number): number => value + 1;\n',
+  }, [target('src.ts', 'f', ['value === 1'], ['result === 2'])]);
+  write('default', {
+    'src.ts': 'import imported from "./default.js";\nexport function f(): number { return imported(); }\n',
+    'default.ts': 'export default function fName(): number { return 7; }\n',
+  }, [target('default.ts', 'fName', [], ['result === 7']), target('src.ts', 'f', [], ['result === 7'])]);
+  const found = (await observe(t, cases, ['arrow', 'default']))
+    .map(({ id, symbol, admitted, broken }) => [id, symbol, admitted > 0, broken > 0]);
+  assert.deepEqual(found, [
+    ['arrow', 'f', true, false],
+    ['default', 'fName', true, false], ['default', 'f', true, false],
+  ]);
 });

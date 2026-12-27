@@ -400,7 +400,7 @@ Without a record parameter the order of M2 stays exactly. With one, `candidates`
 
 An **alias case** assigns each record parameter a number: the first gets 0, and each next one a number from 0 to one more than the greatest before it. Equal numbers mean one object. The cases are ordered as lists of numbers, greatest first, so `0,1,2` comes first and `0,0,0` last. When several parameters share an object and declare one field, the value of the first of them counts.
 
-1.  **Different values.** Each slot takes from the list of its type the value at the position that counts the earlier slots of the same type, starting again at 0 behind the end of the list. This one choice of values is combined with every alias case, in order.
+1.  **Different values.** Each slot takes the first value of its list that no earlier slot of the same type took; when there is none, the value at the position that counts those slots, starting again at 0 behind the end of the list. A slot's list can lack values that its preconditions rule out ("Witness search" of the design). This one choice of values is combined with every alias case, in order.
 2.  **All values.** The choices of values in the order of M1, by the sum of positions, over all slots. Each is combined with every alias case, in order, before the next choice.
 
 An input that was already given is left out and does not count. The limit of 1,000 inputs stays. With 7 roots, step 1 uses 877 of them. A witness that the search misses is still found by the precondition program, and a missed violation leaves `NOT_PROVED`. No proof depends on the search.

@@ -1,7 +1,7 @@
 // Runs the compiled function on inputs that satisfy the preconditions and compares what it did with the
 // contract (design "Replay eligibility" and "Replay").
 import { isDeepStrictEqual } from "node:util";
-import { baseOf, type Nullish } from "../values.ts";
+import { baseOf, elementOf, isArray, type Nullish } from "../values.ts";
 import { NOT_RUN, type Start } from "./invocations.ts";
 import { setImmediate } from "node:timers/promises";
 import { API } from "typescript/async";
@@ -10,19 +10,21 @@ import {
   type ExportDeclaration, type FunctionDeclaration, type ImportDeclaration, type MetaProperty, type NamedExports, type NamedImports, type Node,
   type SourceFile, type StringLiteral,
 } from "typescript/ast";
+import { statementOf, type FunctionNode } from "../frontend/functions.ts";
 import { serverFS, type FileSystemCallbacks } from "typescript/fs";
 import { clientOptions, type CompilerStart } from "../confine.ts";
-import { argumentsOf, clauseValue, isDivisionByZero, OutOfWork, resultOf, Work } from "../evaluate.ts";
+import { argumentsOf, clauseValue, falseAt, isDivisionByZero, isNegativeExponent, OutOfWork, resultOf, Work } from "../evaluate.ts";
 import { PADDING } from "../frontend/precheck.ts";
 import { watched, type ProjectTarget } from "../frontend/project.ts";
 import { sha256 } from "../hash.ts";
-import { canonicalInput, heapText, inputText, isTooLarge, toFile, type FileInput, type Input, type Reference } from "./input.ts";
+import { canonicalInput, elementTypesOf, followsFrom, heapText, inputText, isTooLarge, toFile, type FileInput, type Input, type Reference } from "./input.ts";
 import { portableMessage } from "../terminal.ts";
 import type { FunctionIr, Statement } from "../lower/ir.ts";
 import type { Effects, Outcome, ReplayModules, ReplayRequest, ReplayResult } from "./container.ts";
+import { traceFunction } from "./trace.ts";
 import { readCounterexample, type ModelParameter } from "./model.ts";
 import type { Access, Replay, Value } from "./receipt.ts";
-import { candidates, satisfiesInTurns } from "./witness.ts";
+import { candidates, prepareCandidates, satisfiesInTurns } from "./witness.ts";
 import { constantStatement } from "../frontend/constants.ts";
 
 // `addedExport` is the name of a line `export { name };` that the module gets behind the compiled JavaScript.
@@ -30,14 +32,14 @@ import { constantStatement } from "../frontend/constants.ts";
 type Eligibility = { exportName: string; addedExport?: string } | { reason: string; always?: true };
 
 // Declarations that run nothing when the file is loaded.
-function loadsNothing(statement: Node): boolean {
+function loadsNothing(statement: Node, functionValues = false): boolean {
   switch (statement.kind) {
     case SyntaxKind.FunctionDeclaration:
     case SyntaxKind.TypeAliasDeclaration:
     case SyntaxKind.InterfaceDeclaration:
       return true;
     case SyntaxKind.VariableStatement:
-      return constantStatement(statement);
+      return constantStatement(statement, functionValues);
     case SyntaxKind.ImportDeclaration:
       return (statement as ImportDeclaration).importClause?.phaseModifier === SyntaxKind.TypeKeyword;
     case SyntaxKind.ExportDeclaration:
@@ -63,13 +65,15 @@ function imports(root: Node): boolean {
 // Whether a statement brings in or passes on functions of another file by name: the one kind of import that a
 // file may have when the other files are replayed with it (M4 design "Replay across files"). `path` says whether
 // its specifier is allowed.
-function named(statement: Node, path: (specifier: string) => boolean): boolean {
+function named(statement: Node, path: (specifier: string) => boolean, functionValues: boolean): boolean {
   const allowed = ({ moduleSpecifier, attributes }: ImportDeclaration | ExportDeclaration) =>
     moduleSpecifier !== undefined && !attributes && path((moduleSpecifier as StringLiteral).text);
   if (statement.kind === SyntaxKind.ImportDeclaration) {
     const { importClause } = statement as ImportDeclaration;
-    return importClause !== undefined && !importClause.name && importClause.phaseModifier === undefined &&
-      importClause.namedBindings?.kind === SyntaxKind.NamedImports && allowed(statement as ImportDeclaration);
+    // A default import, alone or with named ones, only while function values are open: its callee needs them.
+    return importClause !== undefined && importClause.phaseModifier === undefined &&
+      (importClause.name ? functionValues && importClause.namedBindings?.kind !== SyntaxKind.NamespaceImport
+        : importClause.namedBindings?.kind === SyntaxKind.NamedImports) && allowed(statement as ImportDeclaration);
   }
   return statement.kind === SyntaxKind.ExportDeclaration &&
     (statement as ExportDeclaration).exportClause?.kind === SyntaxKind.NamedExports && allowed(statement as ExportDeclaration);
@@ -83,9 +87,10 @@ const importsFiles = ({ statements }: SourceFile) => statements.some((statement)
 
 // Whether an import or a re-export asks the other file for the name.
 function asksFor(statement: Node, name: string): boolean {
-  const { elements } = (statement.kind === SyntaxKind.ImportDeclaration
-    ? (statement as ImportDeclaration).importClause!.namedBindings
-    : (statement as ExportDeclaration).exportClause) as NamedImports | NamedExports;
+  const clause = statement.kind === SyntaxKind.ImportDeclaration ? (statement as ImportDeclaration).importClause! : undefined;
+  if (clause?.name && name === "default") return true;
+  const elements = ((clause ? clause.namedBindings : (statement as ExportDeclaration).exportClause) as
+    NamedImports | NamedExports | undefined)?.elements ?? [];
   return elements.some((element) => (element.propertyName ?? element.name).text === name);
 }
 
@@ -102,10 +107,12 @@ const exportsName = ({ statements }: SourceFile, name: string) => statements.som
 
 // The first name under which the source exports the target, without the exports that only name its type.
 // `target` is the one declaration of `symbol` in its file.
-function exportOf(target: FunctionDeclaration, symbol: string): string | undefined {
+function exportOf(target: FunctionNode, symbol: string): string | undefined {
+  // The statement that makes the function, which also has its export.
+  const own = statementOf(target) as FunctionDeclaration;
   for (const statement of target.getSourceFile().statements) {
-    if (statement.pos === target.pos) {
-      const flags = target.modifierFlags;
+    if (statement.pos === own.pos) {
+      const flags = own.modifierFlags;
       if (flags & ModifierFlags.Export) return flags & ModifierFlags.Default ? "default" : symbol;
     } else if (statement.kind === SyntaxKind.ExportDeclaration && !(statement as ExportDeclaration).isTypeOnly &&
       // A re-export names what another file declares.
@@ -130,7 +137,7 @@ const FOLDER = "/viper-ts-replay";
 // refuses to load a file that imports a name which is not exported, and with the added export it would load.
 async function addedByCompiler(
   files: readonly { path: string | undefined; javascript: string; paths: ReadonlySet<string>; target: ReadonlySet<string> }[],
-  addedExport: string | undefined, { analysisLimitMs, compiler, start }: CheckOptions,
+  addedExport: string | undefined, { analysisLimitMs, compiler, start, functionValues = false }: CheckOptions,
 ): Promise<Extract<Eligibility, { reason: string }> | undefined> {
   // Without type annotations a number literal stands nearer to the start than in the source, so the text
   // gets padding against the compiler's crash. Behind it, a shebang line would be a syntax error.
@@ -153,15 +160,15 @@ async function addedByCompiler(
       if ((await program.getSyntacticDiagnostics(path)).length > 0) return { reason: "the compiled JavaScript cannot be read" };
       const own = files[i]!;
       if (addedExport !== undefined && file.statements.some((statement) =>
-        named(statement, (specifier) => own.target.has(specifier)) && asksFor(statement, addedExport))) {
+        named(statement, (specifier) => own.target.has(specifier), functionValues) && asksFor(statement, addedExport))) {
         const who = own.path === undefined ? "its own file imports that name from itself" : `${own.path} imports that name from its file`;
         return { reason: `${addedExport} is not exported, and ${who}, which Node refuses`, always: true };
       }
-      const linked = (statement: Node) => named(statement, (specifier) => files[i]!.paths.has(specifier));
+      const linked = (statement: Node) => named(statement, (specifier) => files[i]!.paths.has(specifier), functionValues);
       const rest = file.statements.filter((statement) => !linked(statement));
       if (rest.some(imports)) return { reason: "the compiled JavaScript contains an import" };
       const other = rest.some((statement) => statement.kind !== SyntaxKind.FunctionDeclaration &&
-        !(statement.kind === SyntaxKind.ExportDeclaration && loadsNothing(statement)) && !constantStatement(statement));
+        !(statement.kind === SyntaxKind.ExportDeclaration && loadsNothing(statement)) && !constantStatement(statement, functionValues));
       if (other) return { reason: "the compiled JavaScript runs code when it is loaded" };
     }
     return undefined;
@@ -173,6 +180,8 @@ export interface CheckOptions {
   start: CompilerStart;
   // What is left of the analysis time of the run.
   analysisLimitMs?: number;
+  // Whether the gate of function values is open.
+  functionValues?: boolean;
   // Only tests pass another compiler.
   compiler?: string;
 }
@@ -193,10 +202,10 @@ export async function eligibility(
   { node, javascript, symbol, runsAsScript, exportsValue }: Pick<ProjectTarget, "node" | "javascript" | "symbol" | "runsAsScript" | "exportsValue">,
   options: CheckOptions & { modules?: ReplayModules },
 ): Promise<Eligibility> {
-  const { modules } = options;
+  const { modules, functionValues = false } = options;
   const { statements, text } = node.getSourceFile();
   if (text.length > MAX_FILE_LENGTH) return { reason: TOO_LONG };
-  if (!statements.every((statement) => loadsNothing(statement) || (modules !== undefined && named(statement, relative)))) {
+  if (!statements.every((statement) => loadsNothing(statement, functionValues) || (modules !== undefined && named(statement, relative, functionValues)))) {
     return { reason: "the file has more than functions and types" };
   }
   // An import declaration was judged above; every other statement is searched.
@@ -278,6 +287,8 @@ export interface ReplayReport {
   record?: { schemaVersion: 2; executionIdentity: ExecutionIdentity; runs: ReplayRun[] };
   // Why replay is unavailable or failed, for the target's diagnostics.
   problem?: string;
+  // Which key or range made the broken clause of a violation false, when a quantifier did.
+  falseAt?: string;
   // Set when the replay was due and the container program failed, not the project's code.
   confinementFailure?: string;
 }
@@ -306,6 +317,7 @@ async function inputsOf(
   let room = MAX_INPUT_TEXT;
   const notes = new Set<string>();
   const done = () => ({ inputs, notes: [...notes], unchecked: notes.has(UNCHECKED) });
+  await prepareCandidates(fn);
   for (const list of [recorded ? [recorded] : [], suggested, witness ? [witness] : [], userInputs, candidates(fn)]) {
     const work = new Work(workBudget);
     try {
@@ -345,43 +357,59 @@ async function inputsOf(
 }
 
 const MAX_HEAP_TEXT = 128 * 1024;
+// The most accesses that the receipt schema takes. An outcome with more is not judged, as one with a longer heap.
+export const MAX_ACCESSES = 2570;
 
 // Whether a line can be judged by what it says about objects (design "Judging"). The harness prints a final heap,
 // accesses and whether both runs agree for an input with objects, and none of them otherwise.
-function completeEffects(declared: FunctionIr["fields"], { objects }: Input, { heap, accesses, agree }: Outcome): boolean {
+function completeEffects(fn: FunctionIr, input: Input, { heap, accesses, agree }: Outcome): boolean {
+  const { objects } = input;
   if (objects.length === 0) return heap === undefined && accesses === undefined && agree === undefined;
-  if (heap === undefined || accesses === undefined || agree !== true) return false;
-  const entry = new Map(objects.map(({ id, fields }) => [id, fields]));
-  const written = new Set<string>();
+  if (heap === undefined || accesses === undefined || agree !== true || accesses.length > MAX_ACCESSES) return false;
+  const entry = new Map(objects.map((object) => [object.id, object]));
+  // By object, the property names that were written.
+  const written = new Map(objects.map(({ id }) => [id, new Set<string>()]));
   for (const { operation, object, field } of accesses) {
-    const fields = entry.get(object);
-    if (operation === "other" || !fields || !Object.hasOwn(fields, field)) return false;
-    if (operation === "write") written.add(JSON.stringify([object, field]));
+    const before = entry.get(object);
+    if (operation === "other" || !before) return false;
+    // Any property of an array can be read or written, but `length` only read; a record has the fields it has.
+    if (before.elements ? field === "length" && operation === "write" : !Object.hasOwn(before.fields, field)) return false;
+    if (operation === "write") written.get(object)!.add(field);
   }
   // The harness prints the objects in the order of the input.
   if (heap.length !== objects.length || heapText(heap) > MAX_HEAP_TEXT) return false;
-  const byName = new Map(declared.map((field) => [field.name, field]));
-  return heap.every(({ id, fields }, n) => {
+  const byName = new Map(fn.fields.map((field) => [field.name, field]));
+  const elements = elementTypesOf(input, fn.parameters.map(({ type }) => (isArray(type) ? { type, element: elementOf(type) } : { type })));
+  return heap.every((after, n) => {
     const before = objects[n]!;
+    if (after.id !== before.id) return false;
+    if (before.elements) {
+      return "length" in after && followsFrom(before, after, elements.get(before.id)!, written.get(before.id)!);
+    }
+    const { fields } = after;
+    if (!fields) return false;
     const names = Object.keys(before.fields);
-    return id === before.id && Object.keys(fields).length === names.length && names.every((name) => {
+    return Object.keys(fields).length === names.length && names.every((name) => {
       if (!Object.hasOwn(fields, name)) return false;
       const [was, is] = [before.fields[name]!, fields[name]!];
       // A field that changed without a write that was seen: the accesses are not complete.
       // A nullable field can end with another type of its domain than it began with.
       const field = byName.get(name);
       const kind = field?.nullable ? ([field.type, ...field.nullable] as string[]).includes(is.type) : is.type === was.type;
-      return kind && (isDeepStrictEqual(is, was) || written.has(JSON.stringify([id, name])));
+      return kind && (isDeepStrictEqual(is, was) || written.get(before.id)!.has(name));
     });
   });
 }
 
-// The first access that no effect allows. Both modes include reading. Arguments that are one object share the
-// effects on it, so a write through an alias of a writer is allowed.
+// The first access that no effect allows. Both modes include reading, and `length` of an array needs none.
+// Arguments that are one object share the effects on it, so a write through an alias of a writer is allowed.
 function undeclared(fn: FunctionIr, input: Input, accesses: NonNullable<Effects["accesses"]>): Access | undefined {
-  return (accesses as Access[]).find(({ operation, object, field }) => !fn.effects.some((effect) =>
-    effect.field === field && (input.arguments[effect.parameter] as Reference).ref === object &&
-    (operation === "read" || effect.mode === "write")));
+  const arrays = new Set(input.objects.filter(({ elements }) => elements).map(({ id }) => id));
+  const allows = (effect: { parameter: number; mode: "read" | "write" }, { operation, object }: Access) =>
+    (input.arguments[effect.parameter] as Reference).ref === object && (operation === "read" || effect.mode === "write");
+  return (accesses as Access[]).find((access) => (arrays.has(access.object)
+    ? access.field !== "length" && !(fn.elementEffects ?? []).some((effect) => allows(effect, access))
+    : !fn.effects.some((effect) => effect.field === access.field && allows(effect, access))));
 }
 
 // The work for the judging of one result. Each result has its own, so that what is said of it does not depend
@@ -390,22 +418,28 @@ const RESULT_BUDGET = 500_000;
 
 // `violates` is null when nothing was found broken, which `pastLimit` limits. `effect` is the access that no
 // effect allows.
-interface Judged { violates: string | null; effect?: Access; pastLimit?: true }
+interface Judged { violates: string | null; effect?: Access; pastLimit?: true; falseAt?: string }
 
 // Whether a line says enough to judge what one input did, and to compare it with its trace: everything about
 // its objects, and a returned value of the result type that a receipt can hold.
 export function judgeable(fn: FunctionIr, input: Input, outcome: Outcome): boolean {
-  if (!completeEffects(fn.fields, input, outcome)) return false;
+  if (!completeEffects(fn, input, outcome)) return false;
   if ("threw" in outcome) return true;
   const { returned } = outcome;
   // Design "Limits": a longer value is not written into the receipt.
   return (returned.type === baseOf(fn.returnType) || fn.returnNullable?.includes(returned.type as Nullish) === true) && String(("value" in returned ? returned.value : "")).length <= MAX_RETURNED_TEXT;
 }
 
-// What one input did, or undefined when it cannot be judged.
-async function judge(fn: FunctionIr, input: Input, outcome: Outcome, work: Work): Promise<Judged | undefined> {
+// What one input did, or undefined when it cannot be judged. `explain` asks why a clause is false, which only the
+// report of the first violation says.
+async function judge(fn: FunctionIr, input: Input, outcome: Outcome, work: Work, explain: boolean): Promise<Judged | undefined> {
   if (!judgeable(fn, input, outcome)) return undefined;
   if ("threw" in outcome) {
+    // Node's message of a negative exponent names no operator: the violation counts only where the trace of the
+    // input raises to one.
+    if (isNegativeExponent(outcome.threw)) {
+      return traceFunction(fn, input, work).end === "negative-exponent" ? { violates: "negative-exponent" } : undefined;
+    }
     // Any other error is one that the proof does not model.
     return isDivisionByZero(outcome.threw) ? { violates: "division-by-zero" } : undefined;
   }
@@ -419,7 +453,10 @@ async function judge(fn: FunctionIr, input: Input, outcome: Outcome, work: Work)
       const result = resultOf(returned as Value);
       for (const clause of fn.ensures) {
         await setImmediate();
-        if (clauseValue(clause, values, work, result) === false) return { violates: clause.id };
+        if (clauseValue(clause, values, work, result) !== false) continue;
+        // With a budget of its own: finding why can take much more work than the clause did.
+        const at = explain ? falseAt(clause, values, new Work(), result) : undefined;
+        return { violates: clause.id, ...(at && { falseAt: at }) };
       }
     } catch (error) {
       if (!(error instanceof OutOfWork)) throw error;
@@ -504,11 +541,12 @@ export async function replayTarget(options: ReplayOptions): Promise<ReplayReport
 
   let unjudged = 0;
   const runs: ReplayRun[] = [];
-  let first: { run: ReplayRun; effect?: Access } | undefined;
+  let first: { run: ReplayRun; effect?: Access; falseAt?: string } | undefined;
   for (const [i, input] of inputs.entries()) {
     await setImmediate();
     const outcome = ran.outcomes[i];
-    const judged = outcome ? await judge(fn, input, outcome, new Work(options.resultBudget ?? RESULT_BUDGET)) : undefined;
+    const judged = outcome
+      ? await judge(fn, input, outcome, new Work(options.resultBudget ?? RESULT_BUDGET), first === undefined) : undefined;
     if (judged?.pastLimit && !notes.includes(UNJUDGED)) notes.push(UNJUDGED);
     if (judged === undefined || (judged.pastLimit && judged.violates === null)) unjudged += 1;
     const one: ReplayRun = {
@@ -516,26 +554,26 @@ export async function replayTarget(options: ReplayOptions): Promise<ReplayReport
       ...(judged?.pastLimit && { pastLimit: true }),
     };
     runs.push(one);
-    if (one.violates !== null) first ??= { run: one, effect: judged!.effect };
+    if (one.violates !== null) first ??= { run: one, effect: judged!.effect, falseAt: judged!.falseAt };
   }
   const record = { schemaVersion: 2 as const, executionIdentity: identity, runs };
 
   // A violation in a complete result counts, whatever happened to the other inputs.
   if (first) {
-    const { run: { input, returned, threw, heap, accesses, violates }, effect } = first;
+    const { run: { input, returned, threw, heap, accesses, violates }, effect, falseAt: at } = first;
     const replay: Replay = {
       status: "violation_found",
       witness: input,
-      // Only a value of the result type or a division by zero is judged as a violation. A result of a target with
+      // Only a value of the result type, a division by zero or a negative exponent is judged as a violation. A result of a target with
       // records comes with its final heap and accesses, which are complete then.
       concreteOutcome: threw ? { threw }
         : { returned: returned as Value, ...(heap && { heap, accesses: accesses as Access[] }) },
-      // A division and an undeclared access break no clause.
+      // A thrown error and an undeclared access break no clause.
       clauseId: threw || effect ? null : violates,
       ...(effect && { effect }),
       executionIdentity: identity,
     };
-    return noted({ replay, inputs, outcomes, record });
+    return noted({ replay, inputs, outcomes, record, ...(at && { falseAt: at }) });
   }
   if (ran.failure !== null || unjudged > 0 || unchecked) {
     const why = ran.failure ?? (unjudged > 0 ? "a result that cannot be judged" : "inputs that were not checked");

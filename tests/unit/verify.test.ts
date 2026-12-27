@@ -211,9 +211,9 @@ test("a true contract is PROVED, and the bundle holds what was run", LIMIT, asyn
   assert.equal(receipt!.inputs.contractDigest, h(readFileSync(s.options.contracts, "utf8")));
   assert.deepEqual(receipt!.options, { timeoutMs: 60_000 });
   assert.deepEqual(receipt!.inputs.externalRoots, []);
-  assert.equal(receipt!.schemaVersion, 3);
+  assert.equal(receipt!.schemaVersion, 4);
   assert.deepEqual(Object.keys(receipt!.toolchain).sort(), [
-    "compiler", "frontend", "jvm", "node", "parser", "replayImage", "runner", "semanticsDigest", "silicon", "silver", "z3",
+    "codeDigest", "compiler", "frontend", "jvm", "node", "parser", "replayImage", "runner", "semanticsDigest", "silicon", "silver", "z3",
   ]);
   assert.deepEqual(JSON.parse(bundle!.files.get("toolchain.json")!.toString()), { schemaVersion: 2, ...receipt!.toolchain });
   const [target] = receipt!.targets;
@@ -249,6 +249,16 @@ const GATED = [
     source: "export function abs(x: bigint | null): bigint | null {\n  return x;\n}\n" },
   { closed: "scalar.math", by: "a rule", reasonCode: "UNSUPPORTED_SYNTAX", ensures: [], at: "Math.abs(x)",
     source: "export function abs(x: number): number {\n  return Math.abs(x);\n}\n" },
+  { closed: "scalar.number-bits", by: "a rule", reasonCode: "UNSUPPORTED_SYNTAX", ensures: [], at: "x & 1",
+    source: "export function abs(x: number): number {\n  return x & 1;\n}\n" },
+  { closed: "scalar.number-shift", by: "a rule", reasonCode: "UNSUPPORTED_SYNTAX", ensures: [], at: "x >>> 1",
+    source: "export function abs(x: number): number {\n  return x >>> 1;\n}\n" },
+  { closed: "scalar.bigint-bits", by: "a rule", reasonCode: "UNSUPPORTED_SYNTAX", ensures: [], at: "x & 255n",
+    source: "export function abs(x: bigint): bigint {\n  return x & 255n;\n}\n" },
+  { closed: "scalar.number-remainder", by: "a rule", reasonCode: "UNSUPPORTED_SYNTAX", ensures: [], at: "x % 3",
+    source: "export function abs(x: number): number {\n  return x % 3;\n}\n" },
+  { closed: "scalar.bigint-power", by: "a rule", reasonCode: "UNSUPPORTED_SYNTAX", ensures: [], at: "x ** 2n",
+    source: "export function abs(x: bigint): bigint {\n  return x ** 2n;\n}\n" },
   // The advice stays beside the gate.
   { closed: "function.inferred-result", by: "an unwritten result type", reasonCode: "UNSUPPORTED_TYPE", ensures: [],
     at: "export function abs(x: bigint) {\n  return x;\n}", advice: ["the result type must be written"],
@@ -277,6 +287,44 @@ for (const { closed, by, reasonCode, ensures, at, source, ...row } of GATED) {
     assert.equal(text.slice(span!.startUtf16, span!.endUtf16), inClause ? JSON.stringify(at) : at);
     // No program is written for it.
     assert.equal(receipt!.targets[0]!.claim, undefined);
+  });
+}
+
+// The one function without a body is taken as given, and the receipt says so for a target with `%` on numbers only.
+for (const [body, said] of [["return x % 3;", true], ["let r = x; r %= 3; return r;", true], ["return x / 3;", false]] as const) {
+  test(`the receipt of ${body} ${said ? "names" : "does not name"} the postconditions of js_num_rem`, LIMIT, async (t) => {
+    const source = `export function abs(x: number): number {\n  ${body}\n}\n`;
+    const s = setup(t, { files: { "src/abs.ts": source }, targets: [{ ensures: [] }] });
+    const { output, receipt } = await run({ ...s.options, openCapabilities: ALL_CAPABILITIES });
+    assert.ok(receipt !== undefined, JSON.stringify(output));
+    const claim = receipt.targets[0]!.claim!;
+    const trusted = claim.assumptions.find(({ id }) => id === "trusted-tools")!.text;
+    assert.deepEqual(trusted.includes("the postconditions of js_num_rem in semantics/remainder.vpr"), said);
+  });
+}
+
+// The obligations of `**` pass the checks of the decision and of the receipt.
+test("a proved target with ** lists an obligation for the exponent of each power", LIMIT, async (t) => {
+  const source = "export function abs(x: bigint): bigint {\n  let r = x ** 2n;\n  r **= 3n;\n  return r;\n}\n";
+  const s = setup(t, { files: { "src/abs.ts": source }, targets: [{ ensures: ["result === result ** 1n"] }] });
+  const { output, receipt } = await run({ ...s.options, openCapabilities: ALL_CAPABILITIES });
+  assert.ok(receipt !== undefined, JSON.stringify(output));
+  const [target] = receipt.targets;
+  assert.equal(target!.status, "PROVED", JSON.stringify(target));
+  assert.deepEqual(target!.obligations!.filter(({ kind }) => kind.endsWith("_exponent")).map(({ kind, state }) => [kind, state]).sort(),
+    [["contract_exponent", "PROVED"], ["source_exponent", "PROVED"], ["source_exponent", "PROVED"]]);
+});
+
+// The proof takes the bit-vector functions of bits.vpr as given, and the receipt says so for such a target only.
+for (const [body, profile, said] of [["return x & 1;", "m5", true], ["let r = x; r >>>= 1; return r;", "m5", true], ["return x + 1;", "m3", false]] as const) {
+  test(`the receipt of ${body} has the profile ${profile} and ${said ? "names" : "does not name"} the bit operators`, LIMIT, async (t) => {
+    const source = `export function abs(x: number): number {\n  ${body}\n}\n`;
+    const s = setup(t, { files: { "src/abs.ts": source }, targets: [{ ensures: [] }] });
+    const { output, receipt } = await run({ ...s.options, openCapabilities: ALL_CAPABILITIES });
+    assert.ok(receipt !== undefined, JSON.stringify(output));
+    const claim = receipt.targets[0]!.claim!;
+    const trusted = claim.assumptions.find(({ id }) => id === "trusted-tools")!.text;
+    assert.deepEqual([claim.profile, trusted.includes("semantics/bits.vpr, Z3's bit-vector theory and its fp.to_ieee_bv")], [profile, said]);
   });
 }
 
@@ -357,7 +405,7 @@ test("a broken lock file or host configuration still gives a receipt", LIMIT, as
   const s = setup(t);
   writeFileSync(s.options.lockPath, "{}");
   const lock = ended(await run(s.options), "TOOL_ERROR", "INVALID_LOCK_FILE", 1);
-  assert.deepEqual(Object.keys(lock.toolchain).sort(), ["frontend", "semanticsDigest"]);
+  assert.deepEqual(Object.keys(lock.toolchain).sort(), ["codeDigest", "frontend", "semanticsDigest"]);
   const other = setup(t, { config: { extra: 1 } });
   ended(await run(other.options), "TOOL_ERROR", "INVALID_HOST_CONFIG", 1);
 });
@@ -2280,7 +2328,7 @@ export function g(x: bigint): bigint { return f(x); }
 
 // Writing the result type of the caller would not help: what is refused is the callee.
 test("a caller without a written result type, of a refused function, names the refused callee", LIMIT, async (t) => {
-  const source = `export function g(x: bigint): bigint { return x ** 2n; }
+  const source = `export function g(x: bigint): bigint { return x | 1n; }
 export function direct(x: bigint) { return g(x); }
 export function held(x: bigint) { const a = g(x); return a; }
 `;
@@ -2402,6 +2450,13 @@ const CYCLES: Record<string, [files: Record<string, string>, refusedFor: string 
   "such a name of the own package": [{ "tsconfig.json": options({}), "package.json": '{"name":"me","type":"module","exports":{"./e.css":"./out/e.js"}}',
     "src/a.ts": `import 'me/e.css';\n${READER}`, "src/amb.d.ts": "declare module '*.css';\n" }, "src/a.ts"],
   // What loads no code of the project.
+  // `x.d.css.ts` is the types of the file x.css and of nothing else; `x.css.d.ts` can be those of x.css.js.
+  "a style sheet with its types in x.d.css.ts": [{ "tsconfig.json": options({ allowArbitraryExtensions: true }),
+    "src/a.ts": `import './x.css';\n${READER}`, "src/x.css": "", "src/x.d.css.ts": "export {};\n" }, null],
+  "a style sheet with its types in x.css.d.ts": [{ "src/a.ts": `import './x.css';\n${READER}`, "src/x.css": "", "src/x.css.d.ts": "export {};\n" }, "src/a.ts"],
+  // The compiler adds .ts to the whole of `./x.d.css`, so this file can be the types of the script x.d.css.js.
+  "an import of x.d.css with types in x.d.css.ts": [{ "src/a.ts": `import './x.d.css';\n${READER}`, "src/x.d.css.ts": "export {};\n",
+    "src/x.d.css.js": "globalThis.ready = true;\n" }, "src/a.ts"],
   "a script file that paths leads to": [{ "tsconfig.json": options({ paths: { "@/*": ["./src/*"] } }), "src/a.ts": `import '@/x.js';\n${READER}`,
     "src/x.ts": "(globalThis as { ready?: boolean }).ready = true;\n" }, null],
   "an asset with a fragment": [{ "src/a.ts": `import './l.css#top';\n${READER}`, "src/amb.d.ts": "declare module '*.css#top';\n" }, null],
@@ -2446,6 +2501,120 @@ for (const [name, [files, refused]] of Object.entries(CYCLES)) {
     if (second) assert.equal(second.status, "UNSUPPORTED", JSON.stringify(second.diagnostics));
   });
 }
+
+// Function values design "When the value exists": a call of a function that a `const` holds reads it, with no
+// constant anywhere.
+const HELD = "export const g = (): bigint => 5n;\n";
+const CALLS_HELD = "import { g } from './g.js';\nexport function f(): bigint { return g(); }\n";
+const HELD_CYCLES: Record<string, [files: Record<string, string>, targets: [file: string, symbol: string][]]> = {
+  "a callee of another file": [{ "src/a.ts": `import './e.js';\n${CALLS_HELD}`, "src/e.ts": early() }, [["src/a.ts", "f"]]],
+  "a caller of the caller, in the only file of the cycle": [{ "src/a.ts": CALLS_HELD,
+    "src/h.ts": "import './e.js';\nimport { f } from './a.js';\nexport function k(): bigint { return f(); }\n",
+    "src/e.ts": "import { k } from './h.js';\ntry { k(); } catch {}\nexport {};\n" }, [["src/h.ts", "k"], ["src/a.ts", "f"]]],
+};
+for (const [name, [files, targets]] of Object.entries(HELD_CYCLES)) {
+  test(`a function value and an import cycle: ${name}`, LIMIT, async (t) => {
+    const s = setup(t, { files: { "src/g.ts": HELD, ...files },
+      targets: [...targets, ["src/g.ts", "g"] as const].map(([file, symbol]) => ({ file, symbol, ensures: [] })) });
+    const { receipt } = await run(s.options);
+    const said = receipt!.targets[0]!.diagnostics.map(({ message }) => message).join();
+    assert.equal(receipt!.targets[0]!.status, "UNSUPPORTED", said);
+    assert.match(said, /src\/e\.ts is in an import cycle/);
+    // The function value itself is proved: its claim is about its body.
+    assert.equal(receipt!.targets.at(-1)!.status, "PROVED", JSON.stringify(receipt!.targets.at(-1)));
+  });
+}
+
+// Design "Gate and rules": the receipt of a target shows what of function values its claim rests on.
+const rulesOfFirst = async (t: TestContext, files: Record<string, string>, more: [file: string, symbol: string][] = []) => {
+  const s = setup(t, { files, targets: [["src/a.ts", "f"] as const, ...more].map(([file, symbol]) => ({ file, symbol, ensures: [] })) });
+  const [first] = (await run(s.options)).receipt!.targets;
+  assert.equal(first!.status, "PROVED", JSON.stringify(first));
+  const rules = first!.claim!.features.filter((feature) => feature === "function-value" || feature === "default-import");
+  return [rules, first!.claim!.profile];
+};
+
+test("the claim of a caller of a function value or through a default import names the rule", LIMIT, async (t) => {
+  assert.deepEqual(await rulesOfFirst(t, { "src/a.ts": CALLS_HELD, "src/g.ts": HELD }, [["src/g.ts", "g"]]), [["function-value"], "m5"]);
+  assert.deepEqual(await rulesOfFirst(t, { "src/a.ts": "import n from './g.js';\nexport function f(): bigint { return n(); }\n",
+    "src/g.ts": "export default function g(): bigint { return 5n; }\n" }, [["src/g.ts", "g"]]),
+    [["default-import", "function-value"], "m5"]);
+});
+
+test("the claim of a target that reads a constant beside function values names the rule", LIMIT, async (t) => {
+  const reader = "import { N } from './k.js';\nexport function f(): bigint { return N; }\n";
+  assert.deepEqual(await rulesOfFirst(t, { "src/a.ts": reader, "src/k.ts": `${K}${HELD}` }), [["function-value"], "m5"]);
+  assert.deepEqual(await rulesOfFirst(t, { "src/a.ts": reader, "src/k.ts": K }), [[], "m5"]);
+  // Also a caller of the reader, and a cycle that only function values make quiet.
+  assert.deepEqual(await rulesOfFirst(t, { "src/a.ts": "import { g } from './g.js';\nexport function f(): bigint { return g(); }\n",
+    "src/g.ts": "import { N } from './k.js';\nexport function g(): bigint { return N; }\n", "src/k.ts": `${K}${HELD}` }, [["src/g.ts", "g"]]),
+    [["function-value"], "m5"]);
+  assert.deepEqual(await rulesOfFirst(t, { "src/a.ts": `import './e.js';\n${reader}`, "src/k.ts": K,
+    "src/e.ts": "import { f } from './a.js';\nexport const h = (): bigint => f();\n" }), [["function-value"], "m5"]);
+});
+// The own name of a function expression hides a constant of that name in the clauses too: it is refused there.
+test("a clause cannot use the own name of a function expression, also when a constant has it", LIMIT, async (t) => {
+  const s = setup(t, { files: { "src/a.ts": "const K = 5n;\nexport const f = function K(): bigint { return 5n; };\n" },
+    targets: [{ file: "src/a.ts", symbol: "f", ensures: ["result === K"] }] });
+  const [first] = (await run(s.options)).receipt!.targets;
+  assert.deepEqual([first!.reasonCode, first!.diagnostics[0]!.message], ["INVALID_CONTRACT", "ensures[0]: K is not allowed here"]);
+});
+// Design "Gate and rules": while the gate is closed each of these is refused with its message.
+test("with the gate of function values closed, what needs one of their rules is refused", LIMIT, async (t) => {
+  const openCapabilities = new Set([...ALL_CAPABILITIES].filter((id) => id !== "function.value"));
+  const gate = "the capability function.value is closed: its rules are not qualified, see semantics/qualification.json";
+  for (const [files, more] of [
+    [{ "src/a.ts": "export const f = (): bigint => 5n;\n" }, []],
+    [{ "src/a.ts": "export default function f(): bigint { return 5n; }\n" }, []],
+    [{ "src/a.ts": CALLS_HELD, "src/g.ts": HELD }, [["src/g.ts", "g"]]],
+    [{ "src/a.ts": "import n from './g.js';\nexport function f(): bigint { return n(); }\n",
+      "src/g.ts": "export default function g(): bigint { return 5n; }\n" }, [["src/g.ts", "g"]]],
+  ] as [Record<string, string>, [string, string][]][]) {
+    const s = setup(t, { files, targets: [["src/a.ts", "f"] as const, ...more].map(([file, symbol]) => ({ file, symbol, ensures: [] })) });
+    const [first] = (await run({ ...s.options, openCapabilities })).receipt!.targets;
+    assert.deepEqual([first!.status, first!.diagnostics[0]!.message], ["UNSUPPORTED", gate], files["src/a.ts"]);
+  }
+});
+// Design "When the value exists": a call of a function value rests on module-resolution, as a constant does.
+test("the claim of a caller of a function value states what the check of early calls leaves out", LIMIT, async (t) => {
+  const assumed = async (files: Record<string, string>, targets: [file: string, symbol: string][]) => {
+    const s = setup(t, { files, targets: targets.map(([file, symbol]) => ({ file, symbol, ensures: [] })) });
+    const { receipt } = await run(s.options);
+    return receipt!.targets.map((one) => {
+      assert.equal(one.status, "PROVED", JSON.stringify(one));
+      return one.claim!.assumptions.find(({ id }) => id === "module-resolution")?.text.match(/before the file of the constant or of the called function has run$/) != null;
+    });
+  };
+  const one = "export const g = (): bigint => 5n;\n";
+  assert.deepEqual(await assumed({ "src/a.ts": `${one}export function f(): bigint { return g(); }\n` }, [["src/a.ts", "f"], ["src/a.ts", "g"]]), [true, false]);
+  assert.deepEqual(await assumed({ "src/a.ts": `${one}export function h(): bigint { return g(); }\nexport function f(): bigint { return h(); }\n` },
+    [["src/a.ts", "f"], ["src/a.ts", "h"], ["src/a.ts", "g"]]), [true, true, false]);
+  assert.deepEqual(await assumed({ "src/a.ts": CALLS_HELD, "src/g.ts": HELD }, [["src/a.ts", "f"], ["src/g.ts", "g"]]), [true, false]);
+});
+test("a caller cannot drop the rule of its function value callee and what rests on it", LIMIT, async (t) => {
+  const s = setup(t, { files: { "src/a.ts": CALLS_HELD, "src/g.ts": HELD }, targets: [{ file: "src/a.ts", symbol: "f", ensures: [] }, { file: "src/g.ts", symbol: "g", ensures: [] }] });
+  const { receipt } = await run(s.options);
+  assert.equal(validateReceipt(receipt), null);
+  const forged = structuredClone(receipt!);
+  const claim = forged.targets[0]!.claim!;
+  claim.features = claim.features.filter((one) => one !== "function-value" && one !== "function.value");
+  claim.profile = "m4";
+  const imports = claim.assumptions.find(({ id }) => id === "module-resolution")!;
+  imports.text = imports.text.slice(0, imports.text.indexOf(". Packages"));
+  assert.notEqual(validateReceipt(forged), null);
+});
+
+test("the refusal of an early call of a function value names it", LIMIT, async (t) => {
+  const s = setup(t, { files: {
+    "src/a.ts": "import type {} from './e.js';\nimport { g } from './g.js';\nexport function f(): bigint { return g(); }\n",
+    "src/g.ts": "export const g = (): bigint => 5n;\n",
+    "src/e.ts": "import { f } from './a.js';\nimport './d.js';\nf();\n",
+    "src/d.ts": "import './e.js';\n",
+  }, targets: [{ file: "src/a.ts", symbol: "f", ensures: [] }, { file: "src/g.ts", symbol: "g", ensures: [] }] });
+  const [first] = (await run(s.options)).receipt!.targets;
+  assert.deepEqual([first!.status, first!.diagnostics[0]!.message], ["UNSUPPORTED",
+    "src/e.ts is in an import cycle and runs code when it is loaded, so it can call the function before the file of a constant or of a called function has run"]);
+});
 
 
 }); // describe("verify")
@@ -2648,4 +2817,90 @@ test("targets that together would give too long a receipt end one by one, and th
   assert.ok(kept >= 6, `${kept} targets kept: ${JSON.stringify(receipt.targets.map((one) => [one.reasonCode, one.diagnostics[0]?.message]))}`);
   assert.deepEqual(reasons, [...names.map((_, i) => (i < kept ? reasons[0] : "UNSUPPORTED_SYNTAX")), null]);
   assert.match(receipt.targets[kept]!.diagnostics[0]!.message, /more than 83886080 bytes in the receipt together/);
+});
+
+test("NaN and Infinity reach the program as the literals of their bits, and the claim names their rules", LIMIT, async (t) => {
+  const s = setup(t, { files: { "src/a.ts": "export function f(x: number): number { return x < 0 ? NaN : -Infinity; }\n" },
+    targets: [{ file: "src/a.ts", symbol: "f", ensures: ["result !== result || result === -Infinity"] }] });
+  const [first] = (await run(s.options)).receipt!.targets;
+  assert.equal(first!.status, "PROVED", JSON.stringify(first));
+  assert.deepEqual(first!.claim!.features.filter((feature) => feature.startsWith("global-") || feature === "scalar.builtins"),
+    ["global-infinity", "global-nan", "scalar.builtins"]);
+  assert.equal(first!.claim!.profile, "m5");
+  const program = readFileSync(join(s.options.out, "targets/0/program.vpr"), "utf8");
+  assert.match(program, /js_bits64\(9221120237041090560\)/);
+  assert.match(program, /js_bits64\(9218868437227405312\)/);
+  const closed = new Set([...ALL_CAPABILITIES].filter((id) => id !== "scalar.builtins"));
+  const [refused] = (await run({ ...setup(t, { files: { "src/a.ts": "export function f(): number { return NaN; }\n" },
+    targets: [{ file: "src/a.ts", symbol: "f", ensures: [] }] }).options, openCapabilities: closed })).receipt!.targets;
+  assert.deepEqual([refused!.status, refused!.diagnostics[0]!.message],
+    ["UNSUPPORTED", "the capability scalar.builtins is closed: its rules are not qualified, see semantics/qualification.json"]);
+});
+
+test("a clause that names NaN or Infinity is refused while the gate is closed", LIMIT, async (t) => {
+  const closed = new Set([...ALL_CAPABILITIES].filter((id) => id !== "scalar.builtins"));
+  const s = setup(t, { files: { "src/a.ts": "export function f(x: number): number { return x; }\n" },
+    targets: [{ file: "src/a.ts", symbol: "f", requires: ["x < Infinity"], ensures: [] }] });
+  const [refused] = (await run({ ...s.options, openCapabilities: closed })).receipt!.targets;
+  assert.deepEqual([refused!.status, refused!.diagnostics[0]!.message],
+    ["UNSUPPORTED", "the capability scalar.builtins is closed: its rules are not qualified, see semantics/qualification.json"]);
+});
+
+test("the predicates of Number are functions of the program, on a number and on a tagged value", LIMIT, async (t) => {
+  const source = "export function f(x: number, y: number | undefined): boolean {\n  return Number.isSafeInteger(x) && Number.isNaN(y) && x <= Number.MAX_SAFE_INTEGER;\n}\n";
+  const s = setup(t, { files: { "src/a.ts": source },
+    targets: [{ file: "src/a.ts", symbol: "f", requires: ["Number.isFinite(x)"], ensures: ["Number.isInteger(x) || !result"] }] });
+  const [first] = (await run(s.options)).receipt!.targets;
+  assert.equal(first!.status, "PROVED", JSON.stringify(first));
+  const program = readFileSync(join(s.options.out, "targets/0/program.vpr"), "utf8");
+  for (const call of [/js_number_is_safe_integer\(v0_x\)/, /js_number_is_nan_tagged\(\w+, v1_y\)/, /js_number_is_finite\(v0_x\)/, /domain JSBuiltins/]) assert.match(program, call);
+  const assumed = first!.claim!.assumptions.find(({ id }) => id === "intrinsic.number");
+  assert.match(assumed!.text, /^`Number` and the functions that the target takes from it/);
+  assert.match(first!.claim!.assumptions.find(({ id }) => id === "trusted-tools")!.text, /semantics\/builtins\.vpr/);
+});
+
+const CHANGES_NUMBER: Record<string, string> = {
+  "an assignment of the global": "(globalThis as any).Number = 1;",
+  "an assignment of a member": "(Number as any).isNaN = () => true;",
+  "defineProperty": "Object.defineProperty(Number, 'isNaN', { value: () => true });",
+  "Number as a value": "export const n: unknown = Number;",
+  "prototype": "export const p: object = Number.prototype;",
+  "constructor of a literal": "export const c: Function = (0).constructor;",
+  "constructor by a key": "export const c: unknown = ({})['constructor'];",
+  "constructor in a pattern": "export const { constructor: C } = 5;",
+  "constructor of a variable": "interface HasMaker { constructor: Function }\nconst x: HasMaker = 5;\nexport const c = x.constructor;",
+  "constructor of a parameter": "export interface HasMaker { constructor: Function }\nexport const c = (x: HasMaker) => x.constructor;",
+  "constructor of Object(1)": "export const c: unknown = Object(1).constructor;",
+  "constructor of the prototype": "export const c: unknown = Number.prototype.constructor;",
+};
+for (const [name, change] of Object.entries(CHANGES_NUMBER)) {
+  test(`a target that uses a member of Number is refused: ${name}`, LIMIT, async (t) => {
+    const s = setup(t, { files: { "src/a.ts": "export function f(x: number): boolean { return Number.isNaN(x); }\n", "src/b.ts": `export {};\n${change}\n` },
+      targets: [{ file: "src/a.ts", symbol: "f", ensures: [] }] });
+    const [first] = (await run(s.options)).receipt!.targets;
+    assert.equal(first!.status, "UNSUPPORTED", JSON.stringify(first));
+    assert.match(first!.diagnostics[0]!.message, /^Number may be changed at src\/b\.ts:/);
+  });
+}
+
+test("Number(x), new Number(x) and reads of its members change nothing", LIMIT, async (t) => {
+  const s = setup(t, { files: { "src/a.ts": "export function f(x: number): boolean { return Number.isNaN(x); }\n",
+    "src/b.ts": "export const a = Number('1') + Number.parseInt('2');\nexport const b: object = new Number(1);\n" },
+    targets: [{ file: "src/a.ts", symbol: "f", ensures: [] }] });
+  const [first] = (await run(s.options)).receipt!.targets;
+  assert.equal(first!.status, "PROVED", JSON.stringify(first));
+});
+
+test("Object.is is SameValue on numbers, compares tags and payloads, and needs an unchanged Object", LIMIT, async (t) => {
+  const source = "export function f(x: number, m: number | undefined, a: bigint): boolean {\n  return Object.is(x, -0) || Object.is(m, x) || Object.is(a, 1n);\n}\n";
+  const s = setup(t, { files: { "src/a.ts": source }, targets: [{ file: "src/a.ts", symbol: "f", ensures: ["result === result && (Object.is(x, x) || !result)"] }] });
+  const [first] = (await run(s.options)).receipt!.targets;
+  assert.equal(first!.status, "PROVED", JSON.stringify(first));
+  const program = readFileSync(join(s.options.out, "targets/0/program.vpr"), "utf8");
+  for (const text of [/js_object_is_number\(v0_x, /, /js_object_is_number\(\w+, v0_x\)|js_object_is_number\(v1_m, v0_x\)/, /function js_object_is_number\(/]) assert.match(program, text);
+  assert.ok(first!.claim!.assumptions.some(({ id }) => id === "intrinsic.object"));
+  const changed = setup(t, { files: { "src/a.ts": source, "src/b.ts": "export {};\n(Object as any).is = () => true;\n" },
+    targets: [{ file: "src/a.ts", symbol: "f", ensures: [] }] });
+  const [refused] = (await run(changed.options)).receipt!.targets;
+  assert.match(refused!.diagnostics[0]!.message, /^Object may be changed at src\/b\.ts:2$/);
 });

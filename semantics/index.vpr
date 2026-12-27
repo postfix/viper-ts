@@ -1,0 +1,26 @@
+domain JSIndex {
+  function js_of_index(k: Int): JSNumber
+  function js_to_index(x: JSNumber): Int
+}
+define js_ix_rep(x) (js_num_eq(x, js_of_index(js_to_index(x))) && 0 <= js_to_index(x) && js_to_index(x) <= 4294967295)
+function js_ix_literal(k: Int): Bool
+  ensures result
+  ensures 0 <= k && k <= 4294967295 ==> js_of_index(k) == js_num_u(js_bits64(k)) && js_to_index(js_of_index(k)) == k
+function js_ix_length(n: Int): Bool
+  ensures result
+  ensures 0 <= n && n <= 4294967295 ==> js_num_eq(js_math_trunc(js_of_index(n)), js_of_index(n)) && js_num_geq(js_of_index(n), js_num(js_bits64(0))) && js_num_leq(js_of_index(n), js_num(js_bits64(4751297606873776128))) && js_to_index(js_of_index(n)) == n && js_num_lt(js_num(js_bits64(0)), js_of_index(n)) == (0 < n)
+function js_ix_whole(x: JSNumber): Bool
+  ensures result
+  ensures js_num_eq(js_math_trunc(x), x) && js_num_geq(x, js_num(js_bits64(0))) && js_num_leq(x, js_num(js_bits64(4751297606873776128))) ==> js_ix_rep(x)
+  ensures js_num_eq(x, js_num(js_bits64(0))) ==> js_to_index(x) == 0
+  ensures js_ix_rep(x) ==> js_num_eq(js_math_trunc(x), x)
+function js_ix_compare(x: JSNumber, n: Int): Bool
+  ensures result
+  ensures js_ix_rep(x) && 0 <= n && n <= 4294967295 ==> js_num_lt(x, js_of_index(n)) == (js_to_index(x) < n) && js_num_leq(x, js_of_index(n)) == (js_to_index(x) <= n)
+function js_ix_add(x: JSNumber, k: Int): Bool
+  ensures result
+  ensures js_ix_rep(x) && 0 <= k && js_to_index(x) + k <= 4294967295 ==> js_ix_rep(js_num_add(x, js_of_index(k))) && js_to_index(js_num_add(x, js_of_index(k))) == js_to_index(x) + k
+function js_ix_sub(x: JSNumber, k: Int): Bool
+  ensures result
+  ensures js_ix_rep(x) && 0 <= k && k <= js_to_index(x) ==> js_ix_rep(js_num_sub(x, js_of_index(k))) && js_to_index(js_num_sub(x, js_of_index(k))) == js_to_index(x) - k
+  ensures js_ix_rep(x) && js_to_index(x) < k && k <= 4294967295 ==> js_num_lt(js_num_sub(x, js_of_index(k)), js_num(js_bits64(0)))

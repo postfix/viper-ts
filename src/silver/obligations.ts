@@ -14,8 +14,13 @@ export interface Site {
 
 // An obligation as the emitter and the judgement of a run know it, without what only the receipt says.
 export type Listed = Site & Pick<Obligation, 'id' | 'state' | 'diagnostic'>;
+export interface QuantifiedPermissionSite {
+  id: string;
+  kind: 'invariant_entry' | 'invariant_kept' | 'call_requires';
+  silverSpan: ViperPosition;
+}
 
-// The one error, and its reason, that rejects a kind of obligation. A division and the transfer of a call
+// The one error, and its reason, that rejects a kind of obligation. A division, a power and the transfer of a call
 // take any reason.
 const ERRORS: Record<Obligation['kind'], { error: string; reason?: string }> = {
   postcondition: { error: 'postcondition.violated', reason: 'assertion.false' },
@@ -25,13 +30,23 @@ const ERRORS: Record<Obligation['kind'], { error: string; reason?: string }> = {
   write_effect: { error: 'assert.failed', reason: 'assertion.false' },
   source_division: { error: 'application.precondition' },
   contract_division: { error: 'application.precondition' },
+  source_exponent: { error: 'application.precondition' },
+  contract_exponent: { error: 'application.precondition' },
   narrowing: { error: 'application.precondition' },
+  index_bounds: { error: 'assert.failed', reason: 'assertion.false' },
+  // The function that reads an element of a clause needs the index to be inside the array.
+  contract_index: { error: 'application.precondition' },
+  // A number variable beside a quantifier needs to be a key: whole, from 0 to 4294967295.
+  contract_range: { error: 'application.precondition' },
   invariant_entry: { error: 'invariant.not.established', reason: 'assertion.false' },
   invariant_kept: { error: 'invariant.not.preserved', reason: 'assertion.false' },
   loop_permission_entry: { error: 'invariant.not.established', reason: 'insufficient.permission' },
   loop_permission_kept: { error: 'invariant.not.preserved', reason: 'insufficient.permission' },
   loop_frame_entry: { error: 'invariant.not.established', reason: 'assertion.false' },
   loop_frame_kept: { error: 'invariant.not.preserved', reason: 'assertion.false' },
+  // That a counter has a key or is below 0, at the start of a loop and after each round.
+  loop_index_entry: { error: 'invariant.not.established', reason: 'assertion.false' },
+  loop_index_kept: { error: 'invariant.not.preserved', reason: 'assertion.false' },
   call_effect: { error: 'assert.failed', reason: 'assertion.false' },
   call_requires: { error: 'assert.failed', reason: 'assertion.false' },
   // The checks in front of the call come first, so this error has no expected cause.
@@ -40,6 +55,12 @@ const ERRORS: Record<Obligation['kind'], { error: string; reason?: string }> = {
   declared_type: { error: 'postcondition.violated', reason: 'assertion.false' },
   declared_type_entry: { error: 'invariant.not.established', reason: 'assertion.false' },
   declared_type_kept: { error: 'invariant.not.preserved', reason: 'assertion.false' },
+  // The lines of elements that no effect and no clause has (M6 design "Loops"): the frame of the method over the
+  // given locations, the returned permissions of a type without an element effect, and each `assert` of a fact that
+  // cannot fail in a correct program, at any position inside it.
+  element_frame: { error: 'postcondition.violated', reason: 'assertion.false' },
+  element_return: { error: 'postcondition.violated', reason: 'insufficient.permission' },
+  translation_check: { error: 'assert.failed', reason: 'assertion.false' },
   // Any reason, anywhere inside the clause.
   well_formed: { error: 'not.wellformed' },
   // These are judged by what the run knows, not by an error (see decision.ts).
@@ -48,12 +69,12 @@ const ERRORS: Record<Obligation['kind'], { error: string; reason?: string }> = {
   closure_callee: { error: '' },
 };
 // The order of the list.
-const KINDS = Object.keys(ERRORS) as Obligation['kind'][];
+export const ORDER = Object.keys(ERRORS) as Obligation['kind'][];
 
 /** The list of a program, all NOT_RUN: by kind, then by start, the outer expression first. */
 export function listObligations(sites: Site[]): Listed[] {
   const sorted = [...sites].sort(({ kind: a, silverSpan: x }, { kind: b, silverSpan: y }) =>
-    KINDS.indexOf(a) - KINDS.indexOf(b) || x.startLine - y.startLine || x.startColumn - y.startColumn ||
+    ORDER.indexOf(a) - ORDER.indexOf(b) || x.startLine - y.startLine || x.startColumn - y.startColumn ||
     y.endLine - x.endLine || y.endColumn - x.endColumn);
   const counts = new Map<Obligation['kind'], number>();
   return sorted.map((site) => {
@@ -65,6 +86,12 @@ export function listObligations(sites: Site[]): Listed[] {
 
 const rejects = ({ kind, reason }: RunnerError, of: Obligation['kind']) =>
   kind === ERRORS[of].error && (ERRORS[of].reason === undefined || reason === ERRORS[of].reason);
+
+const QUANTIFIED_PERMISSION_ERRORS: Record<QuantifiedPermissionSite['kind'], string> = {
+  invariant_entry: 'invariant.not.established',
+  invariant_kept: 'invariant.not.preserved',
+  call_requires: 'assert.failed',
+};
 
 function atPosition({ start, end }: RunnerError, span: ViperPosition): boolean {
   return start?.line === span.startLine && start.column === span.startColumn &&
@@ -85,7 +112,10 @@ const GIVE_UPS = new Set(['(incomplete (theory arithmetic))', 'canceled']);
  * The obligations after the main proof ran. An error in `unmatched` cannot be assigned, which makes
  * the target's result inconsistent.
  */
-export function judgeProof<T extends Listed>(obligations: T[], run: Pick<RunnerRun, 'outcome' | 'result'>):
+export function judgeProof<T extends Listed>(
+  obligations: T[], run: Pick<RunnerRun, 'outcome' | 'result'>,
+  quantifiedPermissionSites: readonly QuantifiedPermissionSite[] = [],
+):
   { obligations: T[]; unmatched: RunnerError[] } {
   const { outcome, result } = run;
   const failed = outcome === 'verification_failure' && result ? result.errors : [];
@@ -93,9 +123,29 @@ export function judgeProof<T extends Listed>(obligations: T[], run: Pick<RunnerR
   const rejected = new Map<T, Set<string>>();
   // Those with a failed check that Z3 did not give up on.
   const refuted = new Set<T>();
+  const quantifiedPermission = (error: RunnerError, obligation: T) => error.reason === 'insufficient.permission' &&
+    quantifiedPermissionSites.some(({ id, kind, silverSpan }) => id === obligation.id && kind === obligation.kind &&
+      error.kind === QUANTIFIED_PERMISSION_ERRORS[kind] && atPosition(error, silverSpan) &&
+      (kind === 'call_requires' || !obligations.some((wellFormed) => wellFormed.kind === 'well_formed' &&
+        wellFormed.clauseId === obligation.clauseId && inside(error, wellFormed.silverSpan) &&
+        failed.some((other) => other.kind === 'not.wellformed' && other.reason === 'insufficient.permission' &&
+          inside(other, wellFormed.silverSpan)))));
+  const quantifiedPermissionOfWellFormed = (error: RunnerError, obligation: T) => obligation.kind === 'well_formed' &&
+    error.reason === 'insufficient.permission' && quantifiedPermissionSites.some(({ id, kind, silverSpan }) =>
+      (kind === 'invariant_entry' || kind === 'invariant_kept') &&
+      obligations.some((invariant) => invariant.id === id && invariant.kind === kind &&
+        invariant.clauseId === obligation.clauseId) && error.kind === QUANTIFIED_PERMISSION_ERRORS[kind] &&
+      atPosition(error, silverSpan) && inside(error, obligation.silverSpan) &&
+      failed.some((other) => other.kind === 'not.wellformed' && other.reason === 'insufficient.permission' &&
+        inside(other, obligation.silverSpan)));
   const unmatched = failed.filter((error) => {
-    const found = obligations.filter((o) => rejects(error, o.kind) &&
-      (o.kind === 'well_formed' ? inside(error, o.silverSpan) : atPosition(error, o.silverSpan)));
+    // A clause of a callee that reads an element is checked at a call by the function that reads it, whose
+    // precondition fails inside the assertion.
+    const found = obligations.filter((o) => o.kind === 'call_requires' && error.kind === 'application.precondition'
+      ? error.reason === 'assertion.false' && inside(error, o.silverSpan)
+      // Silicon reports a failed conjunction at the part that fails.
+      : (rejects(error, o.kind) || quantifiedPermission(error, o) || quantifiedPermissionOfWellFormed(error, o)) &&
+        (o.kind === 'well_formed' || o.kind === 'translation_check' ? inside(error, o.silverSpan) : atPosition(error, o.silverSpan)));
     for (const obligation of found) {
       rejected.set(obligation, (rejected.get(obligation) ?? new Set()).add(`${error.kind} (${error.reason})`));
       if (!GIVE_UPS.has(error.reasonUnknown!)) refuted.add(obligation);
@@ -117,6 +167,11 @@ export function judgeProof<T extends Listed>(obligations: T[], run: Pick<RunnerR
 }
 
 /** The errors of the precondition program that do not only mean "not shown to be impossible". */
-export function preconditionErrors(errors: RunnerError[]): RunnerError[] {
-  return errors.filter(({ kind }) => kind !== 'assert.failed' && kind !== 'application.precondition');
+export function preconditionErrors(
+  errors: RunnerError[], clauses: readonly { member: string; silverSpan: ViperPosition }[] = [],
+): RunnerError[] {
+  return errors.filter((error) => error.kind !== 'assert.failed' && error.kind !== 'application.precondition' && !(
+    error.kind === 'not.wellformed' && error.reason === 'insufficient.permission' && clauses.some(({ member, silverSpan }) =>
+      error.member === member && inside(error, silverSpan))
+  ));
 }

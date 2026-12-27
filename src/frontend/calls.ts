@@ -4,7 +4,8 @@ import type { OpenProject, ProjectTarget } from './project.ts';
 import { MAX_FUNCTION_LENGTH } from './subset.ts';
 
 /** The one declaration that a call runs: its file, as contracts.json writes it, and its name. */
-export interface CalleeName { file: string; symbol: string }
+/** `rules`: those of the claim of the caller that the way to the callee needs. */
+export interface CalleeName { file: string; symbol: string; rules?: string[] }
 export interface CallSite { node: CallExpression; callee: CalleeName | { problem: string } }
 
 /**

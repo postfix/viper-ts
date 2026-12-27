@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { runInNewContext } from "node:vm";
-import { SyntaxKind, type CallExpression } from "typescript/ast";
+import { SyntaxKind, type CallExpression, type ExportAssignment, type ExportDeclaration, type Identifier } from "typescript/ast";
 import { statusOf } from "../../src/decision.ts";
 import { Work } from "../../src/evaluate.ts";
 import type { Input } from "../../src/evidence/input.ts";
@@ -139,7 +139,8 @@ export function checkManifest(manifest: Manifest, rules: Rule[], folders: string
   if (counted.false < 20) problems.push(`Only ${counted.false} false cases`);
   if (counted.refused < 15) problems.push(`Only ${counted.refused} refused cases`);
   if (counted.realWorldFunctions < 5) problems.push(`Only ${counted.realWorldFunctions} real-world functions`);
-  // A claim about records is proved, refuted or refused: the list has no open case with heap.
+  // A claim about records is proved, refuted or refused, and one about an array can also stay open: no open case
+  // with heap is asked for.
   for (const [category, groups] of [["floating-point", ["true", "false", "rejected", "open"]], ["heap", ["true", "false", "rejected"]]] as const) {
     const marked = manifest.cases.filter((c) => c.categories?.includes(category));
     if (marked.length < 15) problems.push(`Only ${marked.length} cases with ${category}`);
@@ -193,7 +194,7 @@ export function createWorkspace(root: string) {
 type Workspace = ReturnType<typeof createWorkspace>;
 
 // A project that asks for another compiler gets its own parent folder with stand-in packages.
-function parentFolder(c: CorpusCase, workspace: Workspace): string {
+export function parentFolder(c: CorpusCase, workspace: Workspace): string {
   if (c.compilerVersion === undefined) return workspace.dir;
   const parent = mkdtempSync(join(workspace.dir, "stub-"));
   for (const name of ["typescript", "@typescript/typescript-linux-x64"]) {
@@ -288,7 +289,7 @@ export async function runCase(
   // case are those of all its targets.
   const claimed: string[] = (receipt?.targets ?? []).flatMap((t: any) => t.claim?.features ?? []);
   const features = claimed.length === 0 ? undefined : [...new Set(claimed)].sort();
-  const used = features?.filter((feature) => !/^(scalar|heap|control|call|function|module)\./.test(feature));
+  const used = features?.filter((feature) => !/^(scalar|heap|control|call|function|module|contract)\./.test(feature));
   if (c.rules.length > 0 && !isDeepStrictEqual(used, c.rules)) {
     problems.push(`claim.features: expected ${show(c.rules)}, got ${show(features)}`);
   }
@@ -392,9 +393,9 @@ export async function compareWithTrace(c: CorpusCase, workspace: Workspace, foll
       const check = await project.analyze(() =>
         checkFunction(found.node.getSourceFile(), found.node, found.checker, contract, found, entries,
           // The corpus runs with every gate open.
-          { inferResult: true, constants: true }));
+          { inferResult: true, constants: true, functionValues: true, arrays: true }));
       if (check.reasonCode !== null) throw new Error(`${contract.symbol}: ${check.rejections[0]?.message}`);
-      const named = await project.analyze(() => namedConstants(found, contract, parsed, check.loops));
+      const named = await project.analyze(() => namedConstants(found, contract, parsed, check.loops, true));
       const { constants: clauseConstants } = checkClauses(contract, { moduleNames: named, parameters: check.parameters,
         returnType: check.returnType!, ...(check.returnNullable && { returnNullable: check.returnNullable }),
         ...(check.undefinedHidden && { undefinedHidden: true }), ...(check.math && { math: true }) }, parsed, check.loops);
@@ -412,13 +413,28 @@ export async function compareWithTrace(c: CorpusCase, workspace: Workspace, foll
         { file: contracts[call.index]!.file, symbol: contracts[call.index]!.symbol, target: call.index, fn: judged[call.index]!.fn }]));
       const fn = await project.analyze(() => lowerFunction(found, contract, signature, parsed, check.loops, callees));
       judged[index] = { check, fn };
-      // Verify takes a target that its file does not export. The copy then exports it, so that Node can run it.
-      const source = found.node.getSourceFile().text;
-      if (!found.node.modifiers?.some((modifier) => modifier.kind === SyntaxKind.ExportKeyword) &&
-        !new RegExp(`export\\s*\\{[^}]*\\b${contract.symbol}\\b`).test(source)) {
+      const source = found.node.getSourceFile();
+      const exportedAs = source.statements.flatMap((statement) => {
+        if (statement.kind === SyntaxKind.ExportAssignment) {
+          const assignment = statement as ExportAssignment;
+          return !assignment.isExportEquals && assignment.expression.kind === SyntaxKind.Identifier &&
+            (assignment.expression as Identifier).text === contract.symbol ? ["default"] : [];
+        }
+        if (statement.kind !== SyntaxKind.ExportDeclaration) return [];
+        const declaration = statement as ExportDeclaration;
+        if (declaration.moduleSpecifier !== undefined || declaration.exportClause?.kind !== SyntaxKind.NamedExports) return [];
+        return declaration.exportClause.elements.filter((element) => (element.propertyName ?? element.name).text === contract.symbol)
+          .map((element) => element.name.text);
+      });
+      const namedExport = await found.exportsValue(contract.symbol);
+      const defaultExport = found.node.modifiers?.some((modifier) => modifier.kind === SyntaxKind.DefaultKeyword) || exportedAs.includes("default");
+      // A target that Node already exports should run through that binding; otherwise expose it in this copy.
+      if (!namedExport && exportedAs.length === 0 && !defaultExport) {
         appendFileSync(join(folder, contract.file), `\nexport { ${contract.symbol} };\n`);
       }
-      const run = (await import(pathToFileURL(join(folder, contract.file)).href))[contract.symbol];
+      const module = await import(pathToFileURL(join(folder, contract.file)).href);
+      const exportedName = namedExport ? contract.symbol : exportedAs[0] ?? (defaultExport ? "default" : contract.symbol);
+      const run = module[exportedName];
       let compared = 0;
       for (const input of candidates(fn)) {
         if (!(await satisfiesInTurns(fn.requires, input))) continue;
@@ -442,8 +458,9 @@ export async function compareWithTrace(c: CorpusCase, workspace: Workspace, foll
 }
 
 function differs(run: (...args: unknown[]) => unknown, input: Input, trace: Trace): string | undefined {
-  const objects = new Map(input.objects.map(({ id, fields }) =>
-    [id, Object.fromEntries(Object.entries(fields).map(([name, value]) => [name, read(value)]))]));
+  const objects = new Map(input.objects.map(({ id, fields, elements }): [string, Record<string, unknown>] =>
+    [id, elements ? elements.map(read) as unknown as Record<string, unknown>
+      : Object.fromEntries(Object.entries(fields).map(([name, value]) => [name, read(value)]))]));
   const args = input.arguments.map((a) => (a.type === "record" ? objects.get(a.ref) : read(a)));
   let result: unknown;
   try {
@@ -458,8 +475,12 @@ function differs(run: (...args: unknown[]) => unknown, input: Input, trace: Trac
   if (!isDeepStrictEqual(written(result), trace.value)) {
     return `Node returned ${show(written(result))}, the trace ${show(trace.value)}`;
   }
-  const heap = input.objects.map(({ id, fields }) =>
-    ({ id, fields: Object.fromEntries(Object.keys(fields).map((name) => [name, written(objects.get(id)![name])])) }));
+  const heap = input.objects.map(({ id, fields, elements }) => {
+    const object = objects.get(id)!;
+    if (!elements) return { id, fields: Object.fromEntries(Object.keys(fields).map((name) => [name, written(object[name])])) };
+    const { length } = object as unknown as unknown[];
+    return { id, length, elements: Object.fromEntries(Object.entries(object).map(([index, value]) => [index, written(value)])) };
+  });
   const traced = input.objects.map(({ id }) => trace.heap.find((object) => object.id === id));
   if (!isDeepStrictEqual(heap, traced)) return `the final heap of Node is ${show(heap)}, that of the trace ${show(traced)}`;
   return undefined;

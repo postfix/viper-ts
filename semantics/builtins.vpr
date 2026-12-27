@@ -1,0 +1,43 @@
+domain JSBuiltins interpretation (SMTLIB: "(_ FloatingPoint 11 53)") {
+  function js_float_is_nan(a: JSNumber): Bool interpretation "fp.isNaN"
+  function js_float_is_infinite(a: JSNumber): Bool interpretation "fp.isInfinite"
+  function js_float_is_negative(a: JSNumber): Bool interpretation "fp.isNegative"
+  function js_float_abs(a: JSNumber): JSNumber interpretation "fp.abs"
+  function js_float_round_down(a: JSNumber): JSNumber interpretation "fp.roundToIntegral RTN"
+}
+function js_number_is_nan(a: JSNumber): Bool
+{
+  js_float_is_nan(a) ? true : false
+}
+function js_number_is_finite(a: JSNumber): Bool
+{
+  js_float_is_nan(a) ? false : (js_float_is_infinite(a) ? false : true)
+}
+function js_number_is_integer(a: JSNumber): Bool
+{
+  js_number_is_finite(a) ? js_num_eq(js_float_round_down(a), a) : false
+}
+function js_number_is_safe_integer(a: JSNumber): Bool
+{
+  js_number_is_integer(a) ? js_num_leq(js_float_abs(a), js_num(js_bits64(4845873199050653695))) : false
+}
+function js_number_is_nan_tagged(t: Int, a: JSNumber): Bool
+{
+  t == 0 ? js_number_is_nan(a) : false
+}
+function js_number_is_finite_tagged(t: Int, a: JSNumber): Bool
+{
+  t == 0 ? js_number_is_finite(a) : false
+}
+function js_number_is_integer_tagged(t: Int, a: JSNumber): Bool
+{
+  t == 0 ? js_number_is_integer(a) : false
+}
+function js_number_is_safe_integer_tagged(t: Int, a: JSNumber): Bool
+{
+  t == 0 ? js_number_is_safe_integer(a) : false
+}
+function js_object_is_number(a: JSNumber, b: JSNumber): Bool
+{
+  js_float_is_nan(a) ? js_float_is_nan(b) : (js_num_eq(a, b) ? (js_float_is_negative(a) ? js_float_is_negative(b) : !js_float_is_negative(b)) : false)
+}

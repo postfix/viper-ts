@@ -97,7 +97,7 @@ test('a clause compares strings and string fields, also their values at entry', 
 test('a rule outside semantics/rules.json is one of a closed type', () => {
   const read = (path: string) => readFileSync(new URL(`../../semantics/${path}`, import.meta.url));
   const open = parseJson<{ rules: { id: string }[] }>(read('rules.json'), { maxBytes: 1 << 20, validate: loadSchema('rules') }).rules.map(({ id }) => id);
-  const staged = parseJson<{ rules: { id: string; representation: string }[] }>(
+  const staged = parseJson<{ rules: { id: string; representation: string | null }[] }>(
     read('rules-closed.json'), { maxBytes: 1 << 20, validate: loadSchema('rules-closed') }).rules;
   assert.deepEqual(rules.map(({ id }) => id), [...open, ...staged.map(({ id }) => id)]);
   assert.equal(new Set(rules.map(({ id }) => id)).size, rules.length);
@@ -105,9 +105,11 @@ test('a rule outside semantics/rules.json is one of a closed type', () => {
   // capability of the type.
   // `null` and `undefined` are literals of no base type, so their IDs name the value.
   for (const { id, representation } of staged) {
-    assert.ok(id.endsWith(`-${representation}`) || /^(literal|constant)-(null|undefined)$/.test(id) || id === 'narrow', id);
-    // Closed by the type, or, for a form of an open type such as an inferred bigint result, by the rule itself.
-    const gates = [capabilityOf(representation === 'tagged' ? 'nullish' : representation)!, capabilityOf(id)!];
+    // Rules without a representation read no value; quantified forms use their own bound names.
+    assert.ok(representation === null || id === 'forall' || id === 'exists' || representation === 'bigint' || id.endsWith(`-${representation}`)
+      || /^(literal|constant)-(null|undefined)$/.test(id) || id === 'narrow' || id.startsWith('number-is-') || id === 'array-length' || /^(read|write|initial)-element(-boolean|-number|-string)?$/.test(id), id);
+    const byType = representation === null ? [] : [capabilityOf(representation === 'tagged' ? 'nullish' : representation === 'array' ? 'bigint[]' : representation)!];
+    const gates = [...byType, capabilityOf(id)!];
     assert.ok(gates.some((gate) => !openCapabilities().has(gate)), id);
   }
   assert.equal(ruleFor('===', ['string', 'string'])?.rule.id, 'equal-string');

@@ -19,12 +19,16 @@ function expression(e: Expression): string {
     case 'wrap': return `wrap(${expression(e.operand)}):${e.type}`;
     case 'narrow': return `narrow(${expression(e.operand)}):${e.type}`;
     case 'length': return `length(${expression(e.operand)})`;
+    case 'array-length': return `array-length(${expression(e.operand)})`;
+    case 'array-literal': return `[${e.elements.map(expression).join(', ')}]:${e.type}`;
+    case 'element': return `element(${expression(e.array)}, ${expression(e.index)}):${e.type}`;
     case 'binary': return `(${e.operator} ${expression(e.left)} ${expression(e.right)}):${e.type}`;
     case 'conditional':
       return `(? ${expression(e.condition)} ${expression(e.whenTrue)} ${expression(e.whenFalse)}):${e.type}`;
     case 'field': return `${object(e.object)}.${e.field}:${e.state}:${e.type}`;
     case 'allocate': return `{${e.fields.map(({ name, value }) => `${name}: ${expression(value)}`).join(', ')}}`;
     case 'call': return `call${e.callee}(${e.arguments.map(expression).join(', ')}):${e.type}`;
+    case 'quantifier': return `(${e.quantifier} ${e.ranges.map((r) => `${r.variable.name} ${expression(r.start)} ${expression(r.end)}`).join(' ')} ${expression(e.body)})`;
   }
 }
 const object = (v: Variable) => `${v.kind[0]}${v.index}_${v.name}`;
@@ -32,6 +36,7 @@ const statements = (list: Statement[]): unknown[] => list.map((s) =>
   s.kind === 'assign' ? `${expression({ kind: 'variable', variable: s.variable, type: s.variable.type, span: s.span })} = ${expression(s.value)}`
     : s.kind === 'return' ? `return ${expression(s.value)}`
     : s.kind === 'write' ? `${object(s.object)}.${s.field} = ${expression(s.value)}`
+    : s.kind === 'write-element' ? `${expression(s.array)}[${expression(s.index)}] = ${expression(s.value)}`
       : s.kind === 'if' ? { if: expression(s.condition), then: statements(s.thenBody), else: statements(s.elseBody) }
       : s.kind === 'evaluate' ? `evaluate ${expression(s.value)}`
       : {
@@ -55,7 +60,7 @@ async function one(source: string, requires: string[] = [], ensures: string[] = 
 // subset.ts and contracts.ts refuse all of these first. A TypeError reaches the caller of analyze()
 // as INTERNAL_ERROR; another error would count as a failure of the compiler.
 test('what it does not know, it refuses with a TypeError', LIMIT, async () => {
-  const bodies = ['x.b = 1n;', 'x[0] = 1n;', 'x! = 1n;', 'x **= 1n;', 'var y = 1n;', 'throw x;',
+  const bodies = ['x.b = 1n;', 'x[0] = 1n;', 'x! = 1n;', 'x ??= 1n;', 'var y = 1n;', 'throw x;',
     // A loop and a call that no check stands behind.
     'while (x > 0n) { }', 'for (;;) { }', 'body0(x);', 'const y = body0(x);'];
   const heads = ['(x: bigint = 1n)', '(x?: bigint)', '(...x: bigint[])', '(readonly x: bigint)', '({ x }: { x: bigint })'];
@@ -246,7 +251,7 @@ test('the syntax and the operand types select a rule and its signature', () => {
   for (const type of ['bigint', 'boolean', 'number'] as const) {
     assert.deepEqual(selected(null, [], type), [`literal-${type}`, type]);
   }
-  for (const [syntax, types] of [['+', ['number', 'bigint']], ['%', ['number', 'number']], ['<', ['bigint', 'number']],
+  for (const [syntax, types] of [['+', ['number', 'bigint']], ['**', ['number', 'number']], ['<', ['bigint', 'number']],
     ['!', ['number']], ['=', ['bigint', 'bigint']], [null, ['number', 'number', 'number']], [null, []]] as const) {
     assert.equal(selected(syntax, [...types]), undefined, `${syntax} ${types.join()}`);
   }

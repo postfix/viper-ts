@@ -26,7 +26,7 @@ const saved = (path: string, text: string) => ({ path, bytes: Buffer.from(text),
 function contents(): BundleContents {
   return {
     receipt: explained({
-      schemaVersion: 3, requestId: "0f8fad5b-d9cb-469f-a165-70867728950e",
+      schemaVersion: 4, requestId: "0f8fad5b-d9cb-469f-a165-70867728950e",
       status: "INPUT_ERROR", reasonCode: "TYPE_ERROR", diagnostics: [], scope: "run",
       inputs: {}, options: { timeoutMs: 60000 }, toolchain: { frontend: "0.1.0" },
       targets: [{
@@ -697,14 +697,14 @@ function recordContents(asked: unknown): BundleContents {
   const outcome = { status: "NOT_PROVED" as const, reasonCode: "OBLIGATION_REJECTED" as const };
   return {
     receipt: explained({
-      schemaVersion: 3, requestId: "0f8fad5b-d9cb-469f-a165-70867728950e", ...outcome, diagnostics: [], scope: "targets",
+      schemaVersion: 4, requestId: "0f8fad5b-d9cb-469f-a165-70867728950e", ...outcome, diagnostics: [], scope: "targets",
       inputs: { contractDigest: sha256(contracts) }, options: { timeoutMs: 60_000 },
       toolchain: { frontend: "0.1.0", parser: tool, compiler: tool },
       targets: [{
         target: { relativePath: "src/f.ts", symbol: "f", sourceSha256: hash, utf16Span: { start: 0, end: 1 }, byteSpan: { start: 0, end: 1 } },
         ...outcome, diagnostics: [],
         claim: {
-          kind: "functional", permissionPolicy: PERMISSION_POLICY, profile: "m3", features: ["heap.record"], inputDomain: domain,
+          kind: "functional", permissionPolicy: PERMISSION_POLICY, profile: "m3", result: { type: "bigint" }, features: ["heap.record", "return", "scalar.bigint"], inputDomain: domain,
           assumptions: assumptionsOf("src/f.ts", domain, [], [EFFECT]), conditionalOn: "external-callers",
           preconditions: [], postconditions: [{ id: "ensures[0]", text: "true" }], effects: [EFFECT],
         },
@@ -843,14 +843,14 @@ function loopContents(
   const end = { start: 0, end: bytes.length };
   return {
     receipt: explained({
-      schemaVersion: 3, requestId: "0f8fad5b-d9cb-469f-a165-70867728950e", ...outcome, diagnostics: [], scope: "targets",
+      schemaVersion: 4, requestId: "0f8fad5b-d9cb-469f-a165-70867728950e", ...outcome, diagnostics: [], scope: "targets",
       inputs: { contractDigest: sha256(contracts), projectPath: "." }, options: { timeoutMs: 60_000 },
       toolchain: { frontend: "0.4.0", parser: tool, compiler: tool },
       targets: [{
         target: { relativePath: "src/f.ts", symbol: "f", sourceSha256: sha256(bytes), utf16Span: end, byteSpan: end },
         ...outcome, diagnostics: [],
         claim: {
-          kind: "functional", permissionPolicy: PERMISSION_POLICY, profile: "m4", features: ["control.loop", "while"], inputDomain,
+          kind: "functional", permissionPolicy: PERMISSION_POLICY, profile: "m4", result: { type: "bigint" }, features: ["control.loop", "return", "scalar.bigint", "while"], inputDomain,
           assumptions: assumptionsOf("src/f.ts", inputDomain, [], [], { loops: [`src/f.ts:${loop.startLine} in f`], imports: false }),
           conditionalOn: "external-callers", preconditions: [], postconditions: [{ id: "ensures[0]", text: "true" }], effects: [],
           invariants: [{ id: "invariants[0]", loop, sourceSha256: sha256(bytes), clauses: [{ id: clauseId, text: "n >= 0n" }] }],

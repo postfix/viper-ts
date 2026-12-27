@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
-import { ADDED_KINDS, assumptionsOf, PERMISSION_POLICY, exitCode, explained, obligationsFile, validateReceipt, type Obligation, type ObligationKind, type ReasonCode, type Receipt, type Status, type TargetResult } from "../../src/evidence/receipt.ts";
+import { ADDED_KINDS, assumptionsOf, closureOf, contractDigestOf, effectObligationsFit, PERMISSION_POLICY, exitCode, explained, obligationsFile, validateReceipt, type Obligation, type ObligationKind, type ReasonCode, type Receipt, type Status, type TargetResult } from "../../src/evidence/receipt.ts";
 import { fileListDigest } from "../../src/hash.ts";
 import { stableStringify } from "../../src/json.ts";
 import { loadSchema } from "../../src/json.ts";
@@ -34,7 +34,7 @@ function abs(): TargetResult {
     target: { relativePath: "src/abs.ts", symbol: "abs", sourceSha256: hash, utf16Span: { start: 0, end: 68 }, byteSpan: { start: 0, end: 68 } },
     status: "PROVED", reasonCode: null, diagnostics: [],
     claim: {
-      kind: "functional", permissionPolicy: PERMISSION_POLICY, profile: "m2", features: ["negate", "return"], inputDomain: [{ name: "x", type: "bigint" }],
+      kind: "functional", permissionPolicy: PERMISSION_POLICY, profile: "m2", result: { type: "bigint" }, features: ["negate", "return", "scalar.bigint"], inputDomain: [{ name: "x", type: "bigint" }],
       assumptions: [...ASSUMPTIONS], conditionalOn: "external-callers",
       preconditions: [], postconditions: [{ id: "ensures[0]", text: "result >= 0n" }], effects: [],
     },
@@ -75,7 +75,7 @@ function addedOf(target: any, contractDigest: string): any[] {
 // What a producer adds: the reasons for what is absent, the witness digests, and the hashes of the obligation lists.
 function seal<T>(value: T): T {
   const given = value as any;
-  for (const target of given.schemaVersion === 3 ? given.targets ?? [] : []) {
+  for (const target of given.schemaVersion !== 2 ? given.targets ?? [] : []) {
     if (!target.claim || !target.obligations) continue;
     const own = target.obligations.filter(({ kind }: { kind: ObligationKind }) => !ADDED_KINDS.has(kind));
     target.obligations = [...own, ...addedOf(target, given.inputs?.contractDigest ?? hash)];
@@ -94,7 +94,7 @@ function proved(): Receipt {
 
 function unsealed(): Receipt {
   return {
-    schemaVersion: 3, requestId: "0f8fad5b-d9cb-469f-a165-70867728950e",
+    schemaVersion: 4, requestId: "0f8fad5b-d9cb-469f-a165-70867728950e",
     status: "PROVED", reasonCode: null, diagnostics: [], scope: "targets",
     confinement: { mode: "confined", mechanism: "the launcher" },
     inputs: {
@@ -546,14 +546,16 @@ test("members and features are each read a few times, however many there are", (
     const { list, count } = counted(field === "features" ? names : [...names].reverse());
     if (field === "features") receipt.targets[0]!.claim!.features = list;
     else receipt.targets[0]!.backend!.observedMembers = list;
-    accepted(receipt);
+    // The long list of features names no rule, which is said after the list was read.
+    if (field === "features") assert.match(validateReceipt(receipt) ?? "accepted", /no rule and no capability/);
+    else accepted(receipt);
     assert.ok(count.reads < 20 * names.length, `${field}: ${count.reads} reads`);
   }
 });
 
 test("the artifacts are read a few times, however many targets there are", () => {
   const receipt = proved();
-  receipt.targets = seal({ schemaVersion: 3, targets: Array.from({ length: 100 }, () => abs()), artifacts: [], inputs: {}, toolchain: {} }).targets;
+  receipt.targets = seal({ schemaVersion: 4, targets: Array.from({ length: 100 }, () => abs()), artifacts: [], inputs: {}, toolchain: {} }).targets;
   receipt.artifacts.push(...receipt.targets.flatMap((_, i) =>
     i === 0 ? [] : ["program.vpr", "map.json", "resolved-contract.json", "obligations.json", "log.txt", "runner-result.json"].map((f) => artifact(`targets/${i}/${f}`))));
   for (const listed of receipt.artifacts) if (listed.relativePath.endsWith("obligations.json")) listed.sha256 = sha(obligationsFile(receipt.targets[0]!.obligations));
@@ -675,7 +677,9 @@ test("a receipt with the profile m1 is still accepted, another profile is not", 
 test("a number can be a parameter, a witness and a returned value", () => {
   const nan = { type: "number", value: "7ff8000000000000" } as const;
   const target = violation();
+  target.claim!.result = { type: "number" };
   target.claim!.inputDomain = [{ name: "x", type: "number" }];
+  target.claim!.features = ["negate-number", "return-number", "scalar.number"];
   target.claim!.assumptions = [...ASSUMPTIONS.slice(0, 4), { ...ASSUMPTIONS[4]!, text: "x is a value of type number" }];
   target.nonVacuity!.witness = [nan];
   target.replay = { ...target.replay!, witness: [nan], concreteOutcome: { returned: nan } };
@@ -882,7 +886,7 @@ function update(): TargetResult {
   return {
     ...base,
     claim: {
-      ...base.claim!, profile: "m3", features: ["heap.record", "read-field", "write-field"], inputDomain: domain,
+      ...base.claim!, profile: "m3", features: ["heap.record", "read-field", "return", "scalar.bigint", "write-field"], inputDomain: domain,
       assumptions: assumptionsOf("src/abs.ts", domain, [], EFFECTS), effects: structuredClone(EFFECTS),
     },
     obligations: [
@@ -930,7 +934,7 @@ test("PROVED is refused without one permission_return for each effect and one fr
 
 test("a receipt has a write_effect exactly with the feature write-field, and a read_effect only with read-field", () => {
   const without = (kind: ObligationKind) => (t: any) => (t.obligations = t.obligations.filter((o: Obligation) => o.kind !== kind));
-  const features = (...list: string[]) => (t: any) => (t.claim.features = list);
+  const features = (...list: string[]) => (t: any) => (t.claim.features = [...list, "return", "scalar.bigint"].sort());
   refused(updated(without("write_effect")), "a write without its obligation", /write-field/);
   refused(updated(features("heap.record", "read-field")), "a write_effect without a write", /write-field/);
   refused(updated(features("heap.record", "write-field")), "a read_effect without a read", /read-field/);
@@ -940,11 +944,11 @@ test("a receipt has a write_effect exactly with the feature write-field, and a r
 });
 
 test("the rules for a field of a boolean or a number are those of a write and of a read too", () => {
-  const features = (...list: string[]) => (t: any) => (t.claim.features = list);
-  for (const type of ["boolean", "number"]) {
-    accepted(updated(features("heap.record", `read-field-${type}`, `write-field-${type}`)));
-    refused(updated(features("heap.record", `read-field-${type}`)), "a write_effect without a write", /write-field/);
-    refused(updated(features("heap.record", `write-field-${type}`)), "a read_effect without a read", /read-field/);
+  const features = (...list: string[]) => (t: any) => (t.claim.features = [...list, "return", "scalar.bigint"].sort());
+  for (const [type, of] of [["boolean", "scalar.bool"], ["number", "scalar.number"]] as const) {
+    accepted(updated(features("heap.record", of, `read-field-${type}`, `write-field-${type}`)));
+    refused(updated(features("heap.record", of, `read-field-${type}`)), "a write_effect without a write", /write-field/);
+    refused(updated(features("heap.record", of, `write-field-${type}`)), "a read_effect without a read", /read-field/);
   }
 });
 
@@ -1194,6 +1198,7 @@ function listObligations(receipt: any): void {
 function toVersion2(receipt: any): void {
   receipt.schemaVersion = 2;
   delete receipt.targets[0].claim.permissionPolicy;
+  delete receipt.targets[0].claim.result;
   receipt.targets[0].obligations.length = 1;
   const [obligation] = receipt.targets[0].obligations;
   delete obligation.nodeId;
@@ -1216,15 +1221,19 @@ test("a receipt of version 2 has no SOLVER_UNKNOWN", () => {
   refused(violated, "version 2", /gaveUp/);
 });
 
-test("a receipt of version 2 or 3 is accepted, and of no other version", () => {
+test("receipts of versions 2 through 4 are accepted, and other versions are refused", () => {
   for (const version of [2, 3] as const) {
     const receipt: any = proved();
     receipt.schemaVersion = version;
     if (version === 2) toVersion2(receipt);
-    else listObligations(receipt);
+    else {
+      delete receipt.targets[0].claim.result;
+      listObligations(receipt);
+    }
     accepted(receipt);
   }
-  for (const version of [1, 4]) refused(change(proved, (r) => (r.schemaVersion = version)), `version ${version}`);
+  accepted(proved());
+  for (const version of [1, 5]) refused(change(proved, (r) => (r.schemaVersion = version)), `version ${version}`);
 });
 
 // R-HEAP-01: the chosen permission policy is recorded, in every claim of a version 3 receipt.
@@ -1484,7 +1493,7 @@ test("the schema accepts the claim, the obligations, the trace and the identity 
 });
 
 test("obligations.json may say that Z3 gave up on an UNKNOWN obligation, and on no other", () => {
-  const of = (state: string, schemaVersion = 3) => loadSchema("obligations")({
+  const of = (state: string, schemaVersion = 4) => loadSchema("obligations")({
     schemaVersion, obligations: [{ ...loopObligation("loop_frame_kept"), state, diagnostic: "why", gaveUp: true }],
   });
   assert.equal(of("UNKNOWN"), null);
@@ -1551,7 +1560,7 @@ function closed(): any {
   const g: any = abs();
   g.target.symbol = "g";
   Object.assign(g.claim, {
-    profile: "m4", features: ["control.loop", "negate", "return", "while"], preconditions: [{ id: "requires[0]", text: "x >= 0n" }],
+    profile: "m4", features: ["control.loop", "negate", "return", "scalar.bigint", "while"], preconditions: [{ id: "requires[0]", text: "x >= 0n" }],
     invariants: [{ id: "invariants[0]", loop: { startByte: 10, endByte: 30, startLine: 2 }, sourceSha256: hash, clauses: [{ id: CLAUSE, text: "i <= x" }] }],
   });
   g.claim.assumptions = assumptionsOf("src/abs.ts", g.claim.inputDomain, g.claim.preconditions, [], LOOPS);
@@ -1560,7 +1569,7 @@ function closed(): any {
   const f: any = abs();
   f.target.symbol = "f";
   Object.assign(f.claim, {
-    profile: "m4", features: ["call", "call.closed", "return"],
+    profile: "m4", features: ["call", "call.closed", "return", "scalar.bigint"],
     callees: [{ file: "src/abs.ts", symbol: "g", target: 0, contractSha256: digestOf(g.claim) }],
     assumptions: assumptionsOf("src/abs.ts", f.claim.inputDomain, [], [], LOOPS),
   });
@@ -1620,7 +1629,7 @@ test("a caller is accepted only with its callee PROVED, with the same contract, 
   assert.equal(validateReceipt(run), null);
   // Each calls the other.
   broken("a cycle", (g, f) => {
-    g.claim.features = ["call", "control.loop", "negate", "return", "while"];
+    g.claim.features = ["call", "call.closed", "control.loop", "negate", "return", "scalar.bigint", "while"];
     g.claim.callees = [{ file: "src/abs.ts", symbol: "f", target: 1, contractSha256: digestOf(f.claim) }];
     g.claim.assumptions = f.claim.assumptions = assumptionsOf("src/abs.ts", g.claim.inputDomain, [], [], LOOPS);
     g.claim.preconditions = [];
@@ -1685,6 +1694,7 @@ test("the assumptions of a closure with a loop or a callee in another file", () 
     const [g, f] = r.targets;
     g.target.relativePath = "src/g.ts";
     f.claim.callees[0].file = "src/g.ts";
+    f.claim.features = ["call", "call.closed", "import-function", "return", "scalar.bigint"];
     const list = { loops: ["src/g.ts:2 in g"], imports: false };
     g.claim.assumptions = assumptionsOf("src/g.ts", g.claim.inputDomain, g.claim.preconditions, [], list);
     f.claim.assumptions = assumptionsOf("src/abs.ts", f.claim.inputDomain, [], [], { ...list, imports: true });
@@ -1837,10 +1847,14 @@ test("the new obligations agree with the admission, their origin, the callees an
   accepted(failed());
   refused(edited(failed, (r) => Object.assign(admission(r), { state: "UNKNOWN", diagnostic: "d" })), "open", /agrees with nonVacuity/);
   refused(edited(failed, (r) => (admission(r).origin = admission(r).origin === "source" ? "contract" : "source")), "origin", /another origin/);
-  refused(edited(proved, (r) => (r.schemaVersion = 2)), "version 2", /version 2|nodeId|permissionPolicy|confinement/);
+  refused(edited(proved, (r) => {
+    r.schemaVersion = 2;
+    delete r.targets[0].claim.result;
+  }), "version 2", /version 2|nodeId|permissionPolicy|confinement/);
   refused(edited(proved, (r) => {
     r.schemaVersion = 2;
     delete r.targets[0].claim.permissionPolicy;
+    delete r.targets[0].claim.result;
     delete r.confinement;
     r.absent.confinement = "no confinement report is made yet, and no confinement is claimed";
     for (const o of r.targets[0].obligations) {
@@ -1863,6 +1877,7 @@ test("a receipt of version 2 has none of the files and fields of version 3", () 
     const [target] = receipt.targets;
     receipt.schemaVersion = 2;
     delete target.claim.permissionPolicy;
+    delete target.claim.result;
     delete receipt.confinement;
     receipt.absent.confinement = "no confinement report is made yet, and no confinement is claimed";
     target.obligations = target.obligations.filter(({ kind }: { kind: ObligationKind }) => !ADDED_KINDS.has(kind));
@@ -1881,11 +1896,264 @@ test("a receipt of version 2 has none of the files and fields of version 3", () 
   }
   const later = proved() as any;
   refused(older((r) => ((r.confinement = later.confinement), delete r.absent.confinement)), "confinement", /version 2 has no/);
-  refused(older((r) => (r.targets[0].claim.permissionPolicy = later.targets[0].claim.permissionPolicy)), "policy", /permissionPolicy is there exactly in version 3/);
+  refused(older((r) => (r.targets[0].claim.permissionPolicy = later.targets[0].claim.permissionPolicy)), "policy", /permissionPolicy is there exactly in versions 3 and 4/);
   refused(older((r) => {
     const [first] = r.targets[0].obligations;
     first.nodeId = later.targets[0].obligations[0].nodeId;
     delete first.absent.nodeId;
     r.artifacts.find((of: any) => of.relativePath === "targets/0/obligations.json").sha256 = sha(obligationsFile(r.targets[0].obligations, 2));
-  }), "nodeId", /nodeId exactly in version 3/);
+  }), "nodeId", /nodeId exactly in versions 3 and 4/);
+});
+
+// The features of a claim are those of its rules, of the types of its inputs and of the rules that its callees
+// bring. A forger also adjusts the assumptions, so they are written again here for the forged claims.
+function forged(edit: (g: any, f: any) => void, base: (g: any, f: any) => void = () => {}): unknown {
+  return changedClosed(({ targets }: any) => {
+    base(targets[0], targets[1]);
+    edit(targets[0], targets[1]);
+    for (const target of targets) target.claim.features.sort();
+    targets[1].claim.callees[0].contractSha256 = contractDigestOf(targets[0].claim);
+    const member = (at: number) => ({ file: targets[at].target.relativePath, symbol: targets[at].target.symbol, claim: targets[at].claim });
+    for (const [i, { target, claim }] of targets.entries()) {
+      claim.assumptions = assumptionsOf(target.relativePath, claim.inputDomain, claim.preconditions, claim.effects,
+        closureOf(i, member), claim.features.includes("scalar.string"));
+    }
+  });
+}
+const adds = (claim: any, ...features: string[]) => claim.features.push(...features);
+const drops = (claim: any, ...features: string[]) => (claim.features = claim.features.filter((one: string) => !features.includes(one)));
+const constFunctions = (g: any, f: any) => {
+  for (const { claim } of [g, f]) {
+    adds(claim, "function-value", "function.value");
+    claim.profile = "m5";
+  }
+};
+const withMath = (g: any) => {
+  adds(g.claim, "math-abs-number", "scalar.math", "scalar.number");
+  g.claim.profile = "m5";
+};
+function forgery(why: string, edit: (g: any, f: any) => void, message: RegExp, base?: (g: any, f: any) => void) {
+  if (base) assert.equal(validateReceipt(forged(() => {}, base)), null, `${why}: before the change`);
+  refused(forged(edit, base), why, message);
+}
+
+test("a claim cannot leave out what a function value brings", () => {
+  forgery("a caller without both", (_, f) => {
+    drops(f.claim, "function-value", "function.value");
+    f.claim.profile = "m4";
+  }, /function-value/, constFunctions);
+  forgery("a callee without the capability", (g) => {
+    drops(g.claim, "function.value");
+    g.claim.profile = "m4";
+  }, /features/, constFunctions);
+});
+
+test("a claim cannot leave out the capability of one of its rules or input types", () => {
+  forgery("Math", (g) => {
+    drops(g.claim, "scalar.math");
+    g.claim.profile = "m4";
+  }, /features/, withMath);
+  forgery("bigint", (g) => drops(g.claim, "scalar.bigint"), /features/);
+  forgery("the loop", (g) => drops(g.claim, "control.loop"), /features/);
+});
+
+test("a claim cannot have a feature that nothing in it brings", () => {
+  forgery("Math without a rule of it", (g) => {
+    adds(g.claim, "scalar.math");
+    g.claim.profile = "m5";
+  }, /features/);
+  forgery("calls without a call", (g) => adds(g.claim, "call.closed"), /features/);
+  forgery("no such rule", (g) => adds(g.claim, "no-such-rule"), /no rule and no capability/);
+});
+
+test("profile m4 is only that of a target with a loop or a call", () => {
+  refused(plainWith("m4", WRITTEN), "m4 without a loop or a call", /profile m4/);
+});
+
+test("the rule import-function stands with each callee in another file, and only with a callee", () => {
+  forgery("an import without a callee", (g) => adds(g.claim, "import-function"), /import-function/);
+  // An import can lead back to the own file, so beside a callee of it the rule is accepted.
+  assert.equal(validateReceipt(forged((_, f) => adds(f.claim, "import-function"))), null);
+});
+
+test("the constant rules are those of the types of claim.constants", () => {
+  const constant = (g: any) => {
+    g.claim.constants = [{ name: "K", file: "src/abs.ts", value: { type: "bigint", value: "1" }, span: inSource }];
+    adds(g.claim, "constant-bigint", "module.constant");
+    g.claim.profile = "m5";
+  };
+  forgery("another type", (g) => {
+    drops(g.claim, "constant-bigint");
+    adds(g.claim, "constant-string", "scalar.string");
+  }, /constant-/, constant);
+});
+
+test("a stored receipt of version 2 cannot gain a rule of the profile m5", () => {
+  const receipt = JSON.parse(readFileSync(new URL("fixtures/m3-bundles/proved/receipt.json", import.meta.url), "utf8"));
+  assert.equal(validateReceipt(receipt), null);
+  const claim = receipt.targets[0].claim;
+  claim.features = [...claim.features, "math-abs-number"].sort();
+  assert.match(validateReceipt(receipt) ?? "accepted", /version 2/);
+});
+
+test("with a tagged value a claim may name a base type that no other field of it names", () => {
+  const tagged = (g: any, f: any) => {
+    drops(g.claim, "return");
+    g.claim.result = { type: "string", nullable: ["null"] };
+    adds(g.claim, "return-tagged", "scalar.tagged", "scalar.string");
+    g.claim.profile = "m5";
+    adds(f.claim, "equal-tagged", "scalar.tagged", "scalar.string");
+    f.claim.profile = "m5";
+  };
+  assert.equal(validateReceipt(forged(() => {}, tagged)), null);
+});
+
+test("a claim has the capability of the type that each of its rules works on", () => {
+  forgery("a call that gives a string", (_, f) => {
+    drops(f.claim, "scalar.string");
+    f.claim.profile = "m4";
+  }, /capabilities/, (_, f) => {
+    adds(f.claim, "call-string", "scalar.string");
+    f.claim.profile = "m5";
+  });
+});
+
+// g gives a string or null, and f only compares what g gives: no rule of f names a string.
+const nullableString = (g: any, f: any) => {
+  for (const { claim } of [g, f]) claim.profile = "m5";
+  g.claim.result = { type: "string", nullable: ["null"] };
+  drops(g.claim, "return");
+  adds(g.claim, "return-tagged", "scalar.tagged", "scalar.string");
+  adds(f.claim, "equal-tagged", "scalar.tagged", "scalar.string");
+};
+
+test("the base type of a nullable result is that of claim.result, also for a caller", () => {
+  forgery("a result without its string", (g) => drops(g.claim, "scalar.string"), /capabilities/, nullableString);
+  forgery("a callee's result without its string", (_, f) => drops(f.claim, "scalar.string"), /capabilities/, nullableString);
+  forgery("another result type", (g) => (g.claim.result = { type: "bigint" }), /claim.result/, nullableString);
+});
+
+test("claim.result is there exactly in version 4", () => {
+  refused(change(proved, (r) => delete r.targets[0].claim.result), "no result", /claim.result/);
+});
+
+// Generated by verify for this small corpus case, with tests/unit/helpers/front.ts's runner stand-in: v3 is explicit, v4 is default.
+test("stored v3 and v4 receipts of the bigint-literal case are version-correct and valid", () => {
+  for (const version of [3, 4] as const) {
+    const path = `fixtures/receipts/t262-true-literals-bigint-v${version}.json`;
+    const receipt = JSON.parse(readFileSync(new URL(path, import.meta.url), "utf8"));
+    assert.equal(receipt.schemaVersion, version);
+    assert.equal(receipt.status, "PROVED");
+    assert.equal(receipt.targets.length, 1);
+    assert.equal(receipt.targets[0].claim.profile, "m3");
+    assert.equal("result" in receipt.targets[0].claim, version === 4);
+    if (version === 4) assert.deepEqual(receipt.targets[0].claim.result, { type: "boolean" });
+    assert.equal(loadSchema("receipt", "toolchain-used")(receipt), null);
+    assert.equal(validateReceipt(receipt), null);
+    assert.doesNotMatch(JSON.stringify(receipt), /\/(?:home|tmp|var|mnt)\/|\.local\/state|claude-tmp/i);
+  }
+});
+
+test('a target with an array trusts the meaning of its three semantics files', () => {
+  const [trusted] = assumptionsOf('a.ts', [], [], [], { loops: [], imports: false }, false, true)
+    .filter(({ id }) => id === 'trusted-tools');
+  assert.ok(trusted!.text.includes('The same holds for the meaning of semantics/array.vpr, semantics/element.vpr and semantics/index.vpr, with the facts that relate array keys to numbers'), trusted!.text);
+});
+
+// An array receipt, hand-made: f reads an element of a and writes one of b.
+function elements(): TargetResult {
+  const domain = [{ name: "a", type: "array" as const, element: "bigint" as const }, { name: "b", type: "array" as const, element: "bigint" as const }];
+  const effects = [
+    { id: "effects[0]", root: "a", elements: true as const, mode: "read" as const },
+    { id: "effects[1]", root: "b", elements: true as const, mode: "write" as const },
+  ];
+  const base = abs();
+  return {
+    ...base,
+    claim: {
+      ...base.claim!, profile: "m6", features: ["heap.array", "read-element", "return", "scalar.bigint", "scalar.number", "write-element"], inputDomain: domain,
+      assumptions: assumptionsOf("src/abs.ts", domain, [], effects, { loops: [], imports: false }, false, true), effects,
+    },
+    obligations: [
+      obligation("postcondition", 0, "ensures[0]"), obligation("frame", 0, "effects[0]"), obligation("permission_return", 0, "effects[0]"),
+      obligation("read_effect", 0), obligation("write_effect", 0), obligation("index_bounds", 0), obligation("index_bounds", 1),
+      obligation("element_frame", 0),
+    ],
+    nonVacuity: { method: "candidate", status: "witness_found", witness: {
+      arguments: [{ type: "record" as const, ref: "o0" }, { type: "record" as const, ref: "o0" }],
+      objects: [{ id: "o0", elements: [] }],
+    }, limitReached: false },
+  };
+}
+
+test("a proved array receipt is refused without the element_frame of its element type, and with more lines than its types", () => {
+  accepted(ended(elements()));
+  const edited = (edit: (t: any) => void) => endedAfter(elements(), edit);
+  const message = /element_frame or element_return/;
+  refused(edited((t) => (t.obligations = t.obligations.filter((o: Obligation) => o.kind !== "element_frame"))), "no element_frame", message);
+  refused(edited((t) => t.obligations.push(obligation("element_frame", 1))), "a second element_frame of one type", message);
+  // A type that no effect names has its element_return; this claim can name at most three such types.
+  accepted(edited((t) => t.obligations.push(obligation("element_return", 0))));
+  refused(edited((t) => t.obligations.push(...[0, 1, 2, 3].map((n) => obligation("element_return", n)))), "too many element_return", message);
+  refused(updated((t) => t.obligations.push(obligation("element_return", 0))), "a target without an array", message);
+});
+
+// The literal of a function without an array parameter has a type that no effect names.
+test("an array receipt without an array parameter takes its element_return", () => {
+  accepted(endedAfter(elements(), (t) => {
+    const domain = [{ name: "x", type: "bigint" as const }];
+    Object.assign(t.claim, { features: ["heap.array", "read-element", "return", "scalar.bigint", "scalar.number"], inputDomain: domain, effects: [],
+      assumptions: assumptionsOf("src/abs.ts", domain, [], [], { loops: [], imports: false }, false, true) });
+    t.obligations = [obligation("postcondition", 0, "ensures[0]"), obligation("read_effect", 0), obligation("index_bounds", 0),
+      obligation("element_return", 0)];
+    t.nonVacuity.witness = [{ type: "bigint", value: "0" }];
+  }));
+});
+
+test("an array receipt has an index_bounds for each read and write of an element", () => {
+  const without = (...ids: string[]) => endedAfter(elements(), (t) => (t.obligations = t.obligations.filter((o: Obligation) => !ids.includes(o.id))));
+  refused(without("index_bounds:0", "index_bounds:1"), "none", /index_bounds/);
+  refused(without("index_bounds:1"), "one of two", /index_bounds/);
+  // With a record too, the number is not known, but a write of an element still has one.
+  refused(endedAfter(elements(), (t) => {
+    t.claim.features.push("heap.record", "write-field");
+    t.claim.features.sort();
+    t.obligations = t.obligations.filter((o: Obligation) => o.kind !== "index_bounds");
+  }), "none beside a write of a field", /index_bounds/);
+});
+
+// Guards of the arrays that nothing else holds (code-review-35-3).
+test("a replay of arrays is refused when its heap or an access cannot follow, and the profile is m6", () => {
+  const value = (n: string) => ({ type: "bigint" as const, value: n });
+  const apart = {
+    arguments: [{ type: "record" as const, ref: "o0" }, { type: "record" as const, ref: "o1" }],
+    objects: [{ id: "o0", elements: [value("1")] }, { id: "o1", elements: [value("1")] }],
+  };
+  const violated = (edit: (heap: any[], accesses: any[]) => void) => endedAfter(elements(), (t) => {
+    const heap = [{ id: "o0", length: 1, elements: { 0: value("1") } }, { id: "o1", length: 1, elements: { 0: value("2") } }];
+    const accesses = [{ operation: "read", object: "o0", field: "0" }, { operation: "write", object: "o1", field: "0" }];
+    edit(heap, accesses);
+    for (const o of t.obligations) Object.assign(o, o.kind === "postcondition" ? { state: "REJECTED" } : { state: "UNKNOWN" }, { diagnostic: "d" });
+    t.backend.decision = "verification_failure";
+    Object.assign(t, {
+      status: "VIOLATION", reasonCode: "POSTCONDITION_VIOLATED",
+      nonVacuity: { method: "candidate", status: "witness_found", witness: structuredClone(apart), limitReached: false },
+      replay: { status: "violation_found", witness: structuredClone(apart), clauseId: "ensures[0]", executionIdentity: identity,
+        concreteOutcome: { returned: zeroValue, heap, accesses } },
+    });
+  });
+  accepted(violated(() => {}));
+  refused(violated((heap) => (heap[1].length = 2)), "longer without a write at the end", /heap|follow/);
+  refused(violated((heap) => (heap[1].elements = {})), "an element disappeared", /heap|follow/);
+  refused(violated((_, accesses) => accesses.push({ operation: "write", object: "o1", field: "length" })), "a write of length", /names no field/);
+  refused(endedAfter(elements(), (t) => (t.claim.profile = "m5")), "another profile", /profile m6/);
+});
+
+test("effectObligationsFit looks at each array parameter a few times, not once for each effect on elements", () => {
+  const n = 2000;
+  const domain = Array.from({ length: n }, (_, i) => watched({ name: `a${i}`, type: "array" as const, element: "bigint" as const }, ["name"]));
+  const effects = domain.map((_, i) => ({ id: `effects[${i}]`, root: `a${i}`, elements: true as const, mode: "write" as const }));
+  reads = 0;
+  effectObligationsFit([{ kind: "permission_return", clauseId: "effects[0]" }], effects, domain);
+  assert.ok(reads <= 8 * n, `${reads} reads`);
 });

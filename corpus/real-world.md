@@ -20,7 +20,7 @@ The corpus has functions of other projects as whole, unchanged files. Only `tsco
 | `real-mathgl-capacity` | visgl/math.gl | `fef167e1eb753ef577e0b349d4fd450964053a99` | `modules/geospatial/src/line-network/build-line-network.ts` | `getHashCapacity` | `9c8765853e28118c1ffce6a928877a894d7ecd88192eb4d186cfae62a1029ecf` | MIT: `licenses/math.gl-geospatial-LICENSE`, the licence of the package `modules/geospatial` | Copyright (c) 2017 Uber Technologies, Inc.; Copyright (c) vis.gl contributors |
 | `real-formatjs-weight` | formatjs/formatjs | `518311caca19c1e7af0e8811fcab9da2fa8fe601` | `packages/intl-collator/scripts/parse-uca.ts` | `isUCAVariableWeight` | `d853a5be85487e003cb86908a58294144652b42528fc770432ab208fbbabed12` | MIT: `licenses/formatjs-intl-collator-LICENSE.md`, the licence of the package `packages/intl-collator` | Copyright 2026 FormatJS |
 
-- The two cases of `microsoft/vscode` 1.95.0 and `paulmillr/noble-curves` 1.6.0 are refused as whole cases. `rot` of vscode (`%` on `number`) and the four functions of noble-curves need more than the subset. `clamp` and `isPointWithinTriangle` of vscode are accepted, with a contract that says only `true`. No source is changed to make one fit.
+- The case of `paulmillr/noble-curves` 1.6.0 is refused as a whole: its four functions need more than the subset. The three functions of `microsoft/vscode` 1.95.0 are accepted, with contracts that say only `true`. No source is changed to make one fit.
 - The other cases are true claims about functions that `verify` accepts unchanged.
 - `material-color-utilities` is under the Apache License 2.0 and has no NOTICE file at the recorded commit.
 - `es-toolkit` has a NOTICE file, which is about its test suite and `es-toolkit/compat`; `src/math/lerp.ts` is in neither.

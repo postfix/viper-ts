@@ -1,11 +1,14 @@
 // Reads Silicon's `variables` counterexample. It is only a suggestion: replay checks what it says.
+import { MAX_ELEMENTS } from "./input.ts";
 import { isDeepStrictEqual } from "node:util";
-import { baseOf, isTagged, type ScalarType, type Value, type ValueType } from "../values.ts";
+import { baseOf, elementOf, isTagged, type ArrayKind, type ScalarType, type Value, type ValueType } from "../values.ts";
 import type { Input } from "./input.ts";
 
 // `name` is the Viper name of the parameter, such as v0_x. `entry` is null for a modeled field without an effect.
 export type ModelParameter =
   | { name: string; type: ScalarType }
+  // `length` is the name under which the program keeps the array's length. Its elements are not listed.
+  | { name: string; type: ArrayKind; length: string }
   | { name: string; type: "record"; fields: { name: string; type: ScalarType; entry: string | null }[] };
 
 // Z3 writes a negative number as (- 5), and Silicon writes a stored literal as -5.
@@ -60,6 +63,13 @@ const UNLISTED: Record<ValueType, Value> = {
   string: { type: "string", value: "" },
 };
 
+
+// An object of the input that is read: a record with its fields, or an array with its length.
+type Found = { id: string } & (
+  | { fields: Map<string, { type: ScalarType; value: Value | null }>; element?: never; length?: never }
+  | { fields?: never; element: ValueType; length: number }
+);
+
 // The input, or null when a parameter or a value at entry has no readable value, or when one field of one
 // object has two different values.
 export function readCounterexample(model: Record<string, string> | undefined, parameters: readonly ModelParameter[]): Input | null {
@@ -68,10 +78,24 @@ export function readCounterexample(model: Record<string, string> | undefined, pa
   const values: Input["arguments"] = [];
   // By the text of the reference, in the order in which the arguments first use them. A field has null until
   // one of the parameters gives its value at entry.
-  const objects = new Map<string, { id: string; fields: Map<string, { type: ScalarType; value: Value | null }> }>();
+  const objects = new Map<string, Found>();
   for (const parameter of parameters) {
     const text = textOf(parameter.name);
     if (text === undefined) return null;
+    if ("length" in parameter) {
+      if (!REFERENCE.test(text)) return null;
+      const element = elementOf(parameter.type);
+      const found = read(textOf(parameter.length) ?? "", "bigint");
+      // A longer array than this is no input of at most 128 KiB.
+      const length = found?.type === "bigint" ? Number(found.value) : -1;
+      if (length < 0 || length > MAX_ELEMENTS) return null;
+      let object = objects.get(text);
+      if (!object) objects.set(text, (object = { id: `o${objects.size}`, element, length }));
+      // One array has one length and one element type, and no record is an array.
+      if (object.element !== element || object.length !== length) return null;
+      values.push({ type: "record", ref: object.id });
+      continue;
+    }
     if (parameter.type !== "record") {
       // A tagged value is two variables of the program, which are not read: the search gives such inputs.
       if (isTagged(parameter.type)) return null;
@@ -83,6 +107,7 @@ export function readCounterexample(model: Record<string, string> | undefined, pa
     if (!REFERENCE.test(text)) return null;
     let object = objects.get(text);
     if (!object) objects.set(text, (object = { id: `o${objects.size}`, fields: new Map() }));
+    if (!object.fields) return null;
     values.push({ type: "record", ref: object.id });
     for (const { name, type, entry } of parameter.fields) {
       let field = object.fields.get(name);
@@ -98,7 +123,8 @@ export function readCounterexample(model: Record<string, string> | undefined, pa
   }
   return {
     arguments: values,
-    objects: [...objects.values()].map(({ id, fields }) =>
-      ({ id, fields: Object.fromEntries([...fields].map(([name, { type, value }]) => [name, value ?? UNLISTED[baseOf(type) as ValueType]])) })),
+    objects: [...objects.values()].map(({ id, fields, element, length }) => (fields
+      ? { id, fields: Object.fromEntries([...fields].map(([name, { type, value }]) => [name, value ?? UNLISTED[baseOf(type) as ValueType]])) }
+      : { id, elements: Array.from({ length }, () => UNLISTED[element]) })),
   };
 }

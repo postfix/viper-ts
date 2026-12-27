@@ -1,10 +1,10 @@
 # What Viper-TS supports
 
-Viper-TS checks that a TypeScript function meets a contract that you write. It proves the contract for every input of the declared types, not for samples. In this version (M4) functions work with `number`, `bigint` and `boolean`, and with records that hold them. They can have loops with written invariants, and can call other functions that are proved in the same run.
+Viper-TS verifies TypeScript functions against contracts you write. A proof covers every input in the declared domain that meets the preconditions and runtime assumptions. The supported subset includes scalar values, records, dense scalar arrays, loops with invariants, and calls between verified functions.
 
-To install it, see [README.md](../README.md) and [toolchain.md](toolchain.md). It runs on Linux x64 only. The toolchain is pinned but not qualified yet.
+To install it, see [README.md](../README.md) and [toolchain.md](toolchain.md). It runs on Linux x64 only.
 
-There are eleven capabilities: `scalar.bool`, `scalar.bigint`, `scalar.number`, `scalar.string`, `scalar.tagged`, `heap.record`, `control.loop`, `call.closed`, `function.inferred-result`, `scalar.math` and `module.constant`. A capability is open when each of its rules is qualified; `semantics/qualification.json` has the gate of each. What this document says about loops holds when `control.loop` is open, and what it says about calls when `call.closed` is open. What it says about strings holds when `scalar.string` is open, and about values that can be `null` or `undefined` when `scalar.tagged` is open. Every capability is open in this version. A target that needs a closed capability ends with `UNSUPPORTED` and a message such as `the capability scalar.number is closed: its rules are not qualified, see semantics/qualification.json`. No setting opens a capability.
+There are twenty capabilities: `scalar.bool`, `scalar.bigint`, `scalar.number`, `scalar.string`, `scalar.tagged`, `heap.record`, `control.loop`, `call.closed`, `function.inferred-result`, `scalar.math`, `module.constant`, `function.value`, `scalar.number-bits`, `scalar.number-shift`, `scalar.bigint-bits`, `scalar.number-remainder`, `scalar.bigint-power`, `scalar.builtins`, `heap.array` and `contract.quantifier`. A capability opens when each of its rules is qualified. All twenty gates are open for the pinned toolchain. [The qualification record](../semantics/qualification.json) gives the evidence for each gate.
 
 ## Example
 
@@ -86,7 +86,9 @@ Put `verify` or `reproduce` before its options. Give each option once. Write a v
 
 Only the account that ran `verify` can read the bundle: its folders have mode 0700 and its files 0600. To let another account check it, give that account a copy that it can read. A bundle that cannot be read gives `CORRUPT_EVIDENCE`, as a damaged one does.
 
-`verify` writes receipt schema version 3. `reproduce` and `report` read versions 2 and 3. A bundle of version 1 cannot be checked by this version: `reproduce` answers `UNSUPPORTED` / `UNSUPPORTED_RECEIPT_VERSION` with exit code 2. Repeat it with the version that made it.
+`verify` writes receipt schema version 4. Each `targets/<n>/obligations.json` file carries the receipt's schema version. `reproduce` and `report` read versions 2, 3 and 4. When `reproduce` repeats a proof, it writes and compares a temporary bundle in the recorded receipt version. `report` writes a redacted report with its own schema version 1 and omits `claim.result`. When concrete replay saves a `replay.json` file, the file uses its own schema version 2.
+
+For a version 1 receipt, `reproduce` and `report` answer `UNSUPPORTED` / `UNSUPPORTED_RECEIPT_VERSION` with exit code 2. Repeat it with the version that made it.
 
 `reproduce` proves the source that is inside the bundle, not yours. To know that the result is about your file, compare `sourceSha256` in the receipt (under the target) with the output of `sha256sum` for your file.
 
@@ -102,7 +104,7 @@ Only standard output and the exit code give the result.
 
 Every bundle records the folder where the project was on the computer that ran `verify` (`absoluteBase` in `links.json`), so that a project that depends on its place, for example through absolute paths in `tsconfig.json`, repeats elsewhere. That path can hold your user name: keep this in mind before you pass a bundle on. The receipt has no `absoluteBase`, but it can hold the same folder names, in `projectPath`, `externalRoots` and the paths of the saved files, when the compiler found something above the project or read an approved folder elsewhere. So a receipt that you pass on alone can also disclose the path and your user name.
 
-`undecided` does not confirm the result. Treat it as unproven. It can come from this computer, for example when a proof runs out of time or a tool differs, but the sender can also cause it, for example with a very short time limit or a changed tool hash in the receipt. When the output names `resource_limit`, try again with a longer `--timeout-ms`.
+`undecided` does not confirm the result. Treat it as unproven. It can come from this computer, for example when a proof runs out of time or a tool differs. Viper-TS is such a tool: the receipt records a digest of its code, so a bundle of another build is a `toolchain` difference, also when the version number is the same, and also from a source checkout to a built package. Repeat it with the build that made it. The sender can also cause `undecided`, for example with a very short time limit or a changed tool hash in the receipt. When the output names `resource_limit`, try again with a longer `--timeout-ms`.
 
 A bundle with a `TOOL_ERROR` proves nothing about that target. It gives `match` only when the tool fails in the same way again. Any other result does not mean that the bundle is false.
 
@@ -163,7 +165,7 @@ A number is written as the 16 lowercase hexadecimal digits of its 64 bits, for e
 
 A `number` is the exact 64-bit value that JavaScript uses. A contract holds for every value of the type, also NaN, Infinity and `-0`, unless `requires` excludes it.
 
-The names `NaN` and `Infinity` and functions such as `Number.isNaN` cannot be used. Write instead:
+For named constants and predicates, see “Built-ins of `Number` and `Object`”. These expressions also work.
 
 | Meaning | Write |
 |---|---|
@@ -176,7 +178,7 @@ The names `NaN` and `Infinity` and functions such as `Number.isNaN` cannot be us
 
 - **A comparison with NaN is false, also `===`.** `result !== 0 / 0` is always true and checks nothing. Write `result === result`. `!(x > y)` is not the same as `x <= y`.
 - **Results are rounded.** `0.1 + 0.2 === 0.3` is false. `x + 1 > x` is false for `9007199254740992`.
-- **Two types in one operator are refused**, such as `x + 1n`. A number is not a condition: write `x !== 0 && x === x`, which, as JavaScript does, is false for `0`, `-0` and NaN. `%` on numbers, `Math` (see "`Math`") and the members of `Number` are refused too.
+- **Two types in one operator are refused**, such as `x + 1n`. A number is not a condition: write `x !== 0 && x === x`, which, as JavaScript does, is false for `0`, `-0` and NaN.
 - **TypeScript refuses some comparisons.** After `const a = 5`, `a === 6` is the type error TS2367. Write `const a: number = 5`.
 - **Literals.** A decimal literal with more than 20 significant digits is refused when JavaScript engines may read it differently. Under `target` ES2020 or without a `target`, a literal with `_` that is too large for a number, such as `1_0e400`, is refused.
 - **A number literal at the start of a file** can crash the compiler, for example `const MAX = 1e18;` in the first line. Such a target is refused. A type alias that is imported from such a file is refused too. Put a comment in front of the number.
@@ -256,6 +258,67 @@ For a function with records, one entry of `inputs` in the witness file is not a 
 }
 ```
 
+### Arrays
+
+Viper-TS models ordinary dense arrays of `bigint`, `boolean`, `number` or `string`. Each index has its own data element and the length stays fixed. Use `T[]`, `readonly T[]`, the compiler library's `Array<T>` or `ReadonlyArray<T>`, or a tuple with one or more required, unnamed members of the same supported type. The verifier supports dense literals, `a.length`, indexed reads and writes, and passing arrays to verified functions. Array equality compares object identity. Two parameters can refer to the same array, so a write through one can change what a read through the other sees.
+
+Declare element access through a parameter in `effects`. Use `{"root":"a","elements":true,"mode":"read"}` for reads, including reads in contracts, or `"mode":"write"` if the function can also write elements. A length read alone needs no element effect. For an access `a[i]`, the verifier must be able to establish that the index is a whole number from 0 up to, but excluding, `a.length`. For example, use `a.length > 0` before reading `a[0]`.
+
+### Bounded quantifiers in contracts
+
+Write `forall(i, start, end, condition)` to require the condition at every index in the range, or `exists(i, start, end, condition)` to require it at some index. The range includes `start` and excludes `end`. An empty range makes `forall` true and `exists` false. Bounds must denote whole index values. Write bounds with a whole-number literal or module constant, an array length, or a `number` variable, optionally adjusted by a whole-number literal or module constant. An inner bound can also use the outer index, as in `i + 1`.
+
+The binder must be a fresh name and must index an array directly, as in `a[i]`. You can also compare it with another index. A quantified access such as `a[i + 1]` is outside the supported form. A clause can access at most four arrays through bound names. Put a quantifier at the top level of a clause, on either side of `&&` or `||`, or in a branch of a conditional expression. You can nest two quantifiers of the same kind when the inner one is the whole outer condition. For example, `forall(i, 0, a.length, forall(j, i + 1, a.length, a[i] <= a[j]))` checks that every earlier element is at most every later element.
+
+The [fill fixture](../corpus/cases/true-fill) proves that the loop assigns `v` to every element. Its invariant covers the prefix already written. Copy the source and contract as shown so the invariant's byte span matches.
+
+```ts
+export function f(a: bigint[], v: bigint): bigint {
+  let i = 0;
+  while (i < a.length) {
+    a[i] = v;
+    i++;
+  }
+  return 0n;
+}
+```
+
+```json
+{
+  "schemaVersion": 2,
+  "targets": [
+    {
+      "file": "src.ts",
+      "symbol": "f",
+      "requires": [],
+      "ensures": [
+        "forall(k, 0, a.length, a[k] === v)"
+      ],
+      "effects": [
+        {
+          "root": "a",
+          "elements": true,
+          "mode": "write"
+        }
+      ],
+      "invariants": [
+        {
+          "loop": {
+            "startByte": 67,
+            "endByte": 116
+          },
+          "clauses": [
+            "i >= 0",
+            "i <= a.length",
+            "forall(k, 0, i, a[k] === v)"
+          ]
+        }
+      ]
+    }
+  ]
+}
+```
+
 ### Loops
 
 A `while` or `for` loop needs an invariant: clauses that are true each time before the condition is tested. `src/count.ts`:
@@ -308,19 +371,22 @@ export function twice(n: bigint): bigint {
 - **`old(a.value)`** is the value when the function starts, and can name only parameters. For the value when the loop starts, write `const start = a.value;` before the loop.
 - **`INVARIANT_FALSE`** shows an input and a round in which the clause is false. The rounds count from 0 each time the loop starts.
 - **`OBLIGATION_REJECTED`** for an invariant means that no tried input makes it false. It may say too little: each round is proved from any state that the invariant allows, not only from those that really occur.
+- **A counter that steps by more than 1 over an array**: a loop such as `for (let i = 0; i < a.length; i += 2)` needs a bound on the length, as an array of 4294967295 elements is legal and the counter would pass that number. Add the `requires` clause `a.length <= 4294967294`; for a step of `k`, `a.length <= 4294967296 - k`, written as one number.
+- **A counter used as an index in a loop with another bound**: Viper-TS keeps track of a counter that reaches an index only while its loop is bounded by `a.length` or by a whole literal. A loop bounded by another `number`, such as `i < n`, can be `NOT_PROVED`.
+- **A counter that steps both ways, or starts at a length minus a number,** and counts upward in a loop needs the invariant `i >= 0`: without it, a value below 0 is possible.
 - **`PROVED` does not say that the loop ends.** The receipt lists the loops under `loops-may-not-end`. A function that never ends meets every contract.
 - **Refused:** `break`, `continue` and `return` inside a loop, labels, `do`, `for...of`, `for...in`, a `for` without a condition, `var` and the comma operator. In place of `break`, use a variable in the condition: `while (i < n && !found)`.
 
 ### `++`, `--` and compound assignments
 
-`x++`, `++x`, `x--`, `--x`, `x += e`, `x -= e`, `x *= e`, `x /= e`, `x %= e`, `x &&= e` and `x ||= e` mean the same as the long form with `=`, such as `x = x + e`. The target is a `let` variable, a parameter or a field `a.f`.
+`x++`, `++x`, `x--`, `--x`, `x += e`, `x -= e`, `x *= e`, `x /= e`, `x %= e`, `x &&= e`, `x ||= e` and, where their operators are supported, `x &= e`, `x |= e`, `x ^= e`, `x <<= e`, `x >>= e` and `x >>>= e` mean the same as the long form with `=`, such as `x = x + e`. The target is a `let` variable, a parameter or a field `a.f`.
 
 - **Where:** as a statement of its own, or as the last part of a `for`. As a value, such as `return x++` or `y = (x += 1n)`, it is refused.
-- **Types:** those of the operator. `%=` is for `bigint` only, and `&&=` and `||=` for `boolean`.
+- **Types:** those of the operator. `%=` on `number` needs `scalar.number-remainder`, `&&=` and `||=` for `boolean`, and the bitwise and shift forms are those of the two sections on bit operators below.
 - **Order:** the old value of the target is read before `e` is evaluated. In `a.f += g(a)`, the field is read before the call.
 - **Effects:** an update of `a.f` needs the `write` effect on it, also `a.f ||= e` when JavaScript would not write.
 - **Division:** `/=` and `%=` on `bigint` need a right side that is not zero, as `/` and `%` do.
-- **Refused:** `**=`, the shifts, `&=`, `|=`, `^=`, `??=`, an update in the first part of a `for`, and an update in brackets.
+- **Refused:** `**=` on `number`, `??=`, an update in the first part of a `for`, and an update in brackets.
 
 [viper-ts-updates-design.md](viper-ts-updates-design.md) has the rules in full.
 
@@ -335,7 +401,7 @@ A function can call another one of the project when both are in the same `contra
 - **Arguments** have exactly the types and the number of the parameters. A record argument is a variable: write `const c = { value: 1n }; g(c);`, not `g({ value: 1n })`. A result is never a record.
 - **The called function** is a function declaration in the same file, or in another `.ts` or `.mts` file that a named import brings in: `import { count } from "./count.js"`. The path starts with `./` or `../` and names the file, not a folder. Named re-exports (`export { count as tally } from "./count.js"`) are followed.
 - **The files between** the caller and the function must be read by Node as by the compiler. The call is refused with `UNSUPPORTED_CALL` when, for example, such a file is reached through a link, hides a type error with `@ts-ignore`, is CommonJS, or shares its JavaScript file with another source, or when another file with the name of the JavaScript file has other content. The message names the file.
-- **Refused with `UNSUPPORTED_CALL`:** recursion, also through other functions; functions that are not in `contracts.json`; functions of packages and of files outside the project folder; a default import; `export *`; a path that only `paths` or `rootDirs` resolves; `declare function`; overloads; a module constant that holds a function.
+- **Refused with `UNSUPPORTED_CALL`:** recursion, also through other functions; functions that are not in `contracts.json`; functions of packages and of files outside the project folder; `export *`; a path that only `paths` or `rootDirs` resolves; `declare function`; overloads; a module constant that holds a function.
 - **Refused with `UNSUPPORTED_SYNTAX`:** methods (`a.m()`), `import * as m` with `m.g()`, a function in a local variable or a parameter, or as an argument, `g?.()`, `new`, and tagged templates.
 - **A clause cannot call a function.** Only `old(...)` is allowed: `INVALID_CONTRACT`.
 
@@ -402,7 +468,7 @@ These checks have limits. A file of yours that is mounted over `/etc/hostname`, 
 No call from outside the listed functions is checked, so a proof holds only for callers that keep the assumptions. The receipt says so (`conditionalOn: "external-callers"`). It lists each assumption with its text, the file that states it and where it comes from: each parameter type, each `requires` clause, and these:
 
 - **`Math` is that of ECMAScript.** A target that uses `Math` has the assumption `intrinsic.math`, see "`Math`".
-- **Callers respect the types.** JavaScript code that passes a string or `undefined` is not covered. For records, more is assumed: see "Records".
+- **Callers respect the types.** JavaScript code that passes a string or `undefined` is not covered. For records and arrays, callers must also respect the runtime object assumptions in “Records” and “Arrays”.
 - **Termination is not proved.** For a function that has a loop, or calls one that has, the receipt also names each such loop (`loops-may-not-end`).
 - **Resource limits are not modelled.** A real run can end because memory is full or a `bigint` is too large for Node.
 - **The tools are correct.** This includes the translation in Viper-TS, its rules, the conversion of number literals, the floating-point arithmetic of Z3 and Node, the runner, TypeScript, Node, Java, Silicon, Silver, Z3 and the container program.
@@ -415,7 +481,7 @@ The replay container confines the code that is run. `viper-confine` confines the
 
 A confined compiler gets the project's files only through Viper-TS. It cannot open a file, use the network, start a process or signal one, and its standard error is dropped, so a compiler that crashes says only that its process ended. It can still ask for the names, sizes, times and link targets of files on your computer (`stat`, `readlink`) and report them in a message. On a kernel without Landlock it can also run another program, which stays under the same limits.
 
-The receipt says in `confinement` how the compiler ran: `mode` is `confined` or `unconfined`, and `mechanism` names `viper-confine` with its hash, or your consent. A receipt of version 2 has no such report. The `absent` field of a receipt gives a reason for every field that it lacks. After a failure of the whole run, the reason for a field of a target only says that the run's result replaced the target's own.
+The receipt says in `confinement` how the compiler ran: `mode` is `confined` or `unconfined`, and `mechanism` names `viper-confine` with its hash, or your consent. Versions 3 and 4 record confinement once it has been decided. Version 2 omits the report. Each version 4 claim has `claim.result` with the declared or inferred return type in `type` and any `null` or `undefined` alternatives in `nullable`. Versions 2 and 3 omit `claim.result`. The `absent` field explains missing evidence, such as a missing confinement report or a proof that never ran. Older builds can omit `toolchain.codeDigest` without an `absent` entry. After a failure of the whole run, the reason for a field of a target only says that the run's result replaced the target's own.
 
 A proof is about the files and settings that were read in that run. It does not replace tests.
 
@@ -423,18 +489,19 @@ A proof is about the files and settings that were read in that run. It does not 
 
 | Not supported | Write instead |
 |---|---|
-| Arrays, other unions and literal types, and objects other than the records described above | Keep the target to `number`, `bigint` and `boolean`. Test the rest. |
+| Element types such as `bigint \| null` or a union of string literals, and arrays of arrays or records | Use a dense array of plain `bigint`, `boolean`, `number` or `string` values. |
+| Sparse arrays, holes and spread in array literals, length changes, array methods, typed arrays, and array results | Use fixed-length dense literals, indexed reads and writes, and scalar results. |
 | Computed types: `typeof x`, `NonNullable<bigint>`, `true \| false` | `number`, `bigint` or `boolean`, or an alias of one. |
 | Recursion, `break`, `continue`, `return` in a loop, calls to functions that are not listed | Use a variable in the condition; list the function with its contract. See "Loops" and "Calls". |
 | Module constants that are not literals, and globals | A literal, or a parameter with a `requires` clause. |
 | `x++` or `x += 1n` as a value, assignment inside an expression | A statement of its own in front: `x++;` |
-| `**=`, `<<=`, `>>=`, `>>>=`, `&=`, `\|=`, `^=`, `??=` | The long form, where its operator is supported. |
+| `**=` on `number`, `??=` | The long form, where its operator is supported. |
 | `==`, `!=` | `===`, `!==` |
 | `var` | `let` or `const` |
 | `!x` or `x && y` on a `bigint` or `number` | For `bigint`: `x === 0n`, `x !== 0n && y !== 0n`. For `number`, where NaN counts as false: `x === 0 \|\| x !== x` for `!x`, and `x !== 0 && x === x` for a truthy `x`. |
 | `**`, bitwise operators, unary `+`, `%` on numbers, `Math`, `Number.isNaN`, `Object.is` | Write it with `*`, or see "Numbers". |
 | Optional, default and rest parameters | Required parameters. |
-| `async`, generators, type parameters, `export default`, `declare`, `this`, `arguments`, `await` as a name | A plain named function. |
+| `async`, generators, type parameters, `declare`, `this`, `arguments`, `await` as a name | A plain named function. |
 | `.js`, `.jsx`, `.tsx`, `.cts`, `.d.ts` files | A `.ts` or `.mts` source file. |
 | Files outside the project folder, also reached through `paths`, `extends` or a link | Keep them inside the folder of `tsconfig.json`, or approve their folder in `externalRoots`. Otherwise the run ends with `INPUT_ERROR`, see "Project settings". |
 
@@ -546,17 +613,47 @@ A body, a clause and an invariant may name a module constant, of the file of the
 
 - **The constant** is one `const` declaration at the top level of a file of the project, with a literal: a `bigint`, a `number`, a string, `true`, `false`, `null` or `undefined`, with `-` on a `bigint` or a `number`, in parentheses or with `as const`. Computed constants, objects, arrays, `let` and `var` are refused. So is a name written with a `\u{…}` escape of more than six digits.
 - **The files** have to run nothing: the file that declares the constant, for an imported one each file between it and the file of the function, and each file that one of these loads. Such a file has only imports and re-exports of files that run nothing, export lists, types, interfaces, `declare` statements, function declarations and `const` statements with literals. An import of a package, a declaration file beside JavaScript and an import that the compiler rewrites are refused.
-- **No early call:** a target whose calls read a constant is refused when a file of an import cycle that loads it (or a callee) runs code when it is loaded, as that code can call the function before the file of the constant has run. Cycles of files that only import, export and declare are accepted. A file that loads the function, or that such a file loads, also refuses the target, beside a cycle or not, when it has an import that leads to code of the project which Viper-TS cannot follow: a relative path, or a path through `imports`, `exports`, `paths` or `declare module`, that the module resolution of the compiler takes to no source file of the project. A `declare module` does not say where an import leads. Imports of Node's own modules, of packages and of assets are not such imports. An import is one of an asset when the compiler takes no script or declaration file for it and it ends like one (with a query or a fragment too); a name of `imports`, which begins with `#`, and a name of the project's own package are none. Where the JavaScript loads the import with `require()`, as in a CommonJS file, only a name that ends in `.json` is an asset: Node runs every other file as JavaScript. A name with a scheme other than `node:`, such as `data:`, is never one. So a declaration file of its own for an asset, such as `x.css.d.ts`, refuses the target. A package that is linked into `node_modules` from a folder inside the project, as in a workspace, must be part of the project's sources: where the compiler takes it for declaration files, the target is refused. **Packages and files outside the project are not searched**: one of them could call the function before the constant's file has run.
+- **No early call:** a target whose calls read a constant is refused when a file of an import cycle that loads it (or a callee) runs code when it is loaded, as that code can call the function before the file of the constant has run. Cycles of files that only import, export and declare are accepted. A file that loads the function, or that such a file loads, also refuses the target, beside a cycle or not, when it has an import that leads to code of the project which Viper-TS cannot follow: a relative path, or a path through `imports`, `exports`, `paths` or `declare module`, that the module resolution of the compiler takes to no source file of the project. A `declare module` does not say where an import leads. Imports of Node's own modules, of packages and of assets are not such imports. An import is one of an asset when the compiler takes no script or declaration file for it and it ends like one (with a query or a fragment too); a name of `imports`, which begins with `#`, and a name of the project's own package are none. Where the JavaScript loads the import with `require()`, as in a CommonJS file, only a name that ends in `.json` is an asset: Node runs every other file as JavaScript. A name with a scheme other than `node:`, such as `data:`, is never one. So a declaration file for an asset such as `x.css.d.ts`, which can also be the types of `x.css.js`, refuses the target; `x.d.css.ts` beside a relative `./x.css` is the types of that file only and does not. Viper-TS does not check that the style sheet exists. A package that is linked into `node_modules` from a folder inside the project, as in a workspace, must be part of the project's sources: where the compiler takes it for declaration files, the target is refused. **Packages and files outside the project are not searched**: one of them could call the function before the constant's file has run.
 - **Imports** are named imports and re-exports, as for calls. A default import, `import * as` and `export *` do not give a constant.
 - **Names:** a parameter or a local variable of the same name wins. In a clause `result` and `old` never name a constant.
 
 The claim of a target lists its constants with their values, so another value is another claim. A reader of a bundle holds each name to its place in the saved source; the value is what `reproduce` checks, which reads the source again. And the receipt has the assumption `module-resolution`, see "Calls". Replay runs such files: a `const` statement with literals runs nothing.
+
+### Built-ins of `Number` and `Object`
+
+A body and a clause can use `NaN`, `Infinity`, `Number.MAX_SAFE_INTEGER`, `Number.isNaN(x)`, `Number.isFinite(x)`, `Number.isInteger(x)`, `Number.isSafeInteger(x)` and `Object.is(a, b)`. These `Number` predicates accept a `number` or a type that combines `number` with `null`, `undefined`, or both. They return `false` for a nullish value within such a union. Arguments of type `string`, `boolean`, `bigint`, a record type, or a standalone nullish type are unsupported. `Object.is` compares two numbers as SameValue does: NaN is NaN, and `0` is not `-0`. On two bigints, booleans, strings or records it is `===`.
+
+The names have to be those of the library of the compiler: a parameter, a local, an import, a constant, a `declare global` or an added member of the same name is another thing. Another number of arguments, `...`, `?.`, `Number["isNaN"]` and a predicate as a value are refused.
+
+`Number` and `Object` can be changed by any code of the project, so a target that uses one of them, itself or through a callee, has the project searched, as for `Math`. A use of the name as a value anywhere (also `x instanceof Object`), and any read of a member `constructor`, refuse the target with `Number may be changed at <file>:<line>` or the same for `Object`; `Number(x)` and `new Number(x)` change nothing. The receipt then has the assumption `intrinsic.number` or `intrinsic.object`. `NaN` and `Infinity` cannot be replaced, so they need no search and no assumption.
+
+### Function values and default exports
+
+A target or a callee can also be a function that a `const` at the top level holds, an arrow function or a function expression with its types written on the parameters and the result, and a function declaration with `export default`. A caller can call a default export through a default import. A callee that a `const` holds is read by its caller, as a module constant is: the files have to be closed, and the assumption `module-resolution` applies.
 
 ### Result types that are not written
 
 A function without a written result type is accepted when it has at least one `return` with a value, every `return` expression has the same type, and that type is `bigint`, `boolean`, `number` or `string` (a `string` also needs `scalar.string`). Every path must still return, and a caller has the inferred type. Where TypeScript infers a type predicate (`x is bigint`), Viper-TS does not take it: the result is a `boolean`, and a caller has to prove what it narrows.
 
 Refused with `UNSUPPORTED_TYPE`, `the result type must be written`: returns of two types, a `null`, `undefined` or nullable return, and a record. Async functions and generators stay refused. A literal union gives no domain to an inferred result: it is a `string`.
+
+## Bitwise operators and shifts
+
+The operators and their compound assignments are supported on two `number` values, as ECMAScript defines them: each operand is converted to 32 bits, and the count of a shift is its low 5 bits. The forms on `bigint` are the next section.
+
+## `**`
+
+`x ** e` and `x **= e` on `bigint` are BigInt::exponentiate. A negative exponent throws `RangeError`, so each `**` has an obligation that its exponent is not negative, and a run that raises to one is a violation. With a literal exponent from 0 to 64 the proof writes the product; with any other exponent, also one whose value is known, it unfolds a recursive function one step, so a property of such an exponent mostly needs a loop invariant: with `requires e === 2n`, `x ** e === x * x` is not proved. A contract that mixes an exponent up to 64 with one above it, such as `x ** 65n === x ** 64n * x`, is not expected to be proved, as nothing relates the product to the recursion; this has not been measured.
+
+`**` on `number` is not supported: ECMAScript lets the engine approximate it, as `Math.pow`. Write a product such as `x * x`.
+
+## `%` on `number`
+
+`a % b` and `a %= b` are Number::remainder. The proof does not compute it: it takes postconditions about its range, its sign and, for integral operands up to 2^53, its value as given, and the receipt says so. A value that no postcondition gives, such as `7.5 % 2 === 1.5`, is not proved.
+
+## Bit operators on `bigint`
+
+`~x` is `-x - 1`. `x & m` and `m & x` are supported only with a mask that is a literal of the form `2^k - 1`, with `k` from 0 to 1024. `x << n` and `x >> n` are supported; a literal count from -1024 to 1024 is written out as a power of two, and another count unfolds the power only once per use, so a claim about it needs a precondition or a loop invariant that names the same count. `|`, `^` and `>>>` are not supported on `bigint`. The compound forms `&=`, `<<=` and `>>=` are supported in the same way.
 
 ## Before you share a bundle
 

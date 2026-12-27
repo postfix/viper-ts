@@ -57,16 +57,26 @@
               "call.closed",
               "function.inferred-result",
               "scalar.math",
-              "module.constant"
+              "module.constant",
+              "function.value",
+              "scalar.number-bits",
+              "scalar.number-shift", "scalar.bigint-bits", "scalar.number-remainder", "scalar.bigint-power",
+              "scalar.builtins",
+              "heap.array",
+              "contract.quantifier"
             ]
           },
           "representation": {
+            "description": "Null for a rule that reads no value",
             "enum": [
+              null,
               "bigint",
               "boolean",
               "number",
               "string",
-              "tagged"
+              "record",
+              "tagged",
+              "array"
             ]
           },
           "signatures": {
@@ -102,10 +112,18 @@
             "enum": [
               "js_bigint_div",
               "js_bigint_mod",
+              "js_bit_and",
+              "js_bit_or",
+              "js_bit_xor",
+              "js_bit_not",
+              "js_shift_left",
+              "js_shift_right",
+              "js_shift_right_unsigned", "js_bigint_shl", "js_bigint_two_to", "js_num_rem", "js_bigint_pow",
               "js_math_max",
               "js_math_min",
               "js_math_round", "js_math_trunc",
               "js_math_sign",
+              "js_number_is_nan", "js_number_is_finite", "js_number_is_integer", "js_number_is_safe_integer", "js_object_is_number",
               null
             ]
           }
@@ -124,7 +142,11 @@
         "bigint?",
         "boolean?",
         "number?",
-        "string?"
+        "string?",
+        "bigint[]",
+        "boolean[]",
+        "number[]",
+        "string[]"
       ]
     }
   }

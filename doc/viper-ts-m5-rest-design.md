@@ -132,7 +132,7 @@ A constant is **qualified** when all of these hold:
 3. The initializer is a literal: a `bigint`, `number`, boolean or string literal, `null`, or the global `undefined`, or unary `-` on a `bigint` or `number` literal, in any parentheses and with `as const`, which the compiler erases. The value and the static type come from the literal, never from a type annotation.
 4. The declaring file, every file between it and the reader, and every file that one of these loads, directly or through others, is **closed**. For a constant of the reader's own file, that file is closed.
 
-A closed file has only: imports and re-exports of closed files, export lists, type aliases, interfaces, `declare` statements, function declarations, and `const` statements whose every declaration has an identifier and a literal initializer of rule 3. Everything else is an effect or nonliteral initialization: a call, an assignment, an expression statement, `let`, `var`, a class, an `enum`, a namespace, a `const` with any other expression (also a function or an object), and an import of a package or of a file that is not a source file of the project. `import type` loads nothing.
+A closed file has only: imports and re-exports of closed files, export lists, type aliases, interfaces, `declare` statements, function declarations, and `const` statements whose every declaration has an identifier and a literal initializer of rule 3 or, while the capability `function.value` is open, is a function value of the [functions design](viper-ts-functions-design.md) "Closed files". Everything else is an effect or nonliteral initialization: a call, an assignment, an expression statement, `let`, `var`, a class, an `enum`, a namespace, a `const` with any other expression (also an object, or an expression that gives a function), and an import of a package or of a file that is not a source file of the project. `import type` loads nothing.
 
 | Refused | Why | Reason code and message |
 |---|---|---|
@@ -206,7 +206,7 @@ One rule ID per token and operand representation, as in the strings design.
 | `module.constant` | `constant-bigint`, `constant-boolean`, `constant-number`, `constant-string`, `constant-null`, `constant-undefined` |
 | `function.inferred-result` | `inferred-result-bigint`, `inferred-result-boolean`, `inferred-result-number`, `inferred-result-string` |
 
-`qualification.schema.json` lists the capabilities: eleven. The three gates stay closed until the last step. A target that uses one of them has profile `m5`; other receipts do not change.
+`qualification.schema.json` lists the capabilities: thirteen, with `function.value` of the functions design and `scalar.builtins` of the built-ins design. The three gates stay closed until the last step. A target that uses one of them has profile `m5`; other receipts do not change.
 
 The claim of a target lists `constants`: for each, name, file relative to the project, value in the file form, and the declaration's span. They are part of the contract digest when there are any, so a changed value changes the claim. `reproduce` reads them again from the saved source.
 

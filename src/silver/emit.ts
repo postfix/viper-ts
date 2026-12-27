@@ -1,29 +1,35 @@
 // Writes one Viper program for a target, and its precondition program (design "Lowering and Viper
 // output"). The forms of expressions come from semantics/rules.json. The program must never contain
-// `assume`, `inhale`, a domain other than the unchanged texts of semantics/number.vpr and
-// string.vpr, a function without a
-// body, or a call to the method that is checked: with any of these, Silicon can report success for a false
-// contract. A method without a body stands only for a callee in `fn.callees`, which `decide` wants proved in
-// the same run (M4 design "Calls").
+// `assume`, `inhale`, a domain other than the unchanged texts of the prelude files of semantics/, a function
+// without a body, or a call to the method that is checked: with any of these, Silicon can report success for a
+// false contract. A method without a body stands only for a callee in `fn.callees`, which `decide` wants proved
+// in the same run (M4 design "Calls"). The one other exception are the fact functions of the unchanged text of
+// semantics/index.vpr, with the domain and the axiom of array.vpr (M6 design "What the emitter may write").
 import { readFileSync } from 'node:fs';
 import { MAX_FILE_BYTES } from '../evidence/bundle.ts';
 import type { SourcePosition, ViperPosition } from '../evidence/receipt.ts';
 import type { ModelParameter } from '../evidence/model.ts';
-import type { Effect, Expression, FunctionIr, Statement, Type, ValueType, Variable } from '../lower/ir.ts';
-import { comparesLengths, integralConstant } from '../lower/lengths.ts';
-import { loopLines, type Loop, type LoopLine } from '../lower/loops.ts';
+import type { Clause, Effect, ElementEffect, Expression, FunctionIr, Statement, Type, ValueType, Variable } from '../lower/ir.ts';
+import { comparesLengths, integralConstant, isLength, lengthConstants } from '../lower/lengths.ts';
+import { indexTermsOf, quantifiersOf } from '../lower/quantifiers.ts';
+import { allocatedTypes, elementTypesOf, isElementLine, loopLines, type ElementLine, type Loop, type LoopLine } from '../lower/loops.ts';
 import { ruleFor, type Rule } from '../lower/lower.ts';
+import { countersOf, type Compared, type CounterValue, type Counters } from '../lower/counters.ts';
 import { inTemporaries, throws } from '../lower/temporaries.ts';
 import { SEMANTICS_FILES, type Mapped, type Origin, type Reason } from './map.ts';
-import { baseOf, isTagged, numberBits, stringOf, type Nullish, type ScalarType } from '../values.ts';
+import { baseOf, isArray, elementOf, type ArrayKind, isTagged, numberBits, stringOf, type Nullish, type ScalarType } from '../values.ts';
 const staticType = (type: string, nullable?: readonly Nullish[]) => (nullable ? `${type}?` : type) as ScalarType;
-import { listObligations, type Listed, type Site } from './obligations.ts';
+import { listObligations, type Listed, type QuantifiedPermissionSite, type Site } from './obligations.ts';
 
 export interface Program extends Mapped {
   // A callee's header also says which callee it is.
   headers: { name: string; line: number; callee?: number }[];
-  /** Every method and function in the program. */
+  /** Every method and function with a body, which the runner reports as checked. */
   members: string[];
+  /** Quantified requires clauses, for classifying their precondition-probe errors. */
+  preconditionClauses?: { member: string; silverSpan: ViperPosition }[];
+  /** Quantified invariant and call-requires sites, for narrowly classifying permission failures. */
+  quantifiedPermissionSites?: QuantifiedPermissionSite[];
 }
 
 // The text of a program can be as large as a file of a bundle, which holds it. It is ASCII: one byte a unit.
@@ -43,6 +49,8 @@ export class ProgramLimitError extends Error {
 }
 
 const semantics = readFileSync(new URL('../../semantics/bigint.vpr', import.meta.url), 'utf8');
+// The shifts of bigint by a count that is not a literal. A file of their own: the rules of `/` and `%` pin bigint.vpr.
+const BIGINT_SHIFT = readFileSync(new URL('../../semantics/bigint-shift.vpr', import.meta.url), 'utf8');
 // The domains of number. A program holds this whole text or nothing of it.
 const PRELUDE = readFileSync(new URL('../../semantics/number.vpr', import.meta.url), 'utf8');
 // Those of string, in the same way.
@@ -54,7 +62,44 @@ const NARROWING = readFileSync(new URL('../../semantics/tagged.vpr', import.meta
 // The domain of Math, in the same way as that of number, and behind it the functions, which are helpers.
 const MATH = readFileSync(new URL('../../semantics/math.vpr', import.meta.url), 'utf8');
 const MATH_PRELUDE = MATH.slice(0, MATH.indexOf('\nfunction ') + 1);
-const HELPERS = new Map([...`${semantics}${NARROWING}${MATH}`.matchAll(/^function (\w+)\([^]*?^}\n/gm)].map((found) => [found[1]!, found[0]]));
+// The domains and functions of the bitwise operators on numbers, in the same way as those of Math.
+const BITS = readFileSync(new URL('../../semantics/bits.vpr', import.meta.url), 'utf8');
+const BITS_PRELUDE = BITS.slice(0, BITS.indexOf('\nfunction ') + 1);
+// The domains of `%` on numbers and its functions. The last one, js_num_rem, has no body: it is the one function
+// whose postconditions a program takes as given (design "`%`"), so its text is read by itself, apart from the
+// functions that have a body.
+const REMAINDER = readFileSync(new URL('../../semantics/remainder.vpr', import.meta.url), 'utf8');
+const REMAINDER_PRELUDE = REMAINDER.slice(0, REMAINDER.indexOf('\nfunction ') + 1);
+const AXIOM_AT = REMAINDER.indexOf('// Number::remainder.');
+const POWER = readFileSync(new URL('../../semantics/power.vpr', import.meta.url), 'utf8');
+// The literal exponents that have a product of their own in power.vpr.
+const MAX_LITERAL_EXPONENT = 64n;
+// The exact built-ins of number, in the same way.
+const BUILTINS = readFileSync(new URL('../../semantics/builtins.vpr', import.meta.url), 'utf8');
+const BUILTINS_PRELUDE = BUILTINS.slice(0, BUILTINS.indexOf('\nfunction ') + 1);
+// Locations, lengths and the facts about array keys (M6 design "Prelude"). A program with an array holds both.
+const ARRAY_PRELUDE = readFileSync(new URL('../../semantics/array.vpr', import.meta.url), 'utf8');
+const INDEX_PRELUDE = readFileSync(new URL('../../semantics/index.vpr', import.meta.url), 'utf8');
+const QUANTIFIER_PRELUDE = readFileSync(new URL('../../semantics/quantifier.vpr', import.meta.url), 'utf8');
+// ECMA-262, "Array instances": no length is greater.
+const MAX_ARRAY_LENGTH = 4294967295n;
+// The reads of an element in a clause, which need the index to be inside the array.
+const ELEMENT = readFileSync(new URL('../../semantics/element.vpr', import.meta.url), 'utf8');
+// One file on a line, so that a new one is one new line.
+const HELPER_TEXTS = [
+  semantics,
+  BIGINT_SHIFT,
+  POWER,
+  NARROWING,
+  MATH,
+  BITS,
+  REMAINDER.slice(0, AXIOM_AT),
+  BUILTINS,
+  ELEMENT,
+  QUANTIFIER_PRELUDE,
+];
+const HELPERS = new Map([...HELPER_TEXTS.join('').matchAll(/^function (\w+)\([^]*?^}\n/gm)].map((found) => [found[1]!, found[0]]));
+HELPERS.set('js_num_rem', REMAINDER.slice(AXIOM_AT));
 
 // The prefixes v, c, m_, r_ and l_ keep every name away from Viper's reserved words.
 const plain = (name: string) => name.replace(/[^A-Za-z0-9_]/gu, '_');
@@ -65,8 +110,8 @@ export const viperName = ({ kind, index, name }: Variable) =>
 const TYPE_NAMES: Record<ValueType | 'nullish' | 'record', string> = {
   bigint: 'Int', boolean: 'Bool', number: 'JSNumber', string: 'JSString', nullish: 'Int', record: 'Ref',
 };
-// The type of the payload of a tagged type, or the type itself.
-const payload = (type: Type) => (type === 'record' ? type : baseOf(type));
+// The type of the payload of a tagged type, or the type itself. An array is a reference, as a record is.
+const payload = (type: Type) => (type === 'record' || isArray(type) ? 'record' : baseOf(type));
 // The second Viper variable of a tagged variable: 0 for a value, else as below.
 const tagName = (variable: Variable) => `${viperName(variable)}_t`;
 const TAGS: Record<Nullish, number> = { null: 1, undefined: 2 };
@@ -81,7 +126,8 @@ export function modelParameters(fn: FunctionIr): ModelParameter[] {
   const allowed = new Set(effects.map(({ parameter, field }) => `${parameter} ${field}`));
   return fn.parameters.map((parameter): ModelParameter => {
     const name = viperName(parameter);
-    if (parameter.type !== 'record') return { name, type: parameter.type };
+    if (isArray(parameter.type)) return { name, type: parameter.type, length: lengthName(parameter.index) };
+    if (parameter.type !== 'record') return { name, type: parameter.type as ScalarType };
     const fields = (parameter.fields ?? []).map((field) => {
       const n = index.get(field)!;
       // A field without an effect has no permission, so the program keeps no value of it.
@@ -113,12 +159,12 @@ export function stringLiteral(value: string): string {
 type Field = Extract<Expression, { kind: 'field' }>;
 // Every expression with a rule. An object literal and a call are no operands: they are written by their own
 // statements.
-type Operation = Exclude<Expression, { kind: 'variable' | 'allocate' | 'call' | 'wrap' | 'narrow' }>;
+type Operation = Exclude<Expression, { kind: 'variable' | 'allocate' | 'array-literal' | 'call' | 'wrap' | 'narrow' }>;
 
 type Equality = Extract<Expression, { kind: 'binary' }>;
 // `===` or `!==` on tagged values, which no rule writes: it compares the tags, and the payloads of two values.
 const isTaggedEquality = (e: Expression): boolean =>
-  e.kind === 'binary' && (e.operator === '===' || e.operator === '!==') && isTagged(e.left.type);
+  e.kind === 'binary' && (e.operator === '===' || e.operator === '!==' || e.operator === 'Object.is') && isTagged(e.left.type);
 
 function ruleOf(e: Operation): Rule {
   const syntax = e.kind === 'unary' || e.kind === 'binary' ? e.operator : null;
@@ -130,14 +176,53 @@ function ruleOf(e: Operation): Rule {
   return found.rule;
 }
 
+// The integer of a literal, also with a minus before it.
+function integer(e: Expression): bigint | undefined {
+  if (e.kind === 'literal') return typeof e.value === 'bigint' ? e.value : undefined;
+  if (e.kind !== 'unary' || e.operator !== '-') return undefined;
+  const value = integer(e.operand);
+  return value === undefined ? undefined : -value;
+}
+
+// A literal count up to this is written out as its power of two.
+const MAX_LITERAL_COUNT = 1024n;
+
+// What `e` is written as: the form of its rule, the function that it calls and its operands. On bigint, `&` with a
+// mask and a shift by a literal count are integer arithmetic, so their forms follow the value of the literal.
+function formOf(e: Operation, field = ''): { viper: string; helper: string | null; operands: (Expression | string)[] } {
+  const rule = ruleOf(e);
+  const written = { viper: rule.viper!, helper: rule.helper, operands: operandsOf(e, field) };
+  if (e.kind !== 'binary' || e.type !== 'bigint') return written;
+  if (e.operator === '**') {
+    const k = integer(e.right);
+    if (k === undefined || k < 0n || k > MAX_LITERAL_EXPONENT) return written;
+    return { viper: `js_bigint_power_${k}({0})`, helper: `js_bigint_power_${k}`, operands: [e.left] };
+  }
+  if (e.operator === '&') {
+    const mask = integer(e.right);
+    // The front end takes `&` only with a literal mask on one side.
+    const [value, of] = mask !== undefined && mask >= 0n && (mask & (mask + 1n)) === 0n ? [e.left, mask] : [e.right, integer(e.left)!];
+    return { ...written, operands: [value, String(of + 1n)] };
+  }
+  if (e.operator !== '<<' && e.operator !== '>>') return written;
+  const count = integer(e.right);
+  if (count === undefined || count > MAX_LITERAL_COUNT || count < -MAX_LITERAL_COUNT) return written;
+  const by = e.operator === '<<' ? count : -count;
+  return { viper: by >= 0n ? '({0} * {1})' : '({0} \\ {1})', helper: null, operands: [e.left, String(1n << (by >= 0n ? by : -by))] };
+}
+
 // `field` is the Viper name of the field of a field read.
 function operandsOf(e: Operation, field: string): (Expression | string)[] {
   switch (e.kind) {
+    // Step 3 of the quantifier design lowers it; its gate is closed.
+    case 'quantifier': throw new TypeError('a quantifier is not lowered to Viper');
     case 'literal': return [e.value === null || e.value === undefined ? tagOf(e.value)
       : typeof e.value === 'number' ? numberLiteral(numberBits(e.value))
       : typeof e.value === 'string' ? stringLiteral(e.value) : String(e.value)];
     case 'unary':
-    case 'length': return [e.operand];
+    case 'length':
+    case 'array-length': return [e.operand];
+    case 'element': return [e.array, e.index];
     case 'binary': return [e.left, e.right];
     case 'conditional': return [e.condition, e.whenTrue, e.whenFalse];
     case 'field': return [{ kind: 'variable', type: 'record', variable: e.object, span: e.span }, field];
@@ -179,6 +264,69 @@ function unlessSame(fn: FunctionIr, effect: Effect, others: Effect[]): string {
     : `(${others.map(({ parameter }) => `${root} != ${viperName(fn.parameters[parameter]!)}`).join(' && ')}) ==> `;
 }
 
+// The elements of all arrays of one type of value are in one field, and one set holds their locations (M6 design
+// "Permissions", D2).
+// The length of an array parameter, which exists only for a counterexample: Silicon lists no domain functions.
+const lengthName = (parameter: number) => `e_len${parameter}`;
+
+type Element = Extract<Expression, { kind: 'element' }>;
+
+// The index of an element as the source gives it: undefined for one that is not a constant, null for a constant
+// that is no index of an array.
+function constantIndex(index: Expression): bigint | null | undefined {
+  const found = index.type === 'number' ? integralConstant(index) : undefined;
+  if (found === undefined) return index.kind === 'literal' ? null : undefined;
+  return found >= 0n && found <= MAX_ARRAY_LENGTH ? found : null;
+}
+
+// The elements that an expression reads, those inside an index before those that hold them.
+function elementsOf(e: unknown): Element[] {
+  if (typeof e !== 'object' || e === null) return [];
+  const inner = Object.values(e).flatMap(elementsOf);
+  return (e as { kind?: unknown }).kind === 'element' ? [...inner, e as Element] : inner;
+}
+
+// Whether an expression has a value in every state.
+function total(e: unknown): boolean {
+  if (typeof e !== 'object' || e === null) return true;
+  const { kind } = e as { kind?: unknown };
+  if (kind === 'element' || kind === 'narrow' || (kind === 'binary' && throws(e as Expression))) return false;
+  return Object.values(e).every(total);
+}
+
+const elementField = (type: ValueType) => `js_el_${type}`;
+const locations = (type: ValueType) => `js_locs_${type}`;
+// The same set in a method that allocates arrays of the type, which grows; and the set as it was before a loop.
+const grownSet = (type: ValueType) => `js_set_${type}`;
+const setBefore = (loop: number, type: ValueType) => `js_old${loop}_${type}`;
+
+// That the location `l` is no element of the array. A test of `js_slot_a(l)` alone would say nothing about a
+// location of the entry whose array Silicon cannot tell from a new one; that it is no element of the new one
+// follows from the permissions.
+const noElementOf = (array: string) =>
+  ` && !(l == js_slot(${array}, js_slot_k(l)) && 0 <= js_slot_k(l) && js_slot_k(l) < js_length(${array}))`;
+
+/** What a method keeps of the locations that it was given: all but the elements of the arrays that it writes. */
+function keptSinceEntry(fn: FunctionIr, type: ValueType): string {
+  const written = (fn.elementEffects ?? []).filter(({ parameter, mode }) =>
+    mode === 'write' && arraysOf(fn, type).includes(fn.parameters[parameter]!));
+  const unless = written.map(({ parameter }) => noElementOf(viperName(fn.parameters[parameter]!))).join('');
+  const field = elementField(type);
+  return `forall l: Ref :: {l.${field}} l in ${locations(type)}${unless} ==> l.${field} == old(l.${field})`;
+}
+
+/** The method without a body that gives a new array its length and one permission for each element. */
+export const initialiser = (type: string, length: number) => `method js_init_array_${type}_${length}(c: Ref)\n`
+  + `  ensures js_length(c) == ${length}\n`
+  + Array.from({ length }, (_, k) => `  ensures acc(js_slot(c, ${k}).js_el_${type})\n`).join('');
+const typeOfElements = (array: Type) => elementOf(array as ArrayKind);
+const everyLocation = (type: ValueType, set = locations(type)) =>
+  `forall l: Ref :: {l.${elementField(type)}} l in ${set} ==> acc(l.${elementField(type)})`;
+
+// The array parameters with elements of the type.
+const arraysOf = (fn: FunctionIr, type: ValueType) =>
+  fn.parameters.filter((parameter) => isArray(parameter.type) && typeOfElements(parameter.type) === type);
+
 // The name of the field that holds the tag of the field `name`, of a field that can be `null` or `undefined`.
 const tagField = (name: string) => name.replace('_', 't_');
 
@@ -206,11 +354,18 @@ function withArguments(e: Expression, args: Expression[]): Expression {
   };
   switch (e.kind) {
     case 'literal': return e;
-    case 'variable': return argument(e.variable);
+    case 'variable': return e.variable.kind === 'bound' ? e : argument(e.variable);
+    case 'quantifier': return {
+      ...e,
+      ranges: e.ranges.map(({ variable, start, end }) => ({ variable, start: put(start), end: put(end) })),
+      body: put(e.body),
+    };
     case 'unary':
     case 'wrap':
     case 'length':
+    case 'array-length':
     case 'narrow': return { ...e, operand: put(e.operand) };
+    case 'element': return { ...e, array: put(e.array), index: put(e.index) };
     case 'binary': return { ...e, left: put(e.left), right: put(e.right) };
     case 'conditional':
       return { ...e, condition: put(e.condition), whenTrue: put(e.whenTrue), whenFalse: put(e.whenFalse) };
@@ -220,6 +375,7 @@ function withArguments(e: Expression, args: Expression[]): Expression {
       return { ...e, object: object.variable };
     }
     case 'allocate':
+    case 'array-literal':
     case 'call': throw new TypeError(`${e.kind} in a clause`);
   }
 }
@@ -230,7 +386,7 @@ const newRef = (fields: string[]) => `new(${fields.join(', ')})`;
 
 // Silver's parser starts these where their left operand starts, without the brackets in front of it.
 // Every other form starts where its own text starts, brackets of its first operand included.
-const STARTS_AT_LEFT_OPERAND = new Set(['<', '<=', '>', '>=', '+', '-', '*']);
+const STARTS_AT_LEFT_OPERAND = new Set(['<', '<=', '>', '>=', '+', '-', '*', '\\', '%']);
 
 // A part of the text that an obligation points at, in UTF-16 units from the start of the method.
 type Mark = Omit<Site, 'silverSpan'> & { start: number; end: number };
@@ -244,13 +400,25 @@ class Writer {
   usesString = false;
   usesLength = false;
   usesMath = false;
+  usesBits = false;
+  usesRemainder = false;
+  usesBuiltins = false;
+  usesArrays = false;
+  /** Of a function with arrays, whose counters can be indexes. */
+  counters: Counters | undefined;
   /** The function whose text is written: the target, or the callee whose header is written. */
   fn: FunctionIr;
   private readonly fields: string;
+  private readonly boundNames = new Map<Variable, string>();
+  private quantifierDepth = 0;
   // The fields of the program are those of the target, also in the header of a callee.
   private readonly target: FunctionIr;
   // While true, what is written has no obligation: a callee's header, and the text of its clause at a call.
   private silent = false;
+
+  // The element types of which the method that is proved makes arrays, and the initialisers that it calls.
+  grown: ReadonlySet<ValueType> = new Set();
+  private readonly initialisers = new Set<string>();
 
   private readonly limit: number;
   // From which offset of the method's text each origin holds, in the order of the offsets.
@@ -259,6 +427,7 @@ class Writer {
   private readonly headers: { name: string; at: number; callee: number }[] = [];
   // Where each clause of the contract is written, and the first call of each callee.
   readonly clauses: Mark[] = [];
+  readonly quantifiedPermissionMarks: { kind: QuantifiedPermissionSite['kind']; start: number; end: number }[] = [];
   readonly firstCalls = new Map<number, SourcePosition>();
 
   constructor(fn: FunctionIr, limit: number) {
@@ -266,7 +435,8 @@ class Writer {
     this.fn = fn;
     this.target = fn;
     this.fields = fn.fields.map(({ name, type, nullable }) => (nullable ? `field ${tagField(this.fieldName(name))}: Int\n` : '')
-      + `field ${this.fieldName(name)}: ${this.type(type)}\n`).join('');
+      + `field ${this.fieldName(name)}: ${this.type(type)}\n`).join('')
+      + elementTypesOf(fn).map((type) => `field ${elementField(type)}: ${this.type(type)}\n`).join('');
   }
 
   // What is written from here on is there for this reason.
@@ -350,6 +520,7 @@ class Writer {
     const base = payload(type);
     this.usesNumber ||= base === 'number';
     this.usesString ||= base === 'string';
+    this.usesArrays ||= isArray(type);
     return TYPE_NAMES[base];
   }
 
@@ -417,8 +588,8 @@ class Writer {
     const start = this.text.length;
     for (const [i, side] of [left, right].entries()) {
       if (i === 1) this.write(` ${operator === '===' ? '==' : operator === '!==' ? '!=' : operator} `);
-      if (side.kind === 'length') {
-        this.write('js_str_len(');
+      if (isLength(side)) {
+        this.write(side.kind === 'length' ? 'js_str_len(' : 'js_length(');
         this.expression(side.operand, clauseId);
         this.write(')');
       } else {
@@ -449,7 +620,7 @@ class Writer {
   // Equal tags, and of two values also equal payloads. Written as `? :`: Silicon reports a part of a
   // conjunction, which is no obligation. A clause has no bigint division in it, see subset.ts.
   private equality({ operator, left, right }: Equality, clauseId?: string): number {
-    const equal = operator === '===';
+    const equal = operator !== '!==';
     const type = left.type;
     this.write('(');
     const start = this.text.length;
@@ -466,6 +637,7 @@ class Writer {
       const base = payload(type) as ValueType;
       const { rule } = ruleFor(operator, [base, base])!;
       if (rule.helper !== null) this.helpers.add(rule.helper);
+      this.usesBuiltins ||= rule.capability === 'scalar.builtins' && rule.helper !== null;
       for (const [i, piece] of rule.viper!.split(/\{(\d)\}/).entries()) {
         if (i % 2 === 0) this.write(piece);
         else this.part(piece === '0' ? left : right, false, type, clauseId);
@@ -501,48 +673,200 @@ class Writer {
     this.usesString ||= e.type === 'string';
     if (e.kind === 'variable') {
       const start = this.text.length;
-      this.write(viperName(e.variable));
+      this.write(this.boundNames.get(e.variable) ?? viperName(e.variable));
       return start;
     }
-    if (e.kind === 'allocate') throw new TypeError('an object literal is not the whole value of a variable');
+    if (e.kind === 'allocate' || e.kind === 'array-literal') throw new TypeError('a literal is not the whole value of a variable');
     if (e.kind === 'call') throw new TypeError('a call is not the whole value of a temporary');
     if (e.kind === 'wrap') throw new TypeError('a tagged value stands only in an equality or a statement');
     if (e.kind === 'narrow') return this.narrow(e, clauseId);
+    if (e.kind === 'element') return this.clauseElement(e, clauseId);
+    if (e.kind === 'quantifier') return this.quantifier(e, clauseId);
+    if (e.kind === 'binary' && ['===', '!==', '<', '<=', '>', '>='].includes(e.operator)
+      && (e.left.kind === 'variable' && e.left.variable.kind === 'bound'
+        || e.right.kind === 'variable' && e.right.variable.kind === 'bound')) {
+      const start = this.text.length;
+      const operator = e.operator === '===' ? '==' : e.operator === '!==' ? '!=' : e.operator;
+      this.write('(');
+      this.indexTerm(e.left, clauseId);
+      this.write(` ${operator} `);
+      this.indexTerm(e.right, clauseId);
+      this.write(')');
+      return start;
+    }
     if (comparesLengths(e)) return this.lengthComparison(e as Equality, clauseId);
     this.usesLength ||= e.kind === 'length';
+    this.usesArrays ||= e.kind === 'array-length';
     if (isTaggedEquality(e)) return this.equality(e as Equality, clauseId);
+    if (e.kind === 'unary' && e.operator.startsWith('Number.') && isTagged(e.operand.type)) return this.taggedPredicate(e, clauseId);
     if (e.kind === 'field') {
       // In the body a field is read only by its own assignment, behind its check.
       if (clauseId === undefined) throw new TypeError('a field read without a check');
       return this.field(e);
     }
     const rule = ruleOf(e);
-    if (rule.helper !== null) this.helpers.add(rule.helper);
+    const { viper, helper, operands } = formOf(e);
+    if (helper !== null) this.helpers.add(helper);
     this.usesMath ||= rule.capability === 'scalar.math' && rule.viper !== null && e.kind !== 'literal';
-    const operands = operandsOf(e, '');
+    this.usesBits ||= helper !== null && BITS.includes(`function ${helper}(`);
+    this.usesRemainder ||= helper !== null && REMAINDER.includes(`function ${helper}(`);
+    this.usesBuiltins ||= rule.capability === 'scalar.builtins' && rule.helper !== null;
     // Behind the form's own bracket, which Silicon leaves out.
-    const start = this.text.length + (rule.viper!.startsWith('(') ? 1 : 0);
+    const start = this.text.length + (viper.startsWith('(') ? 1 : 0);
     let leftmost = start;
     // The odd parts of the split form are the numbers of the operands.
-    for (const [i, part] of rule.viper!.split(/\{(\d)\}/).entries()) {
+    for (const [i, part] of viper.split(/\{(\d)\}/).entries()) {
       if (i % 2 === 0) this.write(part);
       else {
         const operand = operands[Number(part)]!;
         if (typeof operand === 'string') this.write(operand);
         else {
           const at = this.expression(operand, clauseId);
-          // Only an infix form, whose text starts with its left operand: a number form is a call.
-          if (Number(part) === 0 && e.kind === 'binary' && STARTS_AT_LEFT_OPERAND.has(e.operator) &&
-            rule.viper!.startsWith('({0} ')) leftmost = at;
+          // Only an infix form, whose text starts with its left operand: a number form is a call. The operator that
+          // counts is that of the Viper form, which for a shift or a mask is another than the one of the source.
+          const infix = /^\(\{0\} (\S+) /.exec(viper)?.[1];
+          if (Number(part) === 0 && infix !== undefined && STARTS_AT_LEFT_OPERAND.has(infix)) leftmost = at;
         }
       }
     }
     if (throws(e)) {
       const clause = clauseId === undefined ? {} : { clauseId };
-      const kind = clauseId === undefined ? 'source_division' : 'contract_division';
+      const power = e.kind === 'binary' && e.operator === '**';
+      const kind = clauseId === undefined ? (power ? 'source_exponent' : 'source_division') : power ? 'contract_exponent' : 'contract_division';
       this.mark({ kind, ...clause, sourceSpan: e.span }, leftmost, e);
     }
     return leftmost;
+  }
+
+  // A predicate of Number on a tagged value: the tag is that of the number, and the payload passes.
+  private taggedPredicate(e: Extract<Expression, { kind: 'unary' }>, clauseId?: string): number {
+    const { helper } = ruleOf(e);
+    this.usesNumber = true;
+    this.usesBuiltins = true;
+    this.helpers.add(helper!);
+    this.helpers.add(`${helper}_tagged`);
+    const start = this.text.length;
+    this.write(`${helper}_tagged(`);
+    this.part(e.operand, true, e.operand.type, clauseId);
+    this.write(', ');
+    this.part(e.operand, false, e.operand.type, clauseId);
+    this.write(')');
+    return start;
+  }
+
+  private indexTerm(e: Expression, clauseId?: string): void {
+    const constant = integralConstant(e);
+    if (constant !== undefined) {
+      this.write(constant < 0n ? `(${constant})` : String(constant));
+    } else if (e.kind === 'array-length' && e.operand.kind === 'variable') {
+      this.usesArrays = true;
+      this.write(`js_length(${viperName(e.operand.variable)})`);
+    } else if (e.kind === 'variable' && e.variable.kind === 'bound') {
+      const name = this.boundNames.get(e.variable);
+      if (name === undefined) throw new TypeError('a bound name is outside its quantifier');
+      this.write(name);
+    } else if (e.kind === 'variable' && e.type === 'number') {
+      const start = this.text.length;
+      this.write(`js_ix_bound(${viperName(e.variable)})`);
+      this.usesNumber = true;
+      this.helpers.add('js_ix_bound');
+      if (clauseId !== undefined) this.record({ kind: 'contract_range', clauseId, sourceSpan: e.span, start, end: this.text.length });
+    } else if (e.kind === 'literal' && e.type === 'number') {
+      const start = this.text.length;
+      this.write(`js_ix_bound(${numberLiteral(numberBits(e.value as number))})`);
+      this.usesNumber = true;
+      this.helpers.add('js_ix_bound');
+      if (clauseId !== undefined) this.record({ kind: 'contract_range', clauseId, sourceSpan: e.span, start, end: this.text.length });
+    } else if (e.kind === 'binary' && (e.operator === '+' || e.operator === '-')) {
+      const by = integralConstant(e.right);
+      if (by === undefined) throw new TypeError('a range offset is not an integer literal');
+      this.write('(');
+      this.indexTerm(e.left, clauseId);
+      this.write(` ${e.operator} ${by < 0n ? `(${by})` : by})`);
+    } else {
+      throw new TypeError(`${e.kind} is not an index term`);
+    }
+  }
+
+  private quantifier(e: Extract<Expression, { kind: 'quantifier' }>, clauseId?: string): number {
+    const depth = this.quantifierDepth++;
+    const used = new Set<string>();
+    const names = e.ranges.map(({ variable }) => {
+      const base = `q${depth}_${plain(variable.name)}`;
+      let name = base;
+      for (let suffix = 1; used.has(name); suffix++) name = `${base}_${suffix}`;
+      used.add(name);
+      return [variable, name] as const;
+    });
+    for (const [variable, name] of names) this.boundNames.set(variable, name);
+    const arrays = names.map(([variable]) => [...new Set(elementsOf(e.body)
+      .filter(({ index }) => index.kind === 'variable' && index.variable === variable)
+      .map(({ array }) => array.kind === 'variable' ? viperName(array.variable) : undefined)
+      .filter((name): name is string => name !== undefined))]);
+    if (arrays.some((one) => one.length === 0)) throw new TypeError('a quantifier name reads no array');
+    const products = (sets: string[][]): string[][] => sets.length === 0 ? [[]]
+      : sets[0]!.flatMap((item) => products(sets.slice(1)).map((rest) => [item, ...rest]));
+    const start = this.text.length;
+    this.usesArrays = true;
+    this.write(`(${e.quantifier} ${names.map(([, name]) => `${name}: Int`).join(', ')} :: `);
+    for (const combination of products(arrays)) {
+      this.write(`{${names.map(([, name], index) => `js_slot(${combination[index]}, ${name})`).join(', ')}} `);
+    }
+    for (const [index, { variable, start: lower, end }] of e.ranges.entries()) {
+      if (index > 0) this.write(' && ');
+      const name = this.boundNames.get(variable)!;
+      this.indexTerm(lower, clauseId);
+      this.write(` <= ${name} && ${name} < `);
+      this.indexTerm(end, clauseId);
+    }
+    this.write(` ${e.quantifier === 'forall' ? '==>' : '&&'} (`);
+    this.expression(e.body, clauseId);
+    this.write('))');
+    for (const [variable] of names) this.boundNames.delete(variable);
+    this.quantifierDepth--;
+    return start + 1;
+  }
+
+  // `a[e]`, or `old(a[e])`, of a clause: a function that needs the index to be inside the array, so that the
+  // clause is well-defined only then. In the body an element is read by its own assignment, behind its check.
+  private clauseElement(e: Element, clauseId?: string): number {
+    if (clauseId === undefined) throw new TypeError('an element read without a check');
+    if (e.array.kind !== 'variable') throw new TypeError('an array is read through a variable');
+    if (e.index.kind === 'variable' && e.index.variable.kind === 'bound') {
+      const name = this.boundNames.get(e.index.variable);
+      if (name === undefined) throw new TypeError('a bound array index is outside its quantifier');
+      this.usesArrays = true;
+      this.usesNumber ||= e.type === 'number';
+      this.usesString ||= e.type === 'string';
+      const start = this.text.length;
+      if (e.state === 'entry') this.write('old(');
+      this.write(`js_slot(${viperName(e.array.variable)}, ${name}).${elementField(e.type)}`);
+      if (e.state === 'entry') this.write(')');
+      return start;
+    }
+    const helper = `js_ix_get_${e.type}`;
+    this.helpers.add(helper);
+    this.usesArrays = true;
+    this.usesNumber ||= e.type === 'number';
+    this.usesString ||= e.type === 'string';
+    const start = this.text.length;
+    if (e.state === 'entry') this.write('old(');
+    const read = this.text.length;
+    this.write(`${helper}(${viperName(e.array.variable)}, `);
+    const constant = constantIndex(e.index);
+    if (constant === undefined) {
+      this.helpers.add('js_ix_key');
+      this.write('js_ix_key(');
+      this.expression(e.index, clauseId);
+      this.write(')');
+    } else {
+      // A constant says where the element is. -1 is in no array.
+      this.write(String(constant ?? -1));
+    }
+    this.write(')');
+    this.record({ kind: 'contract_index', clauseId, sourceSpan: e.span, start: read, end: this.text.length });
+    if (e.state === 'entry') this.write(')');
+    return start;
   }
 
   // `a.f`, or `old(a.f)` for the value at entry. Returns where it starts.
@@ -579,6 +903,11 @@ class Writer {
     object: Variable, field: string, access: 'read' | 'write', obligation: Omit<Site, 'silverSpan'>, indent: string,
   ): void {
     const { roots, made } = this.accessCondition(object, field, access);
+    this.accessCheck(roots, made, obligation, indent);
+  }
+
+  // `roots` are the parameters with the effect; `made` holds of an object that is none of the parameters.
+  private accessCheck(roots: string[], made: string, obligation: Omit<Site, 'silverSpan'>, indent: string): void {
     const none = made === 'true' ? made : `(${made})`;
     const condition = [...roots, none].join(' || ');
     this.write('assert (');
@@ -588,6 +917,57 @@ class Writer {
     const inner = roots.length === 0 && made !== 'true' ? 1 : 0;
     this.record({ ...obligation, start: start + inner, end: this.text.length - inner });
     this.write(`)\n${indent}`);
+  }
+
+  element(target: Variable, { array, index, span }: Extract<Expression, { kind: 'element' }>, indent: string): void {
+    const location = this.location(array, index, 'read', span, indent);
+    this.from(span, 'assignment', 'source');
+    this.write(`${viperName(target)} := ${location}`);
+  }
+
+  /** `a[e] = v`, with the checks of a read and the effect in the mode `write`. */
+  writeElement(
+    { array, index, value, span, targetSpan }: Extract<Statement, { kind: 'write-element' }>, indent: string,
+  ): void {
+    const location = this.location(array, index, 'write', targetSpan, indent);
+    this.from(span, 'assignment', 'source');
+    this.write(`${location} := `);
+    this.expression(value);
+  }
+
+  // The field of the element `array[index]`, behind the check of the effect, the facts about the key and the
+  // obligation that the index is inside the array.
+  private location(array: Expression, index: Expression, mode: 'read' | 'write', span: SourcePosition, indent: string): string {
+    if (array.kind !== 'variable') throw new TypeError('an array is reached through a variable');
+    this.usesArrays = true;
+    const name = viperName(array.variable);
+    const type = typeOfElements(array.type);
+    const { roots, made } = this.elementAccess(array.variable, mode);
+    this.accessCheck(roots, made, { kind: `${mode}_effect`, sourceSpan: span }, indent);
+    const length = `js_length(${name})`;
+    const bounds = (condition: string) => {
+      this.write('assert ');
+      const start = this.text.length;
+      this.write(condition);
+      this.record({ kind: 'index_bounds', sourceSpan: span, start, end: this.text.length });
+      this.write(`\n${indent}`);
+    };
+    let key: string;
+    const constant = constantIndex(index);
+    if (constant !== undefined) {
+      // A constant says where the element is. One that is no array index is in no array.
+      key = String(constant ?? 0);
+      bounds(constant !== null ? `${key} < ${length}` : 'false');
+    } else {
+      if (index.kind !== 'variable') throw new TypeError('an index is a temporary, a variable or a constant');
+      const at = viperName(index.variable);
+      key = `js_to_index(${at})`;
+      this.fact(span, () => this.write(`js_ix_whole(${at}) && js_ix_compare(${at}, ${length})`));
+      this.write(`\n${indent}`);
+      // One obligation: Silicon would give the error of a conjunction at the part that fails.
+      bounds(`!(!js_num_eq(${at}, js_of_index(${key})) || 0 > ${key} || ${key} >= ${length})`);
+    }
+    return `js_slot(${name}, ${key}).${elementField(type)}`;
   }
 
   /**
@@ -613,6 +993,13 @@ class Writer {
       this.check(argument.variable, effect.field, effect.mode,
         { kind: 'call_effect', callee: { index, id: effect.id }, sourceSpan: argument.span }, indent);
     }
+    for (const effect of callee.elementEffects ?? []) {
+      this.from(span, 'call-check');
+      const argument = args[effect.parameter]!;
+      if (argument.kind !== 'variable') throw new TypeError('an array argument that is not a variable');
+      const { roots, made } = this.elementAccess(argument.variable, effect.mode);
+      this.accessCheck(roots, made, { kind: 'call_effect', callee: { index, id: effect.id }, sourceSpan: argument.span }, indent);
+    }
     for (const [i, { type, literals, nullable }] of callee.parameters.entries()) {
       if (!literals && !nullable) continue;
       const [tag, value] = isTagged(type) ? this.pair(args[i]!, type) : [undefined, this.atom(args[i]!)];
@@ -631,8 +1018,19 @@ class Writer {
       this.from(span, 'call-check');
       this.write('assert ');
       // A division in it has no obligation: the callee is proved, so its clauses are defined where they hold.
-      const start = this.quietly(() => this.expression(put, clause.id));
-      this.mark({ kind: 'call_requires', callee: { index, id: clause.id }, sourceSpan: span }, start, put);
+      // As in the callee, the facts about the indexes that it reads stand in front.
+      const at = this.text.length;
+      let facts: number | undefined;
+      const start = this.quietly(() => {
+        this.clauseFacts(put, clause.id);
+        if (this.text.length > at) facts = at;
+        return this.expression(put, clause.id);
+      });
+      this.mark({ kind: 'call_requires', callee: { index, id: clause.id }, sourceSpan: span }, start, put, facts);
+      if (quantifiersOf(put).length > 0) {
+        const mark = this.marks.at(-1)!;
+        this.quantifiedPermissionMarks.push({ kind: 'call_requires', start: mark.start, end: mark.end });
+      }
       this.write(`\n${indent}`);
     }
     this.from(span, 'assignment', 'source');
@@ -646,13 +1044,28 @@ class Writer {
         this.write(`${tag}, ${value}`);
       } else this.expression(argument);
     }
+    // The sets of locations. A callee with no array of the type reaches none of the arrays of this method.
+    for (const [i, type] of elementTypesOf(callee).entries()) {
+      this.usesArrays = true;
+      if (i > 0 || args.length > 0) this.write(', ');
+      this.write(arraysOf(callee, type).length > 0 ? this.set(type) : 'Set[Ref]()');
+    }
     this.write(')');
     this.record({ kind: 'call_transfer', callee: { index }, sourceSpan: span, start, end: this.text.length });
   }
 
+  // `assert` of a fact that cannot fail in a correct program. It has an obligation, so that a proof in which
+  // Silicon does not find it ends as not proved.
+  private fact(sourceSpan: Site['sourceSpan'], condition: () => void): void {
+    this.write('assert ');
+    const start = this.text.length;
+    condition();
+    this.record({ kind: 'translation_check', sourceSpan, start, end: this.text.length });
+  }
+
   // `invariant` with its line, which has one obligation for the start of the loop and one for each round.
   private line(
-    kind: 'loop_permission' | 'loop_frame' | 'declared_type', sourceSpan: Site['sourceSpan'], text: string, inner: number, indent: string,
+    kind: 'loop_permission' | 'loop_frame' | 'loop_index' | 'declared_type', sourceSpan: Site['sourceSpan'], text: string, inner: number, indent: string,
   ): void {
     this.from(sourceSpan, 'loop-line');
     this.write(`\n${indent}  invariant `);
@@ -663,7 +1076,91 @@ class Writer {
     this.record({ kind: `${kind}_kept`, sourceSpan, start, end });
   }
 
-  private automatic(line: LoopLine, { index, span }: Loop, indent: string): void {
+  // The facts that give what a counter is assigned its key, in front of the assignment.
+  private counted(variable: Variable, value: CounterValue): string {
+    if (value.kind === 'literal') return `js_ix_literal(${value.value})`;
+    const step = value.operator === '-' ? 'js_ix_sub' : 'js_ix_add';
+    if (value.kind === 'step') return `js_ix_literal(${value.by}) && ${step}(${viperName(variable)}, ${value.by})`;
+    const length = `js_length(${viperName(value.array)})`;
+    return value.by === undefined ? `js_ix_length(${length})`
+      : `js_ix_length(${length}) && js_ix_literal(${value.by}) && ${step}(js_of_index(${length}), ${value.by})`;
+  }
+
+  // The fact of a comparison of a counter with a literal or a length.
+  private comparison(one: Compared): string {
+    const counter = viperName(one.counter);
+    if ('array' in one) return `js_ix_compare(${counter}, js_length(${viperName(one.array)}))`;
+    return `js_ix_literal(${one.value}) && js_ix_compare(${counter}, ${one.value})`;
+  }
+
+  // What allows an access to an element of `array`: it is a root with an effect on elements of the type, one in
+  // the mode `write` for a write, or it is none of the arrays that the method was given.
+  private elementAccess(array: Variable, mode: 'read' | 'write'): { roots: string[]; made: string } {
+    const name = viperName(array);
+    const type = typeOfElements(array.type);
+    const roots = (this.fn.elementEffects ?? []).filter((effect) => mode === 'read' || effect.mode === 'write')
+      .map(({ parameter }) => this.fn.parameters[parameter]!)
+      .filter((root) => typeOfElements(root.type) === type).map((root) => `${name} == ${viperName(root)}`);
+    const others = arraysOf(this.fn, type).map((parameter) => `${name} != ${viperName(parameter)}`);
+    return { roots, made: others.length === 0 ? 'true' : others.join(' && ') };
+  }
+
+  /** The set of locations of the type in the body of the method. */
+  private set(type: ValueType): string {
+    return this.grown.has(type) ? grownSet(type) : locations(type);
+  }
+
+  // The lines of the elements and arrays of a loop. A quantified line has no brackets to leave out.
+  private arrayLine(line: ElementLine, { index, span }: Loop, indent: string): void {
+    this.usesArrays = true;
+    if ('type' in line) {
+      if (line.kind === 'element-subset') {
+        this.line('loop_frame', span, `${setBefore(index, line.type)} subset ${this.set(line.type)}`, 0, indent);
+        return;
+      }
+      if (line.kind === 'element-permission') {
+        this.line('loop_permission', span, everyLocation(line.type, this.set(line.type)), 0, indent);
+        return;
+      }
+      const field = elementField(line.type);
+      if (line.kind === 'element-kept') {
+        this.line('loop_frame', span, keptSinceEntry(this.target, line.type), 0, indent);
+        return;
+      }
+      const unwritten = line.written.map((variable) => noElementOf(viperName(variable))).join('');
+      this.line('loop_frame', span,
+        `forall l: Ref :: {l.${field}} l in ${line.since ? setBefore(index, line.type) : this.set(line.type)}${unwritten} ==> l.${field} == old[l_loop${index}](l.${field})`, 0, indent);
+      return;
+    }
+    const name = viperName(line.variable);
+    const length = `js_length(${name})`;
+    if (line.kind === 'element-apart') {
+      const type = typeOfElements(line.variable.type);
+      const parameters = arraysOf(this.fn, type).map((parameter) => `${name} == ${viperName(parameter)} || `).join('');
+      this.line('loop_frame', span, `(${parameters}(forall k: Int :: {js_slot(${name}, k)} 0 <= k && k < ${length} ==> !(js_slot(${name}, k) in ${locations(type)})))`, 1, indent);
+      return;
+    }
+    if (line.kind === 'array-reference') this.line('loop_frame', span, `(${name} != null)`, 1, indent);
+    // Negated, so that Silicon does not report a part of a conjunction.
+    else if (line.kind === 'array-bound') this.line('loop_frame', span, `!(0 > ${length} || ${length} > ${MAX_ARRAY_LENGTH})`, 0, indent);
+    else if (line.kind === 'array-length') this.line('loop_frame', span, `js_ix_length(${length})`, 0, indent);
+    else if (line.kind === 'array-within') {
+      this.line('loop_frame', span,
+        `forall k: Int :: {js_slot(${name}, k)} 0 <= k && k < ${length} ==> js_slot(${name}, k) in ${this.set(typeOfElements(line.variable.type))}`,
+        0, indent);
+    } else {
+      const { roots, made } = this.elementAccess(line.variable, 'write' in line && line.write ? 'write' : 'read');
+      const condition = roots.length === 0 ? made : [...roots, `(${made})`].join(' || ');
+      this.line('loop_frame', span, `(${condition})`, 1, indent);
+    }
+  }
+
+  private automatic(line: LoopLine, loop: Loop, indent: string): void {
+    if (isElementLine(line)) {
+      this.arrayLine(line, loop, indent);
+      return;
+    }
+    const { index, span } = loop;
     const name = viperName(line.variable);
     if (line.kind === 'domain') {
       let condition: string;
@@ -708,16 +1205,37 @@ class Writer {
     }
     const inner = `${indent}  `;
     this.from(loop.span, 'loop-structure');
+    for (const type of allocatedTypes([loop.test, loop.body, loop.update])) {
+      this.write(`${setBefore(loop.index, type)} := ${this.set(type)}\n${indent}`);
+    }
     this.write(`label l_loop${loop.index}\n${indent}while (true)`);
     for (const line of loopLines(this.fn, loop)) this.automatic(line, loop, indent);
+    // A counter has its key, or it is below 0, where no access is allowed (M6 design "Indexes").
+    for (const variable of this.counters?.changedBy(loop) ?? []) {
+      this.usesNumber = true;
+      const name = viperName(variable);
+      const below = `js_num_lt(${name}, ${ruleFor(null, [], 'number')!.rule.viper!.replace('{0}', numberLiteral(0n))})`;
+      this.line('loop_index', loop.span, this.counters!.neverNegative(variable) ? `js_ix_rep(${name})` : `(js_ix_rep(${name}) || ${below})`,
+        this.counters!.neverNegative(variable) ? 0 : 1, indent);
+    }
     for (const clause of loop.invariants) {
       this.from(clause.span, 'invariant', 'contract', clause.id);
       this.write(`\n${inner}invariant `);
       const at = this.text.length;
+      this.clauseFacts(clause.expression, clause.id);
+      const facts = this.text.length > at ? at : undefined;
       const start = this.expression(clause.expression, clause.id);
       const found = { clauseId: clause.id, sourceSpan: clause.span };
-      this.mark({ kind: 'invariant_entry', ...found }, start, clause.expression);
-      this.mark({ kind: 'invariant_kept', ...found }, start, clause.expression);
+      this.mark({ kind: 'invariant_entry', ...found }, start, clause.expression, facts);
+      if (quantifiersOf(clause.expression).length > 0) {
+        const mark = this.marks.at(-1)!;
+        this.quantifiedPermissionMarks.push({ kind: 'invariant_entry', start: mark.start, end: mark.end });
+      }
+      this.mark({ kind: 'invariant_kept', ...found }, start, clause.expression, facts);
+      if (quantifiersOf(clause.expression).length > 0) {
+        const mark = this.marks.at(-1)!;
+        this.quantifiedPermissionMarks.push({ kind: 'invariant_kept', start: mark.start, end: mark.end });
+      }
       this.clause(clause, at);
     }
     this.from(loop.span, 'loop-structure');
@@ -745,6 +1263,35 @@ class Writer {
     }
   }
 
+  // A new array, its length and permissions, its values, and its locations (M6 design "Literals").
+  allocateArray(target: Variable, { elements, type, span }: Extract<Expression, { kind: 'array-literal' }>, indent: string): void {
+    this.usesArrays = true;
+    const name = viperName(target);
+    const element = elementOf(type);
+    this.usesNumber ||= element === 'number';
+    this.usesString ||= element === 'string';
+    const count = elements.length;
+    this.initialisers.add(initialiser(element, count));
+    this.write(`${name} := ${newRef([])}\n${indent}js_init_array_${element}_${count}(${name})\n${indent}`);
+    this.fact(span, () => this.write(`js_ix_literal(${count})`));
+    const slots = elements.map((_, k) => `js_slot(${name}, ${k})`);
+    // True of a new object. Silicon shows it from the permissions at this place, not at a later frame line.
+    if (arraysOf(this.fn, element).length > 0) {
+      for (const slot of slots) {
+        // State the new permission explicitly for the disjointness proof.
+        this.write(`\n${indent}`);
+        this.fact(span, () => this.write(`acc(${slot}.${elementField(element)})`));
+        this.write(`\n${indent}`);
+        this.fact(span, () => this.write(`!(${slot} in ${locations(element)})`));
+      }
+    }
+    for (const [k, value] of elements.entries()) {
+      this.write(`\n${indent}${slots[k]}.${elementField(element)} := `);
+      this.expression(value);
+    }
+    if (count > 0) this.write(`\n${indent}${grownSet(element)} := ${grownSet(element)} union Set(${slots.join(', ')})`);
+  }
+
   // `object.field := e`, of a nullable field its tag and then its payload.
   private store(object: string, field: string, e: Expression, indent: string): void {
     const [first, payload] = this.parts(field) as [string, string?];
@@ -757,9 +1304,14 @@ class Writer {
 
   // Marks from where Silicon says that `e` starts to the end of the text written last, without the
   // bracket of `e`'s form. The form tells whether there is one: reading the text back would copy it.
-  mark(found: Omit<Site, 'silverSpan'>, start: number, e: Expression): void {
-    const form = e.kind === 'variable' || e.kind === 'allocate' || e.kind === 'call' || e.kind === 'wrap' || e.kind === 'narrow' ? ''
-      : isTaggedEquality(e) || comparesLengths(e) ? '()' : ruleOf(e).viper!;
+  // With facts in front of `e`, from `facts` on, Silicon gives the whole assertion, its brackets included.
+  mark(found: Omit<Site, 'silverSpan'>, start: number, e: Expression, facts?: number): void {
+    if (facts !== undefined) {
+      this.record({ ...found, start: facts, end: this.text.length });
+      return;
+    }
+    const form = e.kind === 'element' || e.kind === 'variable' || e.kind === 'allocate' || e.kind === 'array-literal' || e.kind === 'call' || e.kind === 'wrap' || e.kind === 'narrow' ? ''
+: e.kind === 'quantifier' || isTaggedEquality(e) || comparesLengths(e) ? '()' : formOf(e).viper;
     const inner = form.startsWith('(') && form.endsWith(')') ? 1 : 0;
     this.record({ ...found, start, end: this.text.length - inner });
   }
@@ -780,10 +1332,98 @@ class Writer {
     this.part(e, false, type);
   }
 
+  // What stands before `e` in its clause (M6 design "Clauses" and "Indexes"): the key of each constant that it
+  // compares with the length of an array, and the facts of each index of an element that it reads. An index that
+  // itself reads an element, or can fail, has none: the facts stand outside whatever guards it in the clause.
+  clauseFacts(e: Expression, clauseId: string): void {
+    for (const n of lengthConstants(e)) this.write(`js_ix_literal(${n}) && `);
+    for (const one of this.counters?.comparedIn(e) ?? []) {
+      this.usesArrays = true;
+      this.write(`${this.comparison(one)} && `);
+    }
+    const terms = new Set<Expression>();
+    const visitTerms = (node: unknown): void => {
+      if (typeof node !== 'object' || node === null) return;
+      const found = node as Expression;
+      if (found.kind === 'quantifier' || found.kind === 'binary') {
+        for (const term of indexTermsOf(found)) terms.add(term);
+      }
+      Object.values(node).forEach(visitTerms);
+    };
+    visitTerms(e);
+    const variables = new Set<Variable>();
+    for (const term of terms) {
+      const candidate = term.kind === 'binary' ? term.left : term;
+      if (candidate.kind === 'variable' && candidate.variable.kind !== 'bound' && candidate.type === 'number') {
+        variables.add(candidate.variable);
+      }
+    }
+    const arrays = [...new Set(elementsOf(e).flatMap(({ array, index }) =>
+      index.kind === 'variable' && index.variable.kind === 'bound' && array.kind === 'variable'
+        ? [viperName(array.variable)] : []))];
+    for (const variable of variables) {
+      this.usesNumber = true;
+      this.usesArrays = true;
+      const name = viperName(variable);
+      this.write(`js_ix_whole(${name}) && `);
+      for (const array of arrays) this.write(`js_ix_compare(${name}, js_length(${array})) && `);
+    }
+    const written = new Set<string>();
+    for (const { array, index } of elementsOf(e)) {
+      if (index.kind === 'variable' && index.variable.kind === 'bound') continue;
+      if (array.kind !== 'variable' || constantIndex(index) !== undefined || !total(index)) continue;
+      const start = this.text.length;
+      this.quietly(() => this.expression(index, clauseId));
+      const at = this.text.slice(start);
+      this.text = this.text.slice(0, start);
+      const facts = `js_ix_whole(${at}) && js_ix_compare(${at}, js_length(${viperName(array.variable)})) && `;
+      if (!written.has(facts)) this.write(facts);
+      written.add(facts);
+    }
+  }
+
   statements(list: Statement[], indent: string): void {
     for (const s of list) {
+      // In a body the keys stand before the statement that compares. A loop states its own lines.
+      const written = s.kind === 'if' ? s.condition : s.kind === 'loop' ? undefined : s.value;
+      for (const n of written === undefined ? [] : lengthConstants(written)) {
+        this.from(s.span, 'access-check');
+        this.write(indent);
+        this.fact(s.span, () => this.write(`js_ix_literal(${n})`));
+        this.write('\n');
+      }
+      // Behind a comparison, the line of a counter knows that one more step still gives a key.
+      for (const one of this.counters?.compared.get(s) ?? []) {
+        this.usesArrays = true;
+        this.from(s.span, 'access-check');
+        this.write(indent);
+        this.fact(s.span, () => this.write(this.comparison(one)));
+        this.write('\n');
+      }
+      const indexStep = s.kind === 'assign' ? this.counters?.indexSteps.get(s) : undefined;
+      if (indexStep) {
+        this.usesArrays = true;
+        this.from(s.span, 'access-check');
+        const step = indexStep.operator === '-' ? 'js_ix_sub' : 'js_ix_add';
+        this.write(`${indent}assert js_ix_literal(${indexStep.by}) && ${step}(${viperName(indexStep.from)}, ${indexStep.by})\n`);
+      }
+      const counter = s.kind === 'assign' ? this.counters?.values.get(s) : undefined;
+      if (counter && s.kind === 'assign') {
+        this.usesArrays = true;
+        this.from(s.span, 'access-check');
+        this.write(indent);
+        this.fact(s.span, () => {
+          this.write(this.counted(s.variable, counter));
+          if (counter.kind === 'literal' && counter.negativeZero) {
+            this.write(' && js_ix_whole(');
+            this.expression(s.value);
+            this.write(')');
+          }
+        });
+        this.write('\n');
+      }
       // Behind a check, the assignment or write has its own origin.
-      const access = s.kind === 'write' || (s.kind === 'assign' && s.value.kind === 'field');
+      const access = s.kind === 'write' || s.kind === 'write-element' || (s.kind === 'assign' && (s.value.kind === 'field' || s.value.kind === 'element'));
       if (access) this.from(s.span, 'access-check');
       else if (s.kind === 'assign') this.assigned(s.variable, s.value, s.span);
       else if (s.kind === 'return') this.from(s.span, 'return', 'source');
@@ -793,9 +1433,13 @@ class Writer {
         this.check(s.object, s.field, 'write', { kind: 'write_effect', sourceSpan: s.targetSpan }, indent);
         this.from(s.span, 'assignment', 'source');
         this.store(viperName(s.object), s.field, s.value, indent);
+      } else if (s.kind === 'write-element') {
+        this.writeElement(s, indent);
       } else if (s.kind === 'assign') {
         if (s.value.kind === 'allocate') this.allocate(s.variable, s.value, indent);
+        else if (s.value.kind === 'array-literal') this.allocateArray(s.variable, s.value, indent);
         else if (s.value.kind === 'call') this.call(s.variable, s.value, indent);
+        else if (s.value.kind === 'element') this.element(s.variable, s.value, indent);
         else if (s.value.kind === 'field') {
           this.check(s.value.object, s.value.field, 'read', { kind: 'read_effect', sourceSpan: s.value.span }, indent);
           this.assigned(s.variable, s.value, s.span);
@@ -855,10 +1499,39 @@ class Writer {
     });
   }
 
+  // The sets that the literals of the method add to, each a local that starts as the parameter, and those of
+  // the loops that hold what stood before them.
+  growingSets(body: Statement[], indent: string): void {
+    const types = allocatedTypes(body);
+    this.grown = new Set(types);
+    for (const type of types) {
+      this.from(this.fn.span, 'declaration');
+      this.write(`${indent}var ${grownSet(type)}: Set[Ref]\n`);
+      this.from(this.fn.span, 'entry-value');
+      this.write(`${indent}${grownSet(type)} := ${locations(type)}\n`);
+    }
+    const loops = (list: Statement[]): void => {
+      for (const s of list) {
+        if (s.kind === 'if') [s.thenBody, s.elseBody].forEach(loops);
+        if (s.kind !== 'loop') continue;
+        for (const type of allocatedTypes([s.test, s.body, s.update])) {
+          this.from(s.span, 'declaration');
+          this.write(`${indent}var ${setBefore(s.index, type)}: Set[Ref]\n`);
+        }
+        loops(s.body);
+      }
+    };
+    loops(body);
+  }
+
   declareEntries(indent: string): void {
     for (const { name, type, span } of this.entryValues()) {
       this.from(span, 'declaration');
       this.write(`${indent}var ${name}: ${this.type(type)}\n`);
+    }
+    for (const { index } of this.fn.parameters.filter(({ type }) => isArray(type))) {
+      this.from(this.fn.span, 'declaration');
+      this.write(`${indent}var ${lengthName(index)}: Int\n`);
     }
   }
 
@@ -867,16 +1540,39 @@ class Writer {
       this.from(span, 'entry-value');
       this.write(`${indent}${name} := ${cell}\n`);
     }
+    for (const parameter of this.fn.parameters.filter(({ type }) => isArray(type))) {
+      this.from(this.fn.span, 'entry-value');
+      this.write(`${indent}${lengthName(parameter.index)} := js_length(${viperName(parameter)})\n`);
+    }
   }
 
   // The prelude, the helpers and the fields in front of the method, the helpers in the order of their file.
   program(method: string): Program & { offset: number } {
+    // A helper brings the helpers that it calls: the iteration also visits the names that it adds.
+    for (const name of this.helpers) {
+      for (const other of HELPERS.keys()) if (HELPERS.get(name)!.includes(`${other}(`)) this.helpers.add(other);
+    }
+    // The facts of semantics/index.vpr are about numbers, and speak of the length through js_num_u and of whole
+    // numbers through js_math_trunc.
+    if (this.usesArrays) this.helpers.add('js_math_trunc');
     const used = [...HELPERS].filter(([name]) => this.helpers.has(name));
     // The conversion takes a string's length as a number, so it needs both.
-    const prefix = (this.usesNumber || this.usesLength ? `${PRELUDE}\n` : '')
-      + (this.usesString || this.usesLength ? `${STRING_PRELUDE}\n` : '') + (this.usesLength ? `${LENGTH_PRELUDE}\n` : '')
-      + (this.usesMath ? `${MATH_PRELUDE}\n` : '') + used.map(([, text]) => `${text}\n`).join('') + this.fields;
-    const members = [...used.map(([name]) => name), method];
+    // `.length` of a string takes a length as a number, so it needs both; an array needs that conversion too.
+    const number = this.usesNumber || this.usesLength || this.usesArrays;
+    const string = this.usesString || this.usesLength;
+    const unsigned = this.usesLength || this.usesArrays;
+    const math = this.usesMath || this.usesArrays;
+    const prefix = (number ? `${PRELUDE}\n` : '')
+      + (string ? `${STRING_PRELUDE}\n` : '')
+      + (unsigned ? `${LENGTH_PRELUDE}\n` : '')
+      + (math ? `${MATH_PRELUDE}\n` : '')
+      + (this.usesBits ? `${BITS_PRELUDE}\n` : '')
+      + (this.usesRemainder ? `${REMAINDER_PRELUDE}\n` : '')
+      + (this.usesBuiltins ? `${BUILTINS_PRELUDE}\n` : '')
+      + (this.usesArrays ? `${ARRAY_PRELUDE}\n${INDEX_PRELUDE}\n` : '')
+      + used.map(([, text]) => `${text}\n`).join('') + this.fields
+      + [...this.initialisers].sort().join('');
+    const members = [...used.map(([name]) => name).filter((name) => name !== 'js_num_rem'), method];
     if (prefix.length + this.text.length > this.limit) throw new ProgramLimitError(this.limit);
 
     const lines: (Origin | undefined)[] = [];
@@ -889,15 +1585,33 @@ class Writer {
       lines.push({ span, origin: 'generated', reason: 'prelude' });
     };
     // The blocks in the order of the prefix.
-    if (this.usesNumber || this.usesLength) block(PRELUDE, 'semantics/number.vpr');
-    if (this.usesString || this.usesLength) block(STRING_PRELUDE, 'semantics/string.vpr');
-    if (this.usesLength) block(LENGTH_PRELUDE, 'semantics/length.vpr');
-    if (this.usesMath) block(MATH_PRELUDE, 'semantics/math.vpr');
+    if (number) block(PRELUDE, 'semantics/number.vpr');
+    if (string) block(STRING_PRELUDE, 'semantics/string.vpr');
+    if (unsigned) block(LENGTH_PRELUDE, 'semantics/length.vpr');
+    if (math) block(MATH_PRELUDE, 'semantics/math.vpr');
+    if (this.usesBits) block(BITS_PRELUDE, 'semantics/bits.vpr');
+    if (this.usesRemainder) block(REMAINDER_PRELUDE, 'semantics/remainder.vpr');
+    if (this.usesBuiltins) block(BUILTINS_PRELUDE, 'semantics/builtins.vpr');
+    if (this.usesArrays) {
+      block(ARRAY_PRELUDE, 'semantics/array.vpr');
+      block(INDEX_PRELUDE, 'semantics/index.vpr');
+    }
     for (const [name, text] of used) {
       headers.push({ name, line: lines.length + 1 });
-      block(text, NARROWING.includes(text) ? 'semantics/tagged.vpr' : MATH.includes(text) ? 'semantics/math.vpr' : 'semantics/bigint.vpr');
+      block(text, NARROWING.includes(text) ? 'semantics/tagged.vpr' : MATH.includes(text) ? 'semantics/math.vpr'
+: BITS.includes(text) ? 'semantics/bits.vpr'
+        : REMAINDER.includes(text) ? 'semantics/remainder.vpr'
+        : BIGINT_SHIFT.includes(text) ? 'semantics/bigint-shift.vpr'
+        : POWER.includes(text) ? 'semantics/power.vpr'
+        : BUILTINS.includes(text) ? 'semantics/builtins.vpr'
+        : ELEMENT.includes(text) ? 'semantics/element.vpr'
+        : text === QUANTIFIER_PRELUDE ? 'semantics/quantifier.vpr' : 'semantics/bigint.vpr');
     }
-    for (const _ of this.target.fields.flatMap(({ name }) => this.parts(name))) lines.push({ span: this.target.span, origin: 'generated', reason: 'field-declaration' });
+    const declared = [...this.target.fields.flatMap(({ name }) => this.parts(name)), ...elementTypesOf(this.target)];
+    for (const _ of declared) lines.push({ span: this.target.span, origin: 'generated', reason: 'field-declaration' });
+    for (const text of [...this.initialisers].sort()) {
+      for (let i = text.split('\n').length - 1; i > 0; i--) lines.push({ span: this.target.span, origin: 'generated', reason: 'field-declaration' });
+    }
 
     // The origin of a line is the one that holds where its text begins.
     const before = lines.length;
@@ -955,7 +1669,9 @@ function positions(text: string): (start: number, end: number) => ViperPosition 
 }
 
 const header = (out: Writer, name: string) =>
-  `method ${name}(${out.fn.parameters.flatMap((p) => out.declarations(p)).join(', ')})`;
+  `method ${name}(${[...out.fn.parameters.flatMap((p) => out.declarations(p)),
+    // A ghost parameter: the locations of the elements, which the caller has the permissions of.
+    ...elementTypesOf(out.fn).map((type) => `${locations(type)}: Set[Ref]`)].join(', ')})`;
 
 // What the method assumes: the records, one permission for each location, then the user's preconditions.
 // `bounded` says that the method is proved: it then states how long each string input can be. A header that
@@ -968,6 +1684,25 @@ function requires(out: Writer, bounded: boolean): void {
   for (const { effect, text } of permissions(out)) {
     out.from(effect.span, 'permission', 'contract', effect.id);
     out.write(`\n  requires ${text}`);
+  }
+  for (const parameter of out.fn.parameters) {
+    if (!isArray(parameter.type)) continue;
+    const array = viperName(parameter);
+    const length = `js_length(${array})`;
+    out.from(out.fn.span, 'non-null');
+    out.write(`\n  requires ${array} != null`);
+    out.from(out.fn.span, 'requires');
+    out.write(`\n  requires js_ix_length(${length}) && 0 <= ${length} && ${length} <= ${MAX_ARRAY_LENGTH}`);
+    // A tuple's length is a constant of the source, so it has its key.
+    if (parameter.length !== undefined) out.write(`\n  requires ${length} == ${parameter.length} && js_ix_literal(${parameter.length})`);
+  }
+  for (const type of elementTypesOf(out.fn)) {
+    out.from(out.fn.span, 'permission');
+    out.write(`\n  requires ${everyLocation(type)}`);
+    for (const parameter of arraysOf(out.fn, type)) {
+      const array = viperName(parameter);
+      out.write(`\n  requires forall k: Int :: {js_slot(${array}, k)} 0 <= k && k < js_length(${array}) ==> js_slot(${array}, k) in ${locations(type)}`);
+    }
   }
   for (const parameter of out.fn.parameters) {
     if (!parameter.literals && !parameter.nullable) continue;
@@ -985,6 +1720,7 @@ function requires(out: Writer, bounded: boolean): void {
     out.from(clause.span, 'requires', 'contract', clause.id);
     out.write('\n  requires ');
     const at = out.text.length;
+    out.clauseFacts(clause.expression, clause.id);
     out.expression(clause.expression, clause.id);
     out.clause(clause, at);
   }
@@ -1013,12 +1749,21 @@ function lengthBounds(out: Writer): void {
 }
 
 // An `ensures` line with its obligation. `inner` is the number of brackets that Silicon leaves out.
-function ensures(out: Writer, kind: 'frame' | 'permission_return', effect: Effect, text: string, inner = 0): void {
+function ensures(out: Writer, kind: 'frame' | 'permission_return', effect: Effect | ElementEffect, text: string, inner = 0): void {
   out.from(effect.span, kind === 'frame' ? 'frame' : 'permission-return', 'contract', effect.id);
   out.write('\n  ensures ');
   const start = out.text.length;
   out.write(text);
   out.record({ kind, clauseId: effect.id, sourceSpan: effect.span, start: start + inner, end: out.text.length - inner });
+}
+
+// An `ensures` line that no effect and no clause has.
+function elementLine(out: Writer, kind: 'element_frame' | 'element_return', reason: 'frame' | 'permission-return', text: string): void {
+  out.from(out.fn.span, reason);
+  out.write('\n  ensures ');
+  const start = out.text.length;
+  out.write(text);
+  out.record({ kind, sourceSpan: out.fn.span, start, end: out.text.length });
 }
 
 // The permissions that the caller gets back, and the fields that only readers name, which keep their values.
@@ -1033,6 +1778,7 @@ function returned(out: Writer): void {
     }
     else ensures(out, 'permission_return', effect, text);
   }
+  returnedElements(out);
   const { effects, byField } = layout(fn);
   for (const effect of effects.filter(({ mode }) => mode === 'read')) {
     const writers = byField.get(effect.field)!.filter(({ mode }) => mode === 'write');
@@ -1043,6 +1789,38 @@ function returned(out: Writer): void {
     const cell = out.cell(effect);
     const same = tag === undefined ? `(${cell} == old(${cell}))` : `!(${tag} != old(${tag}) || ${cell} != old(${cell}))`;
     ensures(out, 'frame', effect, unless + same, unless === '' ? 1 : 0);
+  }
+}
+
+// The permissions of the elements, one line for each element type, and the elements that only readers name, which
+// keep their values.
+function returnedElements(out: Writer): void {
+  const { fn } = out;
+  const effects = fn.elementEffects ?? [];
+  const rootOf = ({ parameter }: ElementEffect) => fn.parameters[parameter]!;
+  for (const type of elementTypesOf(fn)) {
+    // The one obligation of the line is that of the first effect on elements of this type.
+    const first = effects.find((effect) => typeOfElements(rootOf(effect).type) === type);
+    if (first) ensures(out, 'permission_return', first, everyLocation(type));
+    else {
+      elementLine(out, 'element_return', 'permission-return', everyLocation(type));
+    }
+  }
+  // A caller passes the set with the locations of all its arrays, so the method says that each of them stays but
+  // those of the arrays that it writes.
+  for (const type of elementTypesOf(fn)) {
+    if (arraysOf(fn, type).length === 0) continue;
+    elementLine(out, 'element_frame', 'frame', keptSinceEntry(fn, type));
+  }
+  for (const effect of effects.filter(({ mode }) => mode === 'read')) {
+    const array = viperName(rootOf(effect));
+    const type = typeOfElements(rootOf(effect).type);
+    const cell = `js_slot(${array}, k).${elementField(type)}`;
+    // The array keeps its elements when it is none of the written roots, which can be the same object.
+    const others = effects.filter((other) => other.mode === 'write' && typeOfElements(rootOf(other).type) === type)
+      .map((other) => `${array} != ${viperName(rootOf(other))}`);
+    ensures(out, 'frame', effect, `${others.length === 0 ? '' : `(${others.join(' && ')}) ==> `}` +
+      `forall k: Int :: {js_slot(${array}, k)} 0 <= k && k < js_length(${array}) ==> ${cell} == old(${cell})`);
   }
 }
 
@@ -1074,9 +1852,11 @@ function signature(out: Writer, name: string, bounded = false): void {
     out.from(clause.span, 'ensures', 'contract', clause.id);
     out.write('\n  ensures ');
     const at = out.text.length;
+    out.clauseFacts(clause.expression, clause.id);
+    const facts = out.text.length > at ? at : undefined;
     const start = out.expression(clause.expression, clause.id);
     out.clause(clause, at);
-    out.mark({ kind: 'postcondition', clauseId: clause.id, sourceSpan: clause.span }, start, clause.expression);
+    out.mark({ kind: 'postcondition', clauseId: clause.id, sourceSpan: clause.span }, start, clause.expression, facts);
   }
 }
 
@@ -1099,6 +1879,8 @@ export function emitProgram(
     for (const declaration of out.declarations(local)) out.write(`  var ${declaration}\n`);
   }
   out.assignEntries('  ');
+  out.growingSets(body, '  ');
+  if (fn.parameters.some(({ type }) => isArray(type))) out.counters = countersOf(fn, body);
   out.statements(body, '  ');
   out.from(fn.span, 'block');
   out.write('  label l_end\n}\n');
@@ -1124,7 +1906,16 @@ export function emitProgram(
       kind: 'closure_callee' as const, callee: { index: callee }, sourceSpan: out.firstCalls.get(callee)!, silverSpan: lineOf(line),
     }])),
   ];
-  return { ...program, obligations: listObligations(sites), added: listObligations(added) };
+  const obligations = listObligations(sites);
+  const quantifiedPermissionSites = out.quantifiedPermissionMarks.map(({ kind, start, end }) => {
+    const silverSpan = position(offset + start, offset + end);
+    const obligation = obligations.find((one) => one.kind === kind && one.silverSpan.startLine === silverSpan.startLine &&
+      one.silverSpan.startColumn === silverSpan.startColumn && one.silverSpan.endLine === silverSpan.endLine &&
+      one.silverSpan.endColumn === silverSpan.endColumn);
+    if (!obligation) throw new Error(`the quantified ${kind} site has no obligation`);
+    return { id: obligation.id, kind, silverSpan: obligation.silverSpan };
+  });
+  return { ...program, obligations, added: listObligations(added), quantifiedPermissionSites };
 }
 
 /** Silicon proves it exactly when no input satisfies the preconditions. */
@@ -1141,6 +1932,11 @@ export function emitPrecondition(fn: FunctionIr): Program {
   out.write('  assert false\n');
   out.from(fn.span, 'block');
   out.write('}\n');
-  const { offset: _, ...program } = out.program(`m_${plain(fn.name)}`);
-  return program;
+  const { offset, ...program } = out.program(`m_${plain(fn.name)}`);
+  const position = positions(program.text);
+  const quantified = new Set(fn.requires.filter(({ expression }) => quantifiersOf(expression).length > 0).map(({ id }) => id));
+  const preconditionClauses = out.clauses.filter(({ clauseId }) => quantified.has(clauseId!)).map(({ start, end }) => ({
+    member: program.members.at(-1)!, silverSpan: position(offset + start, offset + end),
+  }));
+  return { ...program, preconditionClauses };
 }

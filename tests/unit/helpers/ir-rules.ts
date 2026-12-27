@@ -7,8 +7,9 @@ import { isTagged } from '../../../src/values.ts';
 
 // The lowered form has no trace of a block, of an import or of how an update was written, nor of a constant of
 // Math, which is a number literal there, or of where a result type comes from.
-const UPDATES = ['++', '--', '+=', '-=', '*=', '/=', '%=', '&&=', '||='];
-const UNSEEN = new Set(['block', 'import-function', 'math-constant-number',
+const UPDATES = ['++', '--', '+=', '-=', '*=', '/=', '%=', '&&=', '||=', '&=', '|=', '^=', '<<=', '>>=', '>>>=', '**='];
+const UNSEEN = new Set(['block', 'import-function', 'math-constant-number', 'function-value', 'default-import',
+  'global-nan', 'global-infinity', 'number-max-safe-integer', 'number-is-nan', 'number-is-finite', 'number-is-integer', 'number-is-safe-integer', 'object-is-bigint', 'object-is-boolean', 'object-is-number', 'object-is-record', 'object-is-string', 'object-is-tagged',
   ...['bigint', 'boolean', 'number', 'string'].map((type) => `inferred-result-${type}`),
   ...rules.filter(({ syntax }) => syntax !== null && UPDATES.includes(syntax)).map(({ id }) => id)]);
 
@@ -30,11 +31,16 @@ export function loweredRules(fn: FunctionIr): Set<string> {
       case 'wrap': used.add('wrap-tagged'); return expression(e.operand);
       case 'narrow': used.add('narrow'); return expression(e.operand);
       case 'length': used.add('length-string'); return expression(e.operand);
+      case 'array-length': used.add('array-length'); return expression(e.operand);
       case 'field': return void used.add(ruleOn('read-field', e.type));
+      case 'element': used.add(ruleOn('read-element', e.type)); return [e.array, e.index].forEach(expression);
       case 'unary': used.add(operation(e.operator, [e.operand])); return expression(e.operand);
       case 'binary': {
         const tagged = (e.operator === '===' || e.operator === '!==') && isTagged(e.left.type as 'bigint');
-        used.add(tagged ? (e.operator === '===' ? 'equal-tagged' : 'not-equal-tagged') : operation(e.operator, [e.left, e.right]));
+        // The rules of `Object.is` are unseen, and those of a tagged and a record operand have no signatures.
+        if (e.operator !== 'Object.is') {
+          used.add(tagged ? (e.operator === '===' ? 'equal-tagged' : 'not-equal-tagged') : operation(e.operator, [e.left, e.right]));
+        }
         return [e.left, e.right].forEach(expression);
       }
       case 'conditional': {
@@ -42,10 +48,22 @@ export function loweredRules(fn: FunctionIr): Set<string> {
         used.add(e.type !== 'record' && isTagged(e.type) ? 'conditional-tagged' : operation(null, parts));
         return parts.forEach(expression);
       }
+      case 'quantifier': {
+        used.add(e.quantifier);
+        return [...e.ranges.flatMap(({ start, end }) => [start, end]), e.body].forEach(expression);
+      }
       case 'allocate': {
         used.add('allocate-record');
         for (const { value } of e.fields) {
           used.add(ruleOn('initial-field', value.type));
+          expression(value);
+        }
+        return;
+      }
+      case 'array-literal': {
+        used.add('allocate-array');
+        for (const value of e.elements) {
+          used.add(ruleOn('initial-element', value.type));
           expression(value);
         }
         return;
@@ -72,6 +90,10 @@ export function loweredRules(fn: FunctionIr): Set<string> {
         return expression(value);
       }
       case 'write': used.add(ruleOn('write-field', s.value.type)); return expression(s.value);
+      // An update reads the element by the array and the index of the write.
+      case 'write-element':
+        used.add(ruleOn('write-element', s.value.type));
+        return (s.update ? [s.value] : [s.array, s.index, s.value]).forEach(expression);
       case 'return': used.add(ruleOn('return', fn.returnType)); return expression(s.value);
       case 'if':
         used.add('if');

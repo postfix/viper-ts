@@ -1,5 +1,6 @@
 // Repeats the run of a bundle and compares the two (design "`reproduce`"). A bundle can come from another
 // person: nothing in it chooses a program or an option, and nothing is written but into the temporary folder.
+import { isNegativeExponent } from "./evaluate.ts";
 import { LABEL } from "./evidence/redacted.ts";
 import { mkdtemp, realpath, writeFile, lstat, readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -10,14 +11,14 @@ import type { RunnerInput, RunnerRun } from "./backend/runner.ts";
 import { BundleError, MAX_FILE_BYTES, MAX_RECEIPT_BYTES, MAX_RECEIPT_MARKS, readBundle, type Bundle } from "./evidence/bundle.ts";
 import { checkInput, fromFile, type FileInput } from "./evidence/input.ts";
 import type { replayTarget } from "./evidence/replay.ts";
-import { isLeftOutNote, isSearchNote, type Backend, type Diagnostic, type ReasonCode, type TargetResult, type Toolchain } from "./evidence/receipt.ts";
+import { isLeftOutNote, isSearchNote, RECEIPT_VERSION, type Backend, type Diagnostic, type ReasonCode, type TargetResult, type Toolchain } from "./evidence/receipt.ts";
 import type { CallsSink } from "./analysis.ts";
 import { calleeRow, statusOf, type CallAt } from "./decision.ts";
 import { loadSchema, parseProjectJson, stableStringify, structureOf, type ParseOptions, parsePlainJson } from "./json.ts";
 import type { HostEnvironment } from "./process.ts";
 import { removeFolderOrName } from "./terminal.ts";
 import {
-  checkPlatform, checkTools, folderDigest, hostConfigPath, loadHostConfig, loadLockFile, requireTools, ToolError,
+  checkPlatform, checkTools, codeDigest, folderDigest, hostConfigPath, loadHostConfig, loadLockFile, requireTools, ToolError,
   toolchainUsed, type LockFile,
 } from "./toolchain.ts";
 import type { CapabilityId } from "./frontend/capabilities.ts";
@@ -153,7 +154,8 @@ function runsFit(runs: ReplayFileRun[], { claim, replay }: TargetResult): boolea
   const first = runs.find((run) => run.violates !== null);
   if (replay?.status !== "violation_found") return first === undefined;
   const { witness, concreteOutcome, clauseId, effect } = replay;
-  const violates = effect ? "undeclared-access" : (clauseId ?? "division-by-zero");
+  const threw = concreteOutcome && "threw" in concreteOutcome ? concreteOutcome.threw : undefined;
+  const violates = effect ? "undeclared-access" : (clauseId ?? (threw && isNegativeExponent(threw) ? "negative-exponent" : "division-by-zero"));
   const own = stableStringify(witness);
   return first !== undefined && first.violates === violates && stableStringify(first.input) === own &&
     Object.entries(concreteOutcome!).every(([name, value]) => isDeepStrictEqual(first[name], value));
@@ -479,7 +481,7 @@ async function installedToolchain(lock: LockFile, options: ReproduceOptions): Pr
     const tools = await checkTools(lock, loadHostConfig(options.configPath ?? hostConfigPath(options.host)));
     requireTools(tools);
     const semanticsDigest = await folderDigest(fileURLToPath(new URL("../semantics", import.meta.url)));
-    const { schemaVersion: _, ...used } = toolchainUsed({ lock, tools, semanticsDigest });
+    const { schemaVersion: _, ...used } = toolchainUsed({ lock, tools, semanticsDigest, codeDigest: await codeDigest() });
     return used;
   } catch (error) {
     if (error instanceof ToolError) return undefined;
@@ -604,7 +606,7 @@ export async function reproduce(options: ReproduceOptions): Promise<Reproduced> 
       ...(options.replay && { replay: options.replay }),
       skipProjectCompiler: true,
       onSlowEngine: () => (slowEngine = true),
-      ...(receipt.schemaVersion === 2 && { receiptVersion: 2 as const }),
+      ...(receipt.schemaVersion !== RECEIPT_VERSION && { receiptVersion: receipt.schemaVersion }),
       saved: {
         projectPath,
         files: [...recorded.source].map(([path, bytes]) => ({ path, bytes })),
