@@ -25696,6 +25696,317 @@
     "witness": "-",
     "sha256": "10fca844973de39327c7db2f047757feca7767119b8cb93a91477ced1764c049"
    }
+  },
+  {
+   "id": "true-tagged-array-read-guarded",
+   "origin": "local tagged-array qualification",
+   "mark": "prove",
+   "group": "true",
+   "categories": [
+    "heap"
+   ],
+   "rules": [
+    "array-length",
+    "equal-tagged",
+    "greater-number",
+    "if",
+    "literal-bigint",
+    "literal-null",
+    "literal-number",
+    "narrow",
+    "not-equal-tagged",
+    "read-element-tagged",
+    "return",
+    "tagged-array-domain",
+    "wrap-tagged"
+   ],
+   "expected": {
+    "status": "PROVED",
+    "reasonCode": null,
+    "targets": [
+     {
+      "symbol": "f",
+      "status": "PROVED",
+      "reasonCode": null
+     }
+    ]
+   },
+   "review": {
+    "role": "independent reviewer",
+    "claim": "The precondition makes the first tuple element a bigint, and the function returns that element without changing the tuple.",
+    "witness": "-",
+    "sha256": "b9c9562a7d9c0570b190ecdb8805f7f48209ff86ac72cbb88586dcd7f8e99359"
+   }
+  },
+  {
+   "id": "true-tagged-array-write-null",
+   "origin": "local tagged-array qualification",
+   "mark": "prove",
+   "group": "true",
+   "categories": [
+    "heap"
+   ],
+   "rules": [
+    "array-length",
+    "conditional",
+    "equal-tagged",
+    "greater-number",
+    "literal-bigint",
+    "literal-null",
+    "literal-number",
+    "read-element-tagged",
+    "return",
+    "tagged-array-domain",
+    "wrap-tagged",
+    "write-element-tagged"
+   ],
+   "expected": {
+    "status": "PROVED",
+    "reasonCode": null,
+    "targets": [
+     {
+      "symbol": "f",
+      "status": "PROVED",
+      "reasonCode": null
+     }
+    ]
+   },
+   "review": {
+    "role": "independent reviewer",
+    "claim": "The write effect permits replacing the first tuple element with null, which satisfies the postcondition.",
+    "witness": "-",
+    "sha256": "6d6484c9529ece83ec85be07709b7f26670b6d386f66c814e4f2d20b037868b8"
+   }
+  },
+  {
+   "id": "true-tagged-array-literal-nullable",
+   "origin": "local tagged-array qualification",
+   "mark": "prove",
+   "group": "true",
+   "categories": [
+    "heap"
+   ],
+   "rules": [
+    "allocate-array",
+    "and",
+    "declare-array",
+    "equal-boolean",
+    "equal-tagged",
+    "initial-element-tagged",
+    "literal-bigint",
+    "literal-boolean",
+    "literal-null",
+    "literal-number",
+    "read-element-tagged",
+    "return-boolean",
+    "tagged-array-domain",
+    "wrap-tagged"
+   ],
+   "expected": {
+    "status": "PROVED",
+    "reasonCode": null,
+    "targets": [
+     {
+      "symbol": "f",
+      "status": "PROVED",
+      "reasonCode": null
+     }
+    ]
+   },
+   "review": {
+    "role": "independent reviewer",
+    "claim": "The array literal initializes the first slot to null and the second slot to 7n, so both comparisons succeed.",
+    "witness": "-",
+    "sha256": "5f5b6e440e26d5cae835918c6facb2ea7ec9aaee7ba30755251c688b57c72887"
+   }
+  },
+  {
+   "id": "true-tagged-array-literal-union",
+   "origin": "local tagged-array qualification",
+   "mark": "prove",
+   "group": "true",
+   "categories": [
+    "heap"
+   ],
+   "rules": [
+    "allocate-array",
+    "and",
+    "declare-array",
+    "equal-boolean",
+    "equal-string",
+    "initial-element-string",
+    "literal-boolean",
+    "literal-number",
+    "literal-string",
+    "read-element-string",
+    "return-boolean",
+    "tagged-array-domain"
+   ],
+   "expected": {
+    "status": "PROVED",
+    "reasonCode": null,
+    "targets": [
+     {
+      "symbol": "f",
+      "status": "PROVED",
+      "reasonCode": null
+     }
+    ]
+   },
+   "review": {
+    "role": "independent reviewer",
+    "claim": "The array literal initializes the two string slots in the order tested, so both comparisons succeed.",
+    "witness": "-",
+    "sha256": "da23dcfa7132844468b0720c9784de0f0bd3f51d45198b59ffffa7d5a3c9d3e7"
+   }
+  },
+  {
+   "id": "false-tagged-array-read-contract",
+   "origin": "local tagged-array qualification; witness elements [1n]",
+   "mark": "counterexample",
+   "group": "false",
+   "categories": [
+    "heap"
+   ],
+   "rules": [
+    "array-length",
+    "equal-tagged",
+    "greater-number",
+    "literal-bigint",
+    "literal-null",
+    "literal-number",
+    "not-equal-tagged",
+    "read-element-tagged",
+    "return-tagged",
+    "tagged-array-domain",
+    "wrap-tagged"
+   ],
+   "expected": {
+    "status": "VIOLATION",
+    "reasonCode": "POSTCONDITION_VIOLATED",
+    "targets": [
+     {
+      "symbol": "f",
+      "status": "VIOLATION",
+      "reasonCode": "POSTCONDITION_VIOLATED"
+     }
+    ]
+   },
+   "review": {
+    "role": "independent reviewer",
+    "claim": "The function always returns 0n, so its result need not equal the admitted first tuple element.",
+    "witness": "[1n] satisfies both preconditions and gives 0n where the postcondition requires 1n.",
+    "sha256": "d56276f0a345ee90d216a99f199595fb3b389cb8bc89406935b4335e3e585a5a"
+   }
+  },
+  {
+   "id": "false-tagged-array-write-old",
+   "origin": "local tagged-array qualification; witness elements [1n]",
+   "mark": "counterexample",
+   "group": "false",
+   "categories": [
+    "heap"
+   ],
+   "rules": [
+    "array-length",
+    "conditional",
+    "equal",
+    "equal-tagged",
+    "greater-number",
+    "literal-bigint",
+    "literal-null",
+    "literal-number",
+    "not-equal-tagged",
+    "read-element-tagged",
+    "return",
+    "tagged-array-domain",
+    "wrap-tagged",
+    "write-element-tagged"
+   ],
+   "expected": {
+    "status": "VIOLATION",
+    "reasonCode": "POSTCONDITION_VIOLATED",
+    "targets": [
+     {
+      "symbol": "f",
+      "status": "VIOLATION",
+      "reasonCode": "POSTCONDITION_VIOLATED"
+     }
+    ]
+   },
+   "review": {
+    "role": "independent reviewer",
+    "claim": "The write changes the first tuple element to null and the following read takes the branch returning 1n, violating the required result of 0n.",
+    "witness": "[1n] satisfies both preconditions. The function updates it to [null] and returns 1n.",
+    "sha256": "a3cd0652c3f73ca7bdefb198eac867a611b3ad906c921a4893248f7a3274d35d"
+   }
+  },
+  {
+   "id": "false-tagged-array-literal-nullable",
+   "origin": "local tagged-array qualification",
+   "mark": "counterexample",
+   "group": "false",
+   "categories": [
+    "heap"
+   ],
+   "rules": [
+    "allocate-array",
+    "declare-array",
+    "equal-boolean",
+    "initial-element-tagged",
+    "literal-boolean",
+    "literal-null",
+    "literal-number",
+    "not-equal-tagged",
+    "read-element-tagged",
+    "return-boolean",
+    "tagged-array-domain",
+    "wrap-tagged"
+   ],
+   "expected": {
+    "status": "VIOLATION",
+    "reasonCode": "POSTCONDITION_VIOLATED",
+    "targets": [
+     {
+      "symbol": "f",
+      "status": "VIOLATION",
+      "reasonCode": "POSTCONDITION_VIOLATED"
+     }
+    ]
+   },
+   "review": {
+    "role": "independent reviewer",
+    "claim": "The literal initializes its first slot to null, making the comparison false and violating the required result of true.",
+    "witness": "The function takes no arguments and returns false.",
+    "sha256": "453eb78493d3c01b1b54c7257d7015a99b498948ff8c000c2b0ffb52b19c70a6"
+   }
+  },
+  {
+   "id": "reject-tagged-array-overlap",
+   "origin": "local tagged-array qualification; overlapping string element domains",
+   "mark": "UNSUPPORTED_TYPE",
+   "group": "rejected",
+   "categories": [
+    "heap"
+   ],
+   "rules": [],
+   "expected": {
+    "status": "UNSUPPORTED",
+    "reasonCode": "UNSUPPORTED_TYPE",
+    "targets": [
+     {
+      "symbol": "f",
+      "status": "UNSUPPORTED",
+      "reasonCode": "UNSUPPORTED_TYPE"
+     }
+    ]
+   },
+   "review": {
+    "role": "independent reviewer",
+    "claim": "The same array containing ready can satisfy both parameter types. Their distinct overlapping element domains fall outside the supported subset.",
+    "witness": "-",
+    "sha256": "61e06f54482af81ba97013514178d735b689d47b39b311a0780f9d0c1525e476"
+   }
   }
  ]
 }

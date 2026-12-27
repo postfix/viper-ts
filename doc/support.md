@@ -4,7 +4,7 @@ Viper-TS verifies TypeScript functions against contracts you write. A proof cove
 
 To install it, see [README.md](../README.md) and [toolchain.md](toolchain.md). It runs on Linux x64 only.
 
-There are twenty-one capabilities: `scalar.bool`, `scalar.bigint`, `scalar.number`, `scalar.string`, `scalar.tagged`, `heap.record`, `control.loop`, `call.closed`, `function.inferred-result`, `scalar.math`, `module.constant`, `function.value`, `scalar.number-bits`, `scalar.number-shift`, `scalar.bigint-bits`, `scalar.number-remainder`, `scalar.bigint-power`, `scalar.builtins`, `heap.array`, `heap.array.tagged` and `contract.quantifier`. A capability opens when each of its rules is qualified. `heap.array.tagged` is closed in this version. [The qualification record](../semantics/qualification.json) gives the evidence for each gate.
+There are twenty-one capabilities: `scalar.bool`, `scalar.bigint`, `scalar.number`, `scalar.string`, `scalar.tagged`, `heap.record`, `control.loop`, `call.closed`, `function.inferred-result`, `scalar.math`, `module.constant`, `function.value`, `scalar.number-bits`, `scalar.number-shift`, `scalar.bigint-bits`, `scalar.number-remainder`, `scalar.bigint-power`, `scalar.builtins`, `heap.array`, `heap.array.tagged` and `contract.quantifier`. A capability opens when each of its rules is qualified. [The qualification record](../semantics/qualification.json) gives the evidence for each gate.
 
 ## Example
 
@@ -260,7 +260,7 @@ For a function with records, one entry of `inputs` in the witness file is not a 
 
 ### Arrays
 
-Viper-TS models ordinary dense arrays of `bigint`, `boolean`, `number` or `string`. Each index has its own data element and the length stays fixed. Use `T[]`, `readonly T[]`, the compiler library's `Array<T>` or `ReadonlyArray<T>`, or a tuple with one or more required, unnamed members of the same supported type. The verifier supports dense literals, `a.length`, indexed reads and writes, and passing arrays to verified functions. Array equality compares object identity. Two parameters can refer to the same array, so a write through one can change what a read through the other sees.
+Viper-TS models ordinary dense arrays of `bigint`, `boolean`, `number` or `string`, including supported nullable and literal-union element types. An element type can combine one supported base type with `null` or `undefined`, or restrict strings to a literal union. Two array parameters with distinct overlapping element domains are refused because they may alias. Each index has its own data element and the length stays fixed. Use `T[]`, `readonly T[]`, the compiler library's `Array<T>` or `ReadonlyArray<T>`, or a tuple with one or more required, unnamed members of the same supported type. The verifier supports dense literals, `a.length`, indexed reads and writes, and passing arrays to verified functions. Array equality compares object identity. Two parameters can refer to the same array, so a write through one can change what a read through the other sees.
 
 Declare element access through a parameter in `effects`. Use `{"root":"a","elements":true,"mode":"read"}` for reads, including reads in contracts, or `"mode":"write"` if the function can also write elements. A length read alone needs no element effect. For an access `a[i]`, the verifier must be able to establish that the index is a whole number from 0 up to, but excluding, `a.length`. For example, use `a.length > 0` before reading `a[0]`.
 
@@ -489,7 +489,7 @@ A proof is about the files and settings that were read in that run. It does not 
 
 | Not supported | Write instead |
 |---|---|
-| Element types such as `bigint \| null` or a union of string literals, and arrays of arrays or records | Use a dense array of plain `bigint`, `boolean`, `number` or `string` values. |
+| Arrays of arrays or records | Use a dense array of supported scalar values. |
 | Sparse arrays, holes and spread in array literals, length changes, array methods, typed arrays, and array results | Use fixed-length dense literals, indexed reads and writes, and scalar results. |
 | Computed types: `typeof x`, `NonNullable<bigint>`, `true \| false` | `number`, `bigint` or `boolean`, or an alias of one. |
 | Recursion, `break`, `continue`, `return` in a loop, calls to functions that are not listed | Use a variable in the condition; list the function with its contract. See "Loops" and "Calls". |

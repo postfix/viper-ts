@@ -5,7 +5,7 @@ Viper-ts is a prototype verifier for TypeScript programs, based on the Viper ver
 
 Viper-TS is designed to make formal verification practical for ordinary TypeScript functions. It translates a supported subset of TypeScript into the [Viper](https://www.pm.inf.ethz.ch/research/viper.html) intermediate verification language, then uses [Silicon](https://github.com/viperproject/silicon) and Z3 to check preconditions, postconditions, loop invariants, and heap effects against the actual source implementation.
 
-> **All twenty capability gates are open for the pinned toolchain.** [The support guide](doc/support.md) describes the supported TypeScript subset, including dense scalar arrays and bounded quantifiers in contracts. [The qualification record](semantics/qualification.json) lists the evidence for each rule. There is no published package or runner. [The development specification](doc/SPEC-DRAFT.md) defines the release requirements.
+> **The qualification record lists the open capability gates for the pinned toolchain.** [The support guide](doc/support.md) describes the supported TypeScript subset, including dense scalar arrays and bounded quantifiers in contracts. [The qualification record](semantics/qualification.json) lists the evidence for each rule. There is no published package or runner. [The development specification](doc/SPEC-DRAFT.md) defines the release requirements.
 
 ## Why Viper-TS?
 
@@ -156,7 +156,6 @@ The [qualification record](semantics/qualification.json) identifies the pinned t
 - [x] Freeze an independently reviewed, source-connected qualification corpus and publish a [reproducibility report](corpus/report.json).
 - [x] Extend qualified support to UTF-16 strings, tagged unions and fixed-length dense scalar arrays with indexed permissions and bounded contract quantifiers.
 
-`heap.array.tagged` is closed in this version.
 
 ## Development specification
 

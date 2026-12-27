@@ -978,5 +978,9 @@
   "capability": "contract.quantifier", "representation": null, "digest": "6d6519976fdee03e37ca8172d6b99e017f4bd6ef66c03ed9e6e5bb598f49d4a3",
   "signatures": [ {"operands": ["number","number","boolean"], "result": "boolean"} ],
   "viper": null, "helper": null,
-  "cases": { "true": ["true-nonempty-exists","true-max","true-equal"], "false": ["false-empty-exists","false-max"] } }
+  "cases": { "true": ["true-nonempty-exists","true-max","true-equal"], "false": ["false-empty-exists","false-max"] } },
+{"id":"tagged-array-domain","syntax":null,"ecmascript":"sec-array-exotic-objects","capability":"heap.array.tagged","representation":null,"signatures":[],"viper":null,"helper":null,"digest":"fd4012c7a83420818fbf8cdc385b8922004fdde00e97d6815f4d761a8d7563c3","cases":{"true":["true-tagged-array-read-guarded","true-tagged-array-write-null","true-tagged-array-literal-nullable","true-tagged-array-literal-union"],"false":["false-tagged-array-read-contract","false-tagged-array-write-old","false-tagged-array-literal-nullable"]}},
+{"id":"read-element-tagged","syntax":null,"ecmascript":"sec-property-accessors","capability":"heap.array.tagged","representation":"array","signatures":[],"viper":null,"helper":null,"digest":"d3dbc788b42c32b0c19b383f75fc7668cbb351571e7530c3c2363590352073a9","cases":{"true":["true-tagged-array-read-guarded"],"false":["false-tagged-array-read-contract"]}},
+{"id":"write-element-tagged","syntax":null,"ecmascript":"sec-assignment-operators","capability":"heap.array.tagged","representation":"array","signatures":[],"viper":null,"helper":null,"digest":"0935da43415223d5173f901468eb9737962c75f89989ee90bbcd65f75082bb87","cases":{"true":["true-tagged-array-write-null"],"false":["false-tagged-array-write-old"]}},
+{"id":"initial-element-tagged","syntax":null,"ecmascript":"sec-array-initializer","capability":"heap.array.tagged","representation":"array","signatures":[],"viper":null,"helper":null,"digest":"4f79427db114c9132c96056afd40c1f69766278a66249673c181f112eba6e795","cases":{"true":["true-tagged-array-literal-nullable"],"false":["false-tagged-array-literal-nullable"]}}
 ] }
