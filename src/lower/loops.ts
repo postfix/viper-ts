@@ -21,6 +21,8 @@ export type LoopLine =
   // parameter that it writes.
   | { kind: 'domain'; variable: Variable; field?: string; literals?: readonly string[]; nullable?: readonly Nullish[] }
   | { kind: 'distinct'; variable: Variable; others: Variable[] }
+  | { kind: 'record-set'; field: string; written: boolean }
+  | { kind: 'record-member'; variable: Variable }
   // Of the elements of a type that the loop reads: the permission of their locations, and that they keep their values.
   | ElementLine;
 
@@ -436,7 +438,7 @@ function arraysOf(fn: FunctionIr): Arrays {
 }
 
 // The lines for the elements and arrays of a loop (M6 design "Loops").
-function* elementLines(fn: FunctionIr, loop: Loop): Generator<LoopLine> {
+function* elementLines(fn: FunctionIr, loop: Loop, recordSets: boolean): Generator<LoopLine> {
   const reached = new Set<Variable>();
   const written = new Set<Variable>();
   const types = new Set<ElementType>();
@@ -485,6 +487,7 @@ function* elementLines(fn: FunctionIr, loop: Loop): Generator<LoopLine> {
   // Every variable that the loop assigns has its lines, also one that only the code behind it reads.
   const assigned = [...inside.keys()].filter(before);
   const arrays = [...new Set([...reached].filter(before).concat(assigned))].sort((a, b) => a.index - b.index);
+  if (recordSets && fn.parameters.some(({ type }) => type === 'record[]')) types.add('record');
   const sorted = [...types].sort();
   for (const variable of arrays) {
     if (!inside.has(variable)) continue;
@@ -527,64 +530,74 @@ function* elementLines(fn: FunctionIr, loop: Loop): Generator<LoopLine> {
  * The automatic lines of a loop, in their order. One at a time: loops times fields times heads can be more than
  * memory holds, and the writer of the program counts each line.
  */
-export function* loopLines(fn: FunctionIr, loop: Loop): Generator<LoopLine> {
+export function* loopLines(fn: FunctionIr, loop: Loop, recordSets = false): Generator<LoopLine> {
   const { touched, writers, assigned, narrow } = useOf(fn, loop);
   const records = fn.parameters.filter((parameter) => parameter.type === 'record');
   const reads = clauseReads(loop);
-  // The loop can give such a variable another object, and then nothing but this line says which objects it is
-  // not. Without it a read or a write through the variable asks for an effect on a parameter, and the prover
-  // tries for every permission line behind it whether two variables are one, which takes too long from about
-  // eight variables. These lines stand first, as the conditions of the lines behind them depend on them.
-  // Whether `variable` cannot be `other` at this loop.
-  const pairs = pairsAtLoops(fn);
-  const not = pairs ? (variable: Variable, other: Variable) => !pairs(loop.index, variable, other)
-    : (variable: Variable, other: Variable) => other.kind === 'parameter' && !mayHoldParameter(fn).has(variable);
-  const variables = loop.scope.filter((variable) => variable.kind !== 'parameter' && variable.fields?.length);
-  for (const [n, variable] of variables.entries()) {
-    if (!assigned.has(variable)) continue;
-    // A pair of two assigned variables stands once. Only variables with a common field share a permission.
-    const others = [...records.filter((other) => not(variable, other)), ...variables.filter((other, m) =>
-      other !== variable && (m < n || !assigned.has(other)) && not(variable, other) &&
-      other.fields!.some((field) => variable.fields!.includes(field)))];
-    if (others.length > 0) yield { kind: 'distinct', variable, others };
-  }
-  for (const { name: field } of fn.fields) {
-    if (!touched.has(field)) continue;
-    const roots = fn.effects.filter((effect) => effect.field === field).map(({ parameter }) => parameter)
-      .sort((a, b) => a - b).map((parameter) => fn.parameters[parameter]!);
-    const variables = loop.scope.filter((variable) => variable.fields?.includes(field));
-    // A root is compared with the earlier roots; a variable with every record parameter and earlier variable.
-    const heads = () => [
-      ...roots.map((variable, i) => ({ variable, before: roots, count: i })),
-      ...variables.map((variable, i) => ({ variable, before: [...records, ...variables], count: records.length + i })),
-    ];
-    for (const { variable, before, count } of heads()) {
-      yield { kind: 'permission', field, variable, unless: before.slice(0, count) };
+  if (recordSets) {
+    for (const { name: field } of fn.fields) {
+      yield { kind: 'record-set', field, written: writers.has(field) };
+      for (const variable of reads.get(field) ?? []) yield { kind: 'read', field, variable };
     }
-    const through = [...writers.get(field) ?? []];
-    const known = through.every((w) => !assigned.has(w) && (w.kind === 'parameter' || loop.scope.includes(w)));
-    if (known) {
+    for (const variable of loop.scope) {
+      if (assigned.has(variable)) yield { kind: 'record-member', variable };
+    }
+  } else {
+    // The loop can give such a variable another object, and then nothing but this line says which objects it is
+    // not. Without it a read or a write through the variable asks for an effect on a parameter, and the prover
+    // tries for every permission line behind it whether two variables are one, which takes too long from about
+    // eight variables. These lines stand first, as the conditions of the lines behind them depend on them.
+    // Whether `variable` cannot be `other` at this loop.
+    const pairs = pairsAtLoops(fn);
+    const not = pairs ? (variable: Variable, other: Variable) => !pairs(loop.index, variable, other)
+      : (variable: Variable, other: Variable) => other.kind === 'parameter' && !mayHoldParameter(fn).has(variable);
+    const variables = loop.scope.filter((variable) => variable.kind !== 'parameter' && variable.fields?.length);
+    for (const [n, variable] of variables.entries()) {
+      if (!assigned.has(variable)) continue;
+      // A pair of two assigned variables stands once. Only variables with a common field share a permission.
+      const others = [...records.filter((other) => not(variable, other)), ...variables.filter((other, m) =>
+        other !== variable && (m < n || !assigned.has(other)) && not(variable, other) &&
+        other.fields!.some((field) => variable.fields!.includes(field)))];
+      if (others.length > 0) yield { kind: 'distinct', variable, others };
+    }
+    for (const { name: field } of fn.fields) {
+      if (!touched.has(field)) continue;
+      const roots = fn.effects.filter((effect) => effect.field === field).map(({ parameter }) => parameter)
+        .sort((a, b) => a - b).map((parameter) => fn.parameters[parameter]!);
+      const variables = loop.scope.filter((variable) => variable.fields?.includes(field));
+      // A root is compared with the earlier roots; a variable with every record parameter and earlier variable.
+      const heads = () => [
+        ...roots.map((variable, i) => ({ variable, before: roots, count: i })),
+        ...variables.map((variable, i) => ({ variable, before: [...records, ...variables], count: records.length + i })),
+      ];
       for (const { variable, before, count } of heads()) {
-        if (assigned.has(variable) || through.includes(variable)) continue;
-        // Only objects that the loop cannot change: an earlier variable that the loop assigns can still be
-        // the same object at the start of a round, and then a line that leaves this case out is not kept.
-        const unless = variable.kind === 'parameter' ? before.slice(0, count) : records;
-        yield { kind: 'frame', field, variable, unless: [...unless, ...through.filter((w) => !unless.includes(w))] };
+        yield { kind: 'permission', field, variable, unless: before.slice(0, count) };
       }
+      const through = [...writers.get(field) ?? []];
+      const known = through.every((w) => !assigned.has(w) && (w.kind === 'parameter' || loop.scope.includes(w)));
+      if (known) {
+        for (const { variable, before, count } of heads()) {
+          if (assigned.has(variable) || through.includes(variable)) continue;
+          // Only objects that the loop cannot change: an earlier variable that the loop assigns can still be
+          // the same object at the start of a round, and then a line that leaves this case out is not kept.
+          const unless = variable.kind === 'parameter' ? before.slice(0, count) : records;
+          yield { kind: 'frame', field, variable, unless: [...unless, ...through.filter((w) => !unless.includes(w))] };
+        }
+      }
+      for (const variable of reads.get(field) ?? []) yield { kind: 'read', field, variable };
     }
-    for (const variable of reads.get(field) ?? []) yield { kind: 'read', field, variable };
-  }
-  // A record without a modeled field has no permission line, which alone says of an assigned variable that it
-  // is an object. A call asks for that.
-  for (const variable of loop.scope) {
-    if (assigned.has(variable) && !variable.fields?.length) yield { kind: 'reference', variable };
+    // A record without a modeled field has no permission line, which alone says of an assigned variable that it
+    // is an object. A call asks for that.
+    for (const variable of loop.scope) {
+      if (assigned.has(variable) && !variable.fields?.length) yield { kind: 'reference', variable };
+    }
   }
   for (const variable of loop.literal ?? []) {
     if (!narrow.has(variable)) continue;
     const { literals, nullable } = variable;
     yield { kind: 'domain', variable, ...(literals && { literals }), ...(nullable && { nullable }) };
   }
-  yield* elementLines(fn, loop);
+  yield* elementLines(fn, loop, recordSets);
   for (const { name: field, literals, nullable } of fn.fields) {
     if (!(literals || nullable) || !touched.has(field)) continue;
     for (const effect of fn.effects) {

@@ -273,12 +273,17 @@ function usesRecordSets(fn: FunctionIr): boolean {
 }
 
 const recordObjects = (field: string) => `js_objs_${field}`;
+const grownRecords = (field: string) => `js_grown_${field}`;
 const readableRecords = (field: string) => `js_readable_${field}`;
 const allocationRecords = 'js_new_records';
 const entryRecords = 'js_recs';
 const recordElement = (array: string, index: string) => `js_slot(${array}, ${index}).js_el_record`;
+const recordArrayDomain = (array: string, condition: (object: string) => string) =>
+  `forall k: Int :: {js_slot(${array}, k)} 0 <= k && k < js_length(${array}) ==> ${condition(recordElement(array, 'k'))}`;
 const recordArrayMembership = (array: string, set: string) =>
-  `forall k: Int :: {js_slot(${array}, k)} 0 <= k && k < js_length(${array}) ==> ${recordElement(array, 'k')} in ${set}`;
+  recordArrayDomain(array, (object) => `${object} in ${set}`);
+const nonNullElements = (array: string) =>
+  recordArrayDomain(array, (object) => `${object} != null`);
 
 const fieldIndex = (fn: FunctionIr, name: string) => layout(fn).index.get(name)!;
 
@@ -987,7 +992,7 @@ class Writer {
     if (usesRecordSets(this.target)) {
       const readable = `${name} in ${readableRecords(this.fieldName(field))}`;
       const roots = access === 'read' ? [readable] : this.recordWriters(field, name);
-      return { roots, made: `${name} in ${allocationRecords}` };
+      return { roots, made: `${name} in ${allocationRecords} && !(${name} in ${recordObjects(this.fieldName(field))})` };
     }
     const roots = layout(this.fn).byField.get(field)!
       .filter((effect) => access === 'read' || effect.mode === 'write')
@@ -1183,6 +1188,17 @@ class Writer {
       if (i > 0 || args.length > 0) this.write(', ');
       this.write(arraysOf(callee, type).length > 0 ? this.set(type) : 'Set[Ref]()');
     }
+    if (this.recordSets) {
+      const writesCallerArrays = (callee.elementEffects ?? []).some(({ parameter, mode }) =>
+        mode === 'write' && callee.parameters[parameter]?.type === 'record[]');
+      const extras = callee.fields.flatMap(({ name }) => {
+        const field = this.fieldName(name);
+        return [grownRecords(field), `${readableRecords(field)} union (${allocationRecords} setminus ${recordObjects(field)})`];
+      });
+      extras.push(writesCallerArrays ? entryRecords : `${entryRecords} union ${allocationRecords}`);
+      if (args.length > 0 || elementTypesOf(callee).length > 0) this.write(', ');
+      this.write(extras.join(', '));
+    }
     this.write(')');
     this.record({ kind: 'call_transfer', callee: { index }, sourceSpan: span, start, end: this.text.length });
   }
@@ -1295,7 +1311,7 @@ class Writer {
     }
   }
 
-  private automatic(line: LoopLine, loop: Loop, indent: string): void {
+  private automatic(line: Exclude<LoopLine, { kind: 'record-set' | 'record-member' }>, loop: Loop, indent: string): void {
     if (isElementLine(line)) {
       this.arrayLine(line, loop, indent);
       return;
@@ -1349,7 +1365,40 @@ class Writer {
       this.write(`${setBefore(loop.index, type)} := ${this.set(type)}\n${indent}`);
     }
     this.write(`label l_loop${loop.index}\n${indent}while (true)`);
-    for (const line of loopLines(this.fn, loop)) this.automatic(line, loop, indent);
+    for (const line of loopLines(this.fn, loop, this.recordSets)) {
+      if (line.kind === 'record-set') {
+        const field = this.fieldName(line.field);
+        const objects = recordObjects(field);
+        const grown = grownRecords(field);
+        this.line('loop_permission', loop.span, `${objects} subset ${grown}`, 0, indent);
+        const writers = line.written ? this.recordWriters(line.field, 'o') : [];
+        const unchanged = writers.length > 0 ? ` && !(${writers.join(' || ')})` : '';
+        for (const cell of this.parts(line.field)) {
+          this.line('loop_permission', loop.span,
+            `forall o: Ref :: {o.${cell}} o in ${grown} ==> acc(o.${cell})`, 0, indent);
+          this.line('loop_frame', loop.span,
+            `forall o: Ref :: {o.${cell}} o in ${objects}${unchanged} ==> o.${cell} == old[l_loop${loop.index}](o.${cell})`, 0, indent);
+        }
+      } else if (line.kind === 'record-member') {
+        const name = viperName(line.variable);
+        this.line('loop_permission', loop.span, `${name} != null`, 0, indent);
+        for (const field of line.variable.fields ?? []) {
+          this.line('loop_permission', loop.span, `${name} in ${grownRecords(this.fieldName(field))}`, 0, indent);
+        }
+      } else {
+        this.automatic(line, loop, indent);
+        if (this.recordSets && line.kind === 'element-permission' && line.type === 'record') {
+          for (const root of this.fn.parameters.filter(({ type }) => type === 'record[]')) {
+            const name = viperName(root);
+            this.line('loop_permission', loop.span, recordArrayMembership(name, entryRecords), 0, indent);
+            this.line('loop_permission', loop.span, nonNullElements(name), 0, indent);
+            for (const field of root.fields ?? []) {
+              this.line('loop_permission', loop.span, recordArrayMembership(name, recordObjects(this.fieldName(field))), 0, indent);
+            }
+          }
+        }
+      }
+    }
     // A counter has its key, or it is below 0, where no access is allowed (M6 design "Indexes").
     for (const variable of this.counters?.changedBy(loop) ?? []) {
       this.usesNumber = true;
@@ -1396,7 +1445,13 @@ class Writer {
     const set = new Set(fields.map((field) => field.name));
     const modeled = this.fn.fields.filter((field) => set.has(field.name));
     this.write(`${name} := ${newRef(modeled.flatMap((field) => this.parts(field.name)))}`);
-    if (this.recordSets) this.write(`\n${indent}${allocationRecords} := ${allocationRecords} union Set(${name})`);
+    if (this.recordSets) {
+      this.write(`\n${indent}${allocationRecords} := ${allocationRecords} union Set(${name})`);
+      for (const { name: field } of modeled) {
+        const grown = grownRecords(this.fieldName(field));
+        this.write(`\n${indent}${grown} := ${grown} union Set(${name})`);
+      }
+    }
     // The writes that fill a new object have no check.
     for (const field of fields) {
       this.write(`\n${indent}`);
@@ -1839,7 +1894,10 @@ function requireRecordSets(out: Writer): void {
   for (const parameter of fn.parameters) {
     const root = viperName(parameter);
     if (parameter.type === 'record') out.write(`\n  requires ${root} in ${entryRecords}`);
-    if (parameter.type === 'record[]') out.write(`\n  requires ${recordArrayMembership(root, entryRecords)}`);
+    if (parameter.type === 'record[]') {
+      out.write(`\n  requires ${recordArrayMembership(root, entryRecords)}`);
+      out.write(`\n  requires ${nonNullElements(root)}`);
+    }
   }
   for (const { name } of fn.fields) {
     const field = out.fieldName(name);
@@ -1868,6 +1926,7 @@ function returnRecordSets(out: Writer): void {
   for (const root of out.fn.parameters.filter(({ type }) => type === 'record[]')) {
     const name = viperName(root);
     out.write(`\n  ensures ${recordArrayMembership(name, entryRecords)}`);
+    out.write(`\n  ensures ${nonNullElements(name)}`);
     for (const field of root.fields ?? []) {
       out.write(`\n  ensures ${recordArrayMembership(name, recordObjects(out.fieldName(field)))}`);
     }
@@ -2106,9 +2165,18 @@ export function emitProgram(
     out.from(fn.span, local.kind === 'temporary' ? 'temporary' : 'declaration');
     for (const declaration of out.declarations(local)) out.write(`  var ${declaration}\n`);
   }
-  if (usesRecordSets(fn)) out.write(`  var ${allocationRecords}: Set[Ref]\n`);
+  if (out.recordSets) {
+    out.write(`  var ${allocationRecords}: Set[Ref]\n`);
+    for (const { name } of fn.fields) out.write(`  var ${grownRecords(out.fieldName(name))}: Set[Ref]\n`);
+  }
   out.assignEntries('  ');
-  if (usesRecordSets(fn)) out.write(`  ${allocationRecords} := Set[Ref]()\n`);
+  if (out.recordSets) {
+    out.write(`  ${allocationRecords} := Set[Ref]()\n`);
+    for (const { name } of fn.fields) {
+      const field = out.fieldName(name);
+      out.write(`  ${grownRecords(field)} := ${recordObjects(field)}\n`);
+    }
+  }
   out.growingSets(body, '  ');
   if (fn.parameters.some(({ type }) => isArray(type))) out.counters = countersOf(fn, body);
   out.statements(body, '  ');

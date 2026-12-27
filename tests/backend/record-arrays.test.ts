@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { judgeProof } from '../../src/silver/obligations.ts';
+import { lowerControl } from '../unit/fixtures/controlled.ts';
 import { lower } from '../unit/fixtures/lowered.ts';
 import { run, together } from './fixtures/together.ts';
 import { temporaryFolder } from './helpers/tools.ts';
@@ -52,4 +53,47 @@ test('an array parameter may store an entry record but cannot expose a new recor
   assert.deepEqual(judged.unmatched, []);
   assert.deepEqual(judged.obligations.flatMap(({ kind, state }, i) => state === 'REJECTED' ? [[obligations[i]!.member, kind]] : []),
     [['m_created', 'record_escape']]);
+});
+
+test('a modular call borrows the record-set form for an ordinary record callee', LIMIT, async () => {
+  const programs = await lowerControl(`
+type Cell = { value: bigint };
+export function step(p: Cell): bigint { return p.value; }
+export function allowed(a: [Cell]): bigint { const c = a[0]; return step(c); }
+export function refused(a: [Cell]): bigint { const c = a[0]; return step(c); }
+`, [
+    { symbol: 'step', effects: ['r p.value'], ensures: ['result === p.value'] },
+    { symbol: 'allowed', effects: ['r a.[].value'] },
+    { symbol: 'refused', effects: ['r a.[]'] },
+  ], { recordArrays: true });
+  const { text, obligations } = together(programs);
+  const result = await run(folder, 'record-array-call', text);
+  assert.equal(result.outcome, 'verification_failure', JSON.stringify(result.result));
+  const judged = judgeProof(obligations, result);
+  assert.deepEqual(judged.unmatched, []);
+  assert.deepEqual(judged.obligations.flatMap(({ kind, state }, i) => state === 'REJECTED'
+    ? [[obligations[i]!.member, kind]] : []), [['m_refused', 'call_effect']], JSON.stringify(result.result?.errors));
+});
+
+test('a loop carries permission for a record reached through an array', LIMIT, async () => {
+  const names = ['allowed', 'refused'];
+  const programs = await lowerControl(`
+type Cell = { value: bigint };
+${names.map((name) => `export function ${name}(a: [Cell], once: boolean): bigint {
+  const c = a[0];
+  let go = once;
+  while (go) { c.value = 1n; go = false; }
+  return c.value;
+}`).join('\n')}
+`, [
+    { symbol: 'allowed', effects: ['w a.[].value'], invariants: [['true']] },
+    { symbol: 'refused', effects: ['r a.[].value'], invariants: [['true']] },
+  ], { recordArrays: true });
+  const { text, obligations } = together(programs);
+  const result = await run(folder, 'record-array-loop', text);
+  assert.equal(result.outcome, 'verification_failure', JSON.stringify(result.result));
+  const judged = judgeProof(obligations, result);
+  assert.deepEqual(judged.unmatched, []);
+  assert.deepEqual(judged.obligations.flatMap(({ kind, state }, i) => state === 'REJECTED'
+    ? [[obligations[i]!.member, kind]] : []), [['m_refused', 'write_effect']]);
 });

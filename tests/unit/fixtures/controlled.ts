@@ -8,7 +8,7 @@ import type { CallExpression } from 'typescript/ast';
 import { callsOf } from '../../../src/frontend/calls.ts';
 import { checkClauses, parseClauses, type Clause, type TargetContract } from '../../../src/frontend/contracts.ts';
 import { openProject, type ProjectTarget } from '../../../src/frontend/project.ts';
-import { checkFunction, type CalleeEntry, type FunctionCheck } from '../../../src/frontend/subset.ts';
+import { checkFunction, type CalleeEntry, type Extensions, type FunctionCheck } from '../../../src/frontend/subset.ts';
 import type { FunctionIr } from '../../../src/lower/ir.ts';
 import { lowerFunction, type Callee } from '../../../src/lower/lower.ts';
 import { clauseSpan } from './lowered.ts';
@@ -32,17 +32,17 @@ export interface Controlled {
 }
 
 /** The typed form of each function, in the order of `contracts`. A callee stands before its callers. */
-export async function lowerControl(source: string | Record<string, string>, contracts: Controlled[]): Promise<FunctionIr[]> {
+export async function lowerControl(source: string | Record<string, string>, contracts: Controlled[], extensions: Extensions = {}): Promise<FunctionIr[]> {
   const files = typeof source === 'string' ? { 'a.ts': source } : source;
   const targets = contracts.map((contract) => ({ ...contract, file: contract.file ?? 'a.ts' }));
   const full = targets.map((one, i): TargetContract => {
     const clauses = (list: string, texts: string[]): Clause[] => texts.map((text, n) =>
       ({ id: `${list}[${n}]`, text, span: clauseSpan(`${i}.${one.symbol}`, `${list}[${n}]`) }));
     const effects = (one.effects ?? []).map((text) => {
-      const [mode, root, field] = text.split(/[ .]/) as [string, string, string];
+      const [mode, root, field, elementField] = text.split(/[ .]/) as [string, string, string, string?];
       const access = mode === 'w' ? 'write' as const : 'read' as const;
       // `r a.[]` is an effect on the elements of a.
-      return field === '[]' ? { root, elements: true as const, mode: access } : { root, field, mode: access };
+      return field === '[]' ? { root, elements: true as const, ...(elementField && { field: elementField }), mode: access } : { root, field, mode: access };
     });
     return {
       file: one.file, symbol: one.symbol,
@@ -88,7 +88,7 @@ export async function lowerControl(source: string | Record<string, string>, cont
         }
         lowered.push(await project.analyze(async () => {
           const { node, checker } = target;
-          const read = async () => checkFunction(node.getSourceFile(), node, checker, contract, target, entries, { arrays: true });
+          const read = async () => checkFunction(node.getSourceFile(), node, checker, contract, target, entries, { arrays: true, ...extensions });
           // A first reading finds the loops, whose positions the entries of the contract then get.
           const { loops } = await read();
           if (contract.invariants.length !== loops.length) throw new TypeError(`${one.symbol} has ${loops.length} loops`);
