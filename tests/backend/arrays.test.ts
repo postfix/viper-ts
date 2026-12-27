@@ -419,3 +419,20 @@ export function bad(): string { const a: string[] = ["x", "z"]; return a[0]!; }
   }
   assert.deepEqual(await rejected('literal-domain-allocation', programs, 'kind'), ['m_bad declared_type']);
 });
+
+test('a call proves the callee’s literal array element domain before transferring permissions', LIMIT, async () => {
+  const programs = await lowerControl(`
+export function step(a: [string]): string { return a[0]; }
+export function good(a: [string]): string { return step(a); }
+export function bad(a: [string]): string { return step(a); }
+`, [
+    { symbol: 'step', effects: ['r a.[]'], ensures: ['result === "x"'] },
+    { symbol: 'good', effects: ['r a.[]'], ensures: ['result === "x"'] },
+    { symbol: 'bad', effects: ['r a.[]'] },
+  ]);
+  const [step, good, bad] = programs;
+  step!.parameters[0]!.literals = ['0078'];
+  good!.parameters[0]!.literals = ['0078'];
+  bad!.parameters[0]!.literals = ['0078', '0079'];
+  assert.deepEqual(await rejected('literal-domain-call', programs, 'kind'), ['m_bad call_requires']);
+});

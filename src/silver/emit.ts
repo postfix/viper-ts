@@ -541,8 +541,7 @@ class Writer {
   }
 
   // The literal domain holds of every index inside the array.
-  elementDomainOf(variable: Variable): string {
-    const array = viperName(variable);
+  elementDomainOf(variable: Variable, array = viperName(variable)): string {
     const slot = `js_slot(${array}, k)`;
     const cell = `${slot}.${elementField(typeOfElements(variable.type))}`;
     return `(forall k: Int :: {${slot}} 0 <= k && k < js_length(${array}) ==> ${this.domain(cell, variable.literals)})`;
@@ -1008,8 +1007,13 @@ class Writer {
       const { roots, made } = this.elementAccess(argument.variable, effect.mode);
       this.accessCheck(roots, made, { kind: 'call_effect', callee: { index, id: effect.id }, sourceSpan: argument.span }, indent);
     }
-    for (const [i, { type, literals, nullable }] of callee.parameters.entries()) {
+    for (const [i, parameter] of callee.parameters.entries()) {
+      const { type, literals, nullable } = parameter;
       if (!literals && !nullable) continue;
+      if (isArray(type)) {
+        inDomain(this.elementDomainOf(parameter, this.atom(args[i]!)), `domain[${i}]`);
+        continue;
+      }
       const [tag, value] = isTagged(type) ? this.pair(args[i]!, type) : [undefined, this.atom(args[i]!)];
       inDomain(this.domain(value, literals, nullable, tag), `domain[${i}]`);
     }
@@ -1723,10 +1727,8 @@ function requires(out: Writer, bounded: boolean): void {
   }
   for (const parameter of out.fn.parameters) {
     if (!parameter.literals && !parameter.nullable) continue;
-    const array = isArray(parameter.type);
-    if (array && !elementTypesOf(out.fn).includes(elementOf(parameter.type as ArrayKind))) continue;
     out.from(out.fn.span, 'requires');
-    out.write(`\n  requires ${array ? out.elementDomainOf(parameter) : out.domainOf(parameter)}`);
+    out.write(`\n  requires ${isArray(parameter.type) ? out.elementDomainOf(parameter) : out.domainOf(parameter)}`);
   }
   for (const effect of layout(out.fn).effects) {
     const { literals, nullable } = out.fn.fields[fieldIndex(out.fn, effect.field)]!;

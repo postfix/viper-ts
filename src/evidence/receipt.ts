@@ -1099,7 +1099,7 @@ function loopsAndCallsProblem({ claim, obligations }: TargetResult, targets: Tar
 function domainsOf({ inputDomain, effects }: Claim): string[] {
   return [
     ...inputDomain.flatMap((parameter, i) =>
-      (parameter.type !== "record" && parameter.type !== "array" && (parameter.literals || parameter.nullable) ? [`domain[${i}]`] : [])),
+      (parameter.type !== "record" && (parameter.literals || parameter.nullable) ? [`domain[${i}]`] : [])),
     ...effects.flatMap(({ root, field }) => {
       const i = inputDomain.findIndex(({ name }) => name === root);
       const parameter = inputDomain[i];

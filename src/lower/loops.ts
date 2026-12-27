@@ -375,6 +375,9 @@ export function elementTypesOf(fn: FunctionIr): ValueType[] {
   let found = typesOfArrays.get(fn);
   if (found) return found;
   const types = new Set((fn.elementEffects ?? []).map(({ parameter }) => elementOf(fn.parameters[parameter]!.type as ArrayKind)));
+  for (const parameter of fn.parameters) {
+    if (isArray(parameter.type) && parameter.literals) types.add(elementOf(parameter.type));
+  }
   for (const type of allocatedTypes(fn.body)) types.add(type);
   visit(fn.body, (node) => {
     if (node.kind === 'element' || node.kind === 'write-element') {
