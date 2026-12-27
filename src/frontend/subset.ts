@@ -1275,7 +1275,8 @@ function checkUpdate(
   let type: ExpressionType | undefined;
   if (element) {
     type = checkElementTarget(walk, element, scope, depth);
-    if (type && type !== 'bigint' && type !== 'number') {
+    const base = type && baseOf(type);
+    if (type && base !== 'bigint' && base !== 'number') {
       return walk.rejectType(expression, `${token} on an element needs a bigint or a number, not ${aOrNone(kindOf(type))}${words(kindOf(type))}`);
     }
     useOn(walk, 'write-element', type, at);

@@ -460,3 +460,14 @@ export function outside(a: [bigint | null]): bigint { return 0n; }
   ], { taggedArrays: true });
   assert.deepEqual(await rejected('nullable-element-clause', programs, 'kind'), ['m_outside contract_index']);
 });
+
+test('a nullable numeric element update proves its input tag and writes the base value', LIMIT, async () => {
+  const programs = await lower(`
+export function good(a: [bigint | null]): bigint { a[0]! += 1n; return a[0]!; }
+export function bad(a: [bigint | null]): bigint { a[0]! += 1n; return a[0]!; }
+`, [
+    { symbol: 'good', effects: ['w a.[]'], requires: ['a[0] !== null'], ensures: ['result === old(a[0]) + 1n'] },
+    { symbol: 'bad', effects: ['w a.[]'] },
+  ], { taggedArrays: true });
+  assert.deepEqual(await rejected('nullable-element-update', programs, 'kind'), ['m_bad narrowing']);
+});
