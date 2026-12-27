@@ -7,7 +7,7 @@ import type { Parameter, ValueType } from "../frontend/subset.ts";
 import { loadSchema, stableStringify } from "../json.ts";
 import type { ToolchainUsed } from "../toolchain.ts";
 import { isNullish, MAX_RECORD_FIELDS, MAX_RECORD_PARAMETERS, type Value, stringOf, type Nullish } from "../values.ts";
-import { checkInput, fromFile, heapText, isTooLarge, type FileInput, type HeapObject, type InputObject, elementTypesOf, followsFrom } from "./input.ts";
+import { checkInput, fromFile, heapText, isTooLarge, type FileInput, type HeapObject, type InputObject, elementDomainsOf, followsFrom } from "./input.ts";
 import type { FalseClause, TraceReport } from "./trace.ts";
 
 export type Status = "PROVED" | "VIOLATION" | "NOT_PROVED" | "INCONCLUSIVE" | "UNSUPPORTED" | "INPUT_ERROR" | "TOOL_ERROR";
@@ -882,7 +882,7 @@ function heapProblem({ claim, replay }: TargetResult): string | null {
   // By name, the types that a field that can be `null` or `undefined` can have.
   const domains = new Map(claim!.inputDomain.flatMap((parameter) => (parameter.type === "record" ? parameter.fields : []))
     .flatMap(({ name, type, nullable }): [string, readonly string[]][] => (nullable ? [[name, [type, ...nullable]]] : [])));
-  const elements = elementTypesOf(witness, claim!.inputDomain);
+  const elements = elementDomainsOf(witness, claim!.inputDomain);
   // By object, the property names that the accesses write.
   const written = new Map(objects.map(({ id }) => [id, new Set<string>()]));
   const entry = new Map(objects.map((object) => [object.id, object]));
@@ -897,8 +897,8 @@ function heapProblem({ claim, replay }: TargetResult): string | null {
     const after = heap[n]!;
     if (after.id !== before.id) return false;
     if (before.elements) {
-      const type = elements.get(before.id);
-      return "length" in after && type !== undefined && followsFrom(before, after, type, written.get(before.id)!);
+      const domain = elements.get(before.id);
+      return "length" in after && domain !== undefined && followsFrom(before, after, domain, written.get(before.id)!);
     }
     const { fields } = before;
     const names = Object.keys(fields);

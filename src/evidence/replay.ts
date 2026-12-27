@@ -17,7 +17,7 @@ import { argumentsOf, clauseValue, falseAt, isDivisionByZero, isNegativeExponent
 import { PADDING } from "../frontend/precheck.ts";
 import { watched, type ProjectTarget } from "../frontend/project.ts";
 import { sha256 } from "../hash.ts";
-import { canonicalInput, elementTypesOf, followsFrom, heapText, inputText, isTooLarge, toFile, type FileInput, type Input, type Reference } from "./input.ts";
+import { canonicalInput, elementDomainsOf, followsFrom, heapText, inputText, isTooLarge, toFile, type FileInput, type Input, type Reference } from "./input.ts";
 import { portableMessage } from "../terminal.ts";
 import type { FunctionIr, Statement } from "../lower/ir.ts";
 import type { Effects, Outcome, ReplayModules, ReplayRequest, ReplayResult } from "./container.ts";
@@ -379,7 +379,8 @@ function completeEffects(fn: FunctionIr, input: Input, { heap, accesses, agree }
   // The harness prints the objects in the order of the input.
   if (heap.length !== objects.length || heapText(heap) > MAX_HEAP_TEXT) return false;
   const byName = new Map(fn.fields.map((field) => [field.name, field]));
-  const elements = elementTypesOf(input, fn.parameters.map(({ type }) => (isArray(type) ? { type, element: elementOf(type) } : { type })));
+  const elements = elementDomainsOf(input, fn.parameters.map(({ type, nullable, literals }) => (isArray(type)
+    ? { element: elementOf(type), ...(nullable && { nullable }), ...(literals && { literals }) } : {})));
   return heap.every((after, n) => {
     const before = objects[n]!;
     if (after.id !== before.id) return false;

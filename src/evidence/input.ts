@@ -2,6 +2,7 @@
 // "Inputs"). It imports nothing that loads the typescript package.
 import { isDeepStrictEqual } from "node:util";
 import { stableStringify } from "../json.ts";
+import type { ArrayType } from "../frontend/records.ts";
 import type { Parameter } from "../frontend/subset.ts";
 import type { Nullish, Value, ValueType } from "../values.ts";
 
@@ -28,6 +29,12 @@ export const canonicalInput = (input: Input): string => stableStringify(toFile(i
 // What the objects of one parameter are: a record, or an array of one element type.
 const representation = (parameter: Parameter) => (parameter.type === "array" ? `${parameter.element}[]` : parameter.type);
 
+// A value outside a declared domain is no input of the target.
+const outside = (value: Value, literals?: readonly string[]) =>
+  literals !== undefined && value.type === "string" && !literals.includes(value.value);
+
+type ElementDomain = Pick<ArrayType, "element" | "literals" | "nullable">;
+
 // null, or what is wrong: the number and types of the arguments, the IDs, that each reference and each object is
 // used, that two arguments with one object have one representation, and the exact fields of each record and the
 // elements of each array with their types. The sizes are checked apart, see isTooLarge.
@@ -37,9 +44,6 @@ export function checkInput(input: Input, parameters: readonly Parameter[]): stri
   const wrong = parameters.find((parameter, i) => values[i]!.type !== (parameter.type === "array" ? "record" : parameter.type) &&
     !(parameter.type !== "array" && "nullable" in parameter && parameter.nullable?.includes(values[i]!.type as Nullish)));
   if (wrong) return `needs a ${wrong.type} for ${wrong.name}`;
-  // A value outside a declared domain is no input of the target.
-  const outside = (value: Value, literals?: readonly string[]) =>
-    literals !== undefined && value.type === "string" && !literals.includes(value.value);
   const stray = parameters.find((parameter, i) => "literals" in parameter && outside(values[i] as Value, parameter.literals));
   if (stray) return `needs one of the strings of its type for ${stray.name}`;
   if (objects.some(({ id }, n) => id !== `o${n}`)) return "needs objects with the IDs o0, o1 and so on, in this order";
@@ -115,25 +119,33 @@ export function checkInput(input: Input, parameters: readonly Parameter[]): stri
  * as a property name: the values have the type, each index that changed was written, and only a write at or behind the
  * end makes an array longer, to just behind it.
  */
-export function followsFrom(before: ElementObject, after: ElementHeap, type: ValueType, written: ReadonlySet<string>): boolean {
+export function followsFrom(before: ElementObject, after: ElementHeap, domain: ElementDomain, written: ReadonlySet<string>): boolean {
+  const { element, nullable, literals } = domain;
   const { length, elements } = after;
   const was = before.elements.length;
   if (length < was || (length > was && !written.has(String(length - 1)))) return false;
   const indexes = Object.keys(elements);
-  return indexes.every((key) => Number(key) < length && elements[key]!.type === type &&
-    (written.has(key) || isDeepStrictEqual(elements[key], before.elements[Number(key)]))) &&
+  return indexes.every((key) => {
+    const value = elements[key]!;
+    return Number(key) < length && (value.type === element || nullable?.includes(value.type as Nullish)) &&
+      !outside(value, literals) && (written.has(key) || isDeepStrictEqual(value, before.elements[Number(key)]));
+  }) &&
     // No target of the subset removes an element.
     before.elements.every((_, i) => Object.hasOwn(elements, i));
 }
 
-/** By object, the element type of the arrays of an input, as the parameters that receive them declare it. */
-export function elementTypesOf(
-  { arguments: values }: Input, parameters: readonly { type: string; element?: ValueType }[],
-): ReadonlyMap<string, ValueType> {
-  return new Map(values.flatMap((value, i): [string, ValueType][] => {
-    const element = parameters[i]?.element;
-    return value.type === "record" && element !== undefined ? [[value.ref, element]] : [];
-  }));
+/** By object, the element domain of the arrays of an input. Shared references have the same domain. */
+export function elementDomainsOf(
+  { arguments: values }: Input, parameters: readonly Partial<ElementDomain>[],
+): ReadonlyMap<string, ElementDomain> {
+  const domains = new Map<string, ElementDomain>();
+  for (const [i, value] of values.entries()) {
+    const parameter = parameters[i];
+    if (value.type !== "record" || parameter?.element === undefined) continue;
+    const { element, nullable, literals } = parameter;
+    domains.set(value.ref, { element, ...(nullable && { nullable }), ...(literals && { literals }) });
+  }
+  return domains;
 }
 
 // Design "Limits" and "Size": the text of a value and 100 bytes for it, for each reference and each object.
