@@ -96,6 +96,7 @@ for (const [name, cases] of Object.entries({ alone, writes, loops, literals, tag
       const claim = invalid.targets.find(({ target }) => target.symbol === 'literalRead')!.claim!;
       const array = claim.inputDomain[0]!;
       assert.equal(array.type, 'array');
+      assert.equal(array.element, 'string');
       claim.inputDomain[0] = { ...array, literals: ['0079', '0078'] };
       assert.match(validateReceipt(invalid)!, /array element domain is not sorted/);
       claim.inputDomain[0] = { ...array, literals: ['0078'.repeat(1001)] };

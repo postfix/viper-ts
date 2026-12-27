@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { checkSource } from "./helpers/check.ts";
 import { folder, MODULE, opened } from './helpers/project.ts';
 import { followType, readArrayType, readRecordArrayType } from '../../src/frontend/records.ts';
 import type { TypeNode } from 'typescript/ast';
@@ -46,4 +47,17 @@ test('reads record arrays and homogeneous record tuples through aliases', async 
   assert.ok('cause' in found.values, 'non-record array elements are refused');
   assert.ok('cause' in found.nested, 'nested arrays are refused');
   assert.ok('cause' in found.refusedByValueReader, 'the existing value-array reader still refuses records');
+});
+
+test('the subset carries a record array field through a local alias of an element', async () => {
+  const found = await checkSource(`
+type Cell = { value: bigint };
+export function f(a: readonly Cell[]): bigint {
+  const c = a[0]!;
+  return c.value;
+}
+`, [{ root: 'a', elements: true, field: 'value' }], {}, { arrays: true, recordArrays: true });
+  assert.deepEqual(found.rejections, []);
+  assert.deepEqual(found.parameters, [{ name: 'a', type: 'array', element: 'record', fields: [{ name: 'value', type: 'bigint' }] }]);
+  assert.deepEqual(found.fields, [{ name: 'value', type: 'bigint' }]);
 });

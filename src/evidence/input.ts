@@ -133,12 +133,12 @@ export function followsFrom(before: ElementObject, after: ElementHeap, domain: E
 
 /** By object, the element domain of the arrays of an input. Shared references have the same domain. */
 export function elementDomainsOf(
-  { arguments: values }: Input, parameters: readonly (Partial<ElementDomain> & { type: string })[],
+  { arguments: values }: Input, parameters: readonly (Omit<Partial<ElementDomain>, "element"> & { type: string; element?: ValueType | "record" })[],
 ): ReadonlyMap<string, ElementDomain> {
   const domains = new Map<string, ElementDomain>();
   for (const [i, value] of values.entries()) {
     const parameter = parameters[i];
-    if (value.type !== "record" || parameter?.element === undefined) continue;
+    if (value.type !== "record" || parameter?.element === undefined || parameter.element === "record") continue;
     const { element, nullable, literals } = parameter;
     domains.set(value.ref, { element, ...(nullable && { nullable }), ...(literals && { literals }) });
   }
