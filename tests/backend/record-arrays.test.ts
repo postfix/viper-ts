@@ -42,3 +42,31 @@ test('a record array read needs a field effect in addition to the element refere
   assert.deepEqual(judged.obligations.flatMap(({ kind, state }, i) => state === 'REJECTED' ? [[obligations[i]!.member, kind]] : []),
     [['m_refused', 'read_effect']]);
 });
+
+test('an array parameter may store an entry record but cannot expose a new record', LIMIT, async () => {
+  const names = ['existing', 'created'];
+  const programs = await lower(
+    names.map((name) => `export function ${name}(a: [bigint], p: { value: bigint }): bigint {
+      const o = { value: 5n };
+      a[0] = 0n;
+      return o.value;
+    }`).join('\n'),
+    names.map((symbol) => ({ symbol, effects: ['w a.[]'] })),
+  );
+  for (const fn of programs) {
+    const write = fn.body.find((statement) => statement.kind === 'write-element');
+    assert.ok(write?.kind === 'write-element');
+    const parameter = fn.parameters[0]!;
+    Object.assign(parameter, { type: 'record[]', fields: ['value'] });
+    write.array.type = parameter.type;
+    const variable = fn.name === 'existing' ? fn.parameters[1]! : fn.locals.find(({ name }) => name === 'o')!;
+    write.value = { kind: 'variable', variable, type: variable.type, span: write.value.span };
+  }
+  const { text, obligations } = together(programs);
+  const checked = await run(folder, 'record-array-escape', text);
+  assert.equal(checked.outcome, 'verification_failure', JSON.stringify(checked.result));
+  const judged = judgeProof(obligations, checked);
+  assert.deepEqual(judged.unmatched, []);
+  assert.deepEqual(judged.obligations.flatMap(({ kind, state }, i) => state === 'REJECTED' ? [[obligations[i]!.member, kind]] : []),
+    [['m_created', 'record_escape']]);
+});

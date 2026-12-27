@@ -34,6 +34,7 @@ const ERRORS: Record<Obligation['kind'], { error: string; reason?: string }> = {
   contract_exponent: { error: 'application.precondition' },
   narrowing: { error: 'application.precondition' },
   index_bounds: { error: 'assert.failed', reason: 'assertion.false' },
+  record_escape: { error: 'assert.failed', reason: 'assertion.false' },
   // The function that reads an element of a clause needs the index to be inside the array.
   contract_index: { error: 'application.precondition' },
   // A number variable beside a quantifier needs to be a key: whole, from 0 to 4294967295.

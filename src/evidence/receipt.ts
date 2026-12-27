@@ -102,7 +102,7 @@ export interface ClaimCallee {
 
 export type ObligationKind =
   | "postcondition" | "frame" | "permission_return" | "read_effect" | "write_effect" | "source_division" | "contract_division" | "source_exponent" | "contract_exponent" | "narrowing"
-  | "index_bounds" | "contract_index" | "contract_range" | "element_frame" | "element_return" | "translation_check"
+  | "index_bounds" | "record_escape" | "contract_index" | "contract_range" | "element_frame" | "element_return" | "translation_check"
   | "invariant_entry" | "invariant_kept" | "loop_permission_entry" | "loop_permission_kept" | "loop_frame_entry"
   | "loop_frame_kept" | "loop_index_entry" | "loop_index_kept" | "call_effect" | "call_requires" | "call_transfer"
   | "declared_type" | "declared_type_entry" | "declared_type_kept"
@@ -725,7 +725,7 @@ export const KINDS: readonly ObligationKind[] = [
   "postcondition", "frame", "permission_return", "read_effect", "write_effect", "source_division", "contract_division", "source_exponent", "contract_exponent", "narrowing", "index_bounds", "contract_index", "contract_range",
   "invariant_entry", "invariant_kept", "loop_permission_entry", "loop_permission_kept", "loop_frame_entry",
   "loop_frame_kept", "loop_index_entry", "loop_index_kept", "call_effect", "call_requires", "call_transfer", "declared_type", "declared_type_entry",
-  "declared_type_kept", "element_frame", "element_return", "translation_check",
+  "declared_type_kept", "element_frame", "element_return", "translation_check", "record_escape",
   "well_formed", "precondition_admission", "closure_member", "closure_callee",
 ];
 // What version 3 adds.

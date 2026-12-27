@@ -1044,6 +1044,16 @@ class Writer {
     const location = this.location(array, index, 'write', targetSpan, indent);
     this.from(span, 'assignment', 'source');
     const type = typeOfElements(array.type);
+    if (type === 'record') {
+      if (array.kind !== 'variable' || value.kind !== 'variable') throw new TypeError('a record array write needs named operands');
+      const root = viperName(array.variable);
+      const belongs = `${viperName(value.variable)} in ${entryRecords}`;
+      const incoming = this.fn.parameters.filter(({ type }) => type === 'record[]');
+      if (incoming.length > 0) {
+        const fresh = incoming.map((parameter) => `${root} != ${viperName(parameter)}`).join(' && ');
+        this.accessCheck([belongs], fresh, { kind: 'record_escape', sourceSpan: targetSpan }, indent);
+      }
+    }
     const tag = elementTag(type);
     const cell = `${location}.${elementField(type)}`;
     if (tag) this.tagged(cell, `${location}.${tag}`, value, type, indent);
@@ -1384,6 +1394,7 @@ class Writer {
     const set = new Set(fields.map((field) => field.name));
     const modeled = this.fn.fields.filter((field) => set.has(field.name));
     this.write(`${name} := ${newRef(modeled.flatMap((field) => this.parts(field.name)))}`);
+    if (this.recordSets) this.write(`\n${indent}${allocationRecords} := ${allocationRecords} union Set(${name})`);
     // The writes that fill a new object have no check.
     for (const field of fields) {
       this.write(`\n${indent}`);
@@ -1852,6 +1863,13 @@ function requireRecordSets(out: Writer): void {
 }
 
 function returnRecordSets(out: Writer): void {
+  for (const root of out.fn.parameters.filter(({ type }) => type === 'record[]')) {
+    const name = viperName(root);
+    out.write(`\n  ensures ${recordArrayMembership(name, entryRecords)}`);
+    for (const field of root.fields ?? []) {
+      out.write(`\n  ensures ${recordArrayMembership(name, recordObjects(out.fieldName(field)))}`);
+    }
+  }
   for (const { name } of out.fn.fields) {
     const objects = recordObjects(out.fieldName(name));
     const writers = out.recordWriters(name, 'o');
