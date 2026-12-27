@@ -1,0 +1,5 @@
+function js_ix_slot_checked(a: Ref, k: Int): Ref
+  requires !(0 > k || k >= js_length(a))
+{
+  js_slot(a, k)
+}

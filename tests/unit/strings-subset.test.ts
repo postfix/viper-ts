@@ -107,7 +107,7 @@ test('a rule outside semantics/rules.json is one of a closed type', () => {
   for (const { id, representation } of staged) {
     // Rules without a representation read no value; quantified forms use their own bound names.
     assert.ok(representation === null || id === 'forall' || id === 'exists' || representation === 'bigint' || id.endsWith(`-${representation}`)
-      || /^(literal|constant)-(null|undefined)$/.test(id) || id === 'narrow' || id.startsWith('number-is-') || id === 'array-length' || /^(read|write|initial)-element(-boolean|-number|-string)?$/.test(id), id);
+      || /^(literal|constant)-(null|undefined)$/.test(id) || id === 'narrow' || id.startsWith('number-is-') || id === 'array-length' || /^(read|write|initial)-element(-boolean|-number|-string|-tagged)?$/.test(id), id);
     const byType = representation === null ? [] : [capabilityOf(representation === 'tagged' ? 'nullish' : representation === 'array' ? 'bigint[]' : representation)!];
     const gates = [...byType, capabilityOf(id)!];
     assert.ok(gates.some((gate) => !openCapabilities().has(gate)), id);

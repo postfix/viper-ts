@@ -85,6 +85,7 @@ const QUANTIFIER_PRELUDE = readFileSync(new URL('../../semantics/quantifier.vpr'
 const MAX_ARRAY_LENGTH = 4294967295n;
 // The reads of an element in a clause, which need the index to be inside the array.
 const ELEMENT = readFileSync(new URL('../../semantics/element.vpr', import.meta.url), 'utf8');
+const TAGGED_ELEMENT = readFileSync(new URL('../../semantics/element-tagged.vpr', import.meta.url), 'utf8');
 // One file on a line, so that a new one is one new line.
 const HELPER_TEXTS = [
   semantics,
@@ -96,6 +97,7 @@ const HELPER_TEXTS = [
   REMAINDER.slice(0, AXIOM_AT),
   BUILTINS,
   ELEMENT,
+  TAGGED_ELEMENT,
   QUANTIFIER_PRELUDE,
 ];
 const HELPERS = new Map([...HELPER_TEXTS.join('').matchAll(/^function (\w+)\([^]*?^}\n/gm)].map((found) => [found[1]!, found[0]]));
@@ -1703,6 +1705,7 @@ class Writer {
         : POWER.includes(text) ? 'semantics/power.vpr'
         : BUILTINS.includes(text) ? 'semantics/builtins.vpr'
         : ELEMENT.includes(text) ? 'semantics/element.vpr'
+        : TAGGED_ELEMENT.includes(text) ? 'semantics/element-tagged.vpr'
         : text === QUANTIFIER_PRELUDE ? 'semantics/quantifier.vpr' : 'semantics/bigint.vpr');
     }
     const declared = [...this.target.fields.flatMap(({ name }) => this.parts(name)), ...elementTypesOf(this.target).flatMap(elementFields)];

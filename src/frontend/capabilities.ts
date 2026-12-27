@@ -59,6 +59,7 @@ export function capabilitiesOf(rulesUsed: readonly string[], types: readonly Typ
     : type !== 'record' && type !== 'nullish' && isTagged(type) ? [OF_TYPE[type], OF_TYPE[baseOf(type)]] : [OF_TYPE[type]])));
   const byRule = rules.filter((rule) => used.has(rule.id)).map((rule) => rule.capability);
   // Every array rule needs numeric indexes and length, even when a literal index did not use a number rule.
+  if (byRule.includes('heap.array.tagged')) byRule.push('heap.array', 'scalar.tagged');
   if (byRule.includes('heap.array')) byRule.push('scalar.number');
   return { capabilities: [...new Set([...byType, ...byRule])].sort(), byType };
 }

@@ -305,7 +305,7 @@ function parameterAssumptions(
     const length = parameter.length === undefined ? "" : ` with the length ${parameter.length}`;
     return [
       annotated(`domain[${i}]`, `${name} is an ordinary array${length}: not a proxy, a typed array or an instance of a subclass of Array. It may be the same object as another parameter`),
-      annotated(`domain[${i}].elements`, `every index below ${name}.length is an own data property of ${name} with a value of type ${parameter.element}; ${name} has no holes among them`),
+      annotated(`domain[${i}].elements`, `every index below ${name}.length is an own data property of ${name} with a value of type ${parameter.element}${one(parameter.literals)}${(parameter.nullable ?? []).map((value) => `, or ${value}`).join("")}; ${name} has no holes among them`),
       ...(written.has(key(name, ELEMENTS))
         ? [{ id: `domain[${i}].elements.writable`, text: `the elements of ${name} are writable`, source: "contracts.json", origin: "contract" as const }] : []),
     ];
@@ -1167,7 +1167,7 @@ function featuresProblem({ features, inputDomain, result, callees }: Claim, targ
   const results = [result, ...(callees ?? []).map(({ target }) => targets[target]?.claim?.result)].filter((one) => one !== undefined);
   // A base type below `| null` or `| undefined` that no field of the claim names: that of a field of a record
   // that the body makes. A claim before version 4 names no result, so there any tagged value can hide one.
-  const hidden = features.includes(version === RECEIPT_VERSION ? "initial-field-tagged" : "scalar.tagged");
+  const hidden = features.includes(version === RECEIPT_VERSION ? "initial-field-tagged" : "scalar.tagged") || features.includes("tagged-array-domain");
   return capabilitiesFit(features, inputDomain, results, hidden) ? null
     : "the capabilities in features are not those of its rules and of the types that it names";
 }

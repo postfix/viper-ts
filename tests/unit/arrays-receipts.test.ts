@@ -45,7 +45,17 @@ const alone: Record<string, Case> = {
   onOneWay: { source: one('const c = [x]; return x > 0n && c[0]! > 0n ? c[0]! : x;', 'x: bigint') },
 };
 
-for (const [name, cases] of Object.entries({ alone, writes, loops, literals })) {
+const tagged: Record<string, Case> = {
+  taggedRead: { source: '(a: [bigint | null]): bigint { return a[0]!; }',
+    requires: ['a[0] !== null'], effects: ['r a.[]'] },
+  taggedWrite: { source: '(a: [number | undefined]): number | undefined { a[0] = undefined; return a[0]; }',
+    ensures: ['result === undefined'], effects: ['w a.[]'] },
+  literalRead: { source: '(a: ["x" | "y"]): string { return a[0]; }',
+    ensures: ['result === "x" || result === "y"'], effects: ['r a.[]'] },
+  taggedLocal: { source: '(): boolean { const a: (number | undefined)[] = [undefined]; return a[0] === undefined; }' },
+};
+
+for (const [name, cases] of Object.entries({ alone, writes, loops, literals, tagged })) {
   test(`the receipt of the cases ${name} is accepted`, { timeout: 900_000 }, async () => {
     const dir = mkdtempSync(join(workspace.dir, `${name}-`));
     const project = join(dir, 'project');

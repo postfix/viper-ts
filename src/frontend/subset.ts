@@ -1117,6 +1117,7 @@ function checkArrayKind(walk: Walk, kind: ArrayKind, at: Node): void {
     }
   }
   walk.arrayKinds.add(kind);
+  if (literals || nullable) walk.used.add('tagged-array-domain', at);
 }
 
 // The declarations of a statement or of the `init` of a `for`. `node` is what a rejection points at.
@@ -1559,7 +1560,7 @@ export async function checkFunction(
         const found = await readArrayType(end, checker, known, readable, target.isLibrary ?? (async () => false));
         if ('element' in found) {
           if ((found.nullable || found.literals) && !extensions.taggedArrays) {
-            refuseType(node, { cause: 'an array of a nullable type or of a literal union is not supported' });
+            refuseType(node, { cause: `an array of a nullable type or of a literal union: ${closedMessage('heap.array.tagged')}` });
             return undefined;
           }
           if (found.literals && found.literals.length > MAX_LITERALS) {

@@ -757,12 +757,13 @@ async function checkTargetSource(run: TargetRun): Promise<Ended | Checked> {
   const target = spanned(file, symbol, found.sourceSha256, found.span);
   entry.target = target;
   if (unparsed !== undefined) return { ended: rejected(target, "UNSUPPORTED_SYNTAX", [{ message: unparsed, span: null }]) };
+  const open = options.openCapabilities ?? openCapabilities();
   const check = await project.analyze(() => checkFunction(node.getSourceFile(), node, checker, contract, found, entries,
-    { inferResult: (options.openCapabilities ?? openCapabilities()).has("function.inferred-result"),
-      functionValues: (options.openCapabilities ?? openCapabilities()).has("function.value"),
+    { inferResult: open.has("function.inferred-result"),
+      functionValues: open.has("function.value"),
       // Constants are looked up also while their gate is closed, so that the refusal can name the gate.
       constants: true,
-      arrays: (options.openCapabilities ?? openCapabilities()).has("heap.array") }));
+      arrays: open.has("heap.array"), taggedArrays: open.has("heap.array.tagged") }));
   // A callee has a signature when its parameters, result type and effects are accepted. A wrong clause or a
   // missing invariant, which are checked after its types, leave it.
   const reason = check.reasonCode as ReasonCode | null;
@@ -773,7 +774,6 @@ async function checkTargetSource(run: TargetRun): Promise<Ended | Checked> {
   const path = resolve(project.snapshot.root, file);
   const position = ({ start, end }: { start: number; end: number }) => project.snapshot.position(path, start, end);
   const rejections = check.rejections.map(({ reasonCode, message, range }) => ({ reasonCode, message, span: range && position(range) }));
-  const open: ReadonlySet<CapabilityId> = options.openCapabilities ?? openCapabilities();
   const atGate = gated(check, contract, open, position);
   // Without a written result type, the advice to write it stays beside the gate that would make it needless.
   const unwritten = open.has("function.inferred-result") ? undefined : rejections.find(({ message }) => message === UNWRITTEN);
@@ -1108,6 +1108,7 @@ async function proveTarget(
     const available = await container();
     const replayFolder = join(folder, "replay");
     await mkdir(replayFolder);
+    const functionValues = (options.openCapabilities ?? openCapabilities()).has("function.value");
     const report = await (options.replay ?? replayTarget)({
       fn: ir,
       target: found,
@@ -1115,8 +1116,8 @@ async function proveTarget(
       model,
       witness: search.input,
       userInputs,
-      modules: () => project.modulesOf(found, (options.openCapabilities ?? openCapabilities()).has("function.value")),
-      functionValues: (options.openCapabilities ?? openCapabilities()).has("function.value"),
+      modules: () => project.modulesOf(found, functionValues),
+      functionValues,
       ...(replayWitness && { recorded: replayWitness }),
       folder: replayFolder,
       analysisLimitMs: project.analysisLeftMs(),

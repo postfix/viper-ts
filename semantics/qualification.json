@@ -80,6 +80,10 @@
    "gate": "open"
   },
   {
+   "id": "heap.array.tagged",
+   "gate": "closed"
+  },
+  {
    "id": "contract.quantifier",
    "gate": "open"
   }

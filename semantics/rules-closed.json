@@ -2,6 +2,8 @@
  "schemaVersion": 1,
  "ecmascriptEdition": "2026",
  "rules": [
+  { "id": "tagged-array-domain", "syntax": null, "ecmascript": "sec-array-exotic-objects",
+    "capability": "heap.array.tagged", "representation": null, "signatures": [], "viper": null, "helper": null },
   { "id": "read-element-tagged", "syntax": null, "ecmascript": "sec-property-accessors",
     "capability": "heap.array.tagged", "representation": "array", "signatures": [], "viper": null, "helper": null },
   { "id": "write-element-tagged", "syntax": null, "ecmascript": "sec-assignment-operators",

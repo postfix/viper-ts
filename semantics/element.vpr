@@ -30,9 +30,3 @@ function js_ix_get_string(a: Ref, k: Int): JSString
 {
   js_slot(a, k).js_el_string
 }
-
-function js_ix_slot_checked(a: Ref, k: Int): Ref
-  requires !(0 > k || k >= js_length(a))
-{
-  js_slot(a, k)
-}
