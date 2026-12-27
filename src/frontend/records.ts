@@ -409,3 +409,51 @@ export async function readArrayType(
   const { type, literals, nullable } = element;
   return { element: type, ...(literals && { literals }), ...(nullable && { nullable }), ...(length !== undefined && { length }) };
 }
+
+export interface RecordArrayType { element: RecordType; /** Of a tuple. */ length?: number }
+
+/**
+ * What a followed array or tuple of records gives (M6 design "Arrays of records"). Kept separate from
+ * readArrayType so callers that have not entered the records group continue to refuse these types.
+ */
+export async function readRecordArrayType(
+  end: Extract<Followed, { kind: 'array' }>, checker: Checker, known: Known, readable: ProjectTarget['readable'],
+  isLibrary: (path: string) => Promise<boolean>, read: ReadTypes = new Map(),
+): Promise<RecordArrayType | Refused> {
+  if (!(await Promise.all(end.paths.map(isLibrary))).every(Boolean)) return { cause: 'Array and ReadonlyArray count only as those of the library' };
+  let { node } = end;
+  if (node.kind === SyntaxKind.TypeOperator) node = (node as TypeOperatorNode).type;
+  let elements: readonly TypeNode[];
+  let length: number | undefined;
+  if (node.kind === SyntaxKind.TupleType) {
+    elements = [...(node as TupleTypeNode).elements];
+    length = elements.length;
+  } else {
+    elements = [node.kind === SyntaxKind.ArrayType ? (node as ArrayTypeNode).elementType : (node as TypeReferenceNode).typeArguments![0]!];
+  }
+  const TUPLE = 'a tuple needs one or more members of one record type, none optional, a rest member or named';
+  let element: RecordType | undefined;
+  for (const part of elements) {
+    if (part.kind === SyntaxKind.OptionalType || part.kind === SyntaxKind.RestType || part.kind === SyntaxKind.NamedTupleMember) {
+      return { cause: TUPLE };
+    }
+    const found = await followType(part, checker, known, readable);
+    if (found?.kind === 'unreadable') return { path: found.path, unreadable: true };
+    if (!found) return { cause: 'array elements must be record types' };
+    if (found.kind === 'array') return { cause: 'an array of arrays is not supported' };
+    if (found.kind === 'refused') return { cause: found.cause ?? 'array elements must be record types' };
+    if (found.kind !== 'members') return { cause: 'array elements must be record types' };
+    const record = await recordOf(found, checker, known, readable, read);
+    if (!('members' in record)) return 'cause' in record ? record : { cause: 'array elements must be record types' };
+    if (element !== undefined && !sameRecordRepresentation(element, record)) return { cause: TUPLE };
+    element = record;
+  }
+  return element === undefined ? { cause: TUPLE } : { element, ...(length !== undefined && { length }) };
+}
+
+function sameRecordRepresentation(a: RecordType, b: RecordType): boolean {
+  return a === b || (a.members.size === b.members.size && [...a.members].every(([name, member]) => {
+    const other = b.members.get(name);
+    return other !== undefined && typeOf(member) === typeOf(other);
+  }));
+}
