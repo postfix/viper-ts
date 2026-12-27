@@ -25,8 +25,8 @@ const LATER = ['TYPE_ERROR', 'VACUOUS_CONTRACT'];
 const HERE = ['UNSUPPORTED', 'INPUT_ERROR'];
 const refused = heap.filter(({ expected }) => HERE.includes(expected.status) && !LATER.includes(expected.reasonCode!));
 
-test('28 refused heap cases end in these checks', () => {
-  assert.equal(refused.length, 28);
+test('29 refused heap cases end in these checks', () => {
+  assert.equal(refused.length, 29);
 });
 
 // The reason that the three checks give in the order of verify, or null, and the rules that they used, over every
@@ -39,7 +39,7 @@ async function checks(id: string): Promise<{ reasonCode: string | null; rules: s
     const bySymbol = Object.fromEntries(contracts.map((contract) => [contract.symbol, contract]));
     const rules = new Set<string>();
     for (const contract of contracts) {
-      const found = await check(project, bySymbol, contract.symbol, contract.file, new Set(), { arrays: true });
+      const found = await check(project, bySymbol, contract.symbol, contract.file, new Set(), { arrays: true, taggedArrays: true });
       for (const rule of found.rules) rules.add(rule);
       if (found.reasonCode !== null) return { reasonCode: found.reasonCode, rules: [...rules].sort() };
       if (checkEffects(contract, found.parameters, found.records).length > 0) return { reasonCode: 'INVALID_CONTRACT', rules: [] };
