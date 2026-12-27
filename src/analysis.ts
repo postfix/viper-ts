@@ -823,7 +823,7 @@ async function checkTargetSource(run: TargetRun): Promise<Ended | Checked> {
         ?? (call && { start: call.getStart(node.getSourceFile()), end: call.end });
       return own
         ? position(own)
-        : [...clauseCheck.places].find(([rule]) => capabilityOf(rule) === id)![1];
+        : [...clauseCheck.places].find(([rule]) => capabilityOf(rule) === id)?.[1] ?? found.span;
     };
     return { ended: rejected(target, reason, closed.map((id) => ({ message: closedMessage(id), span: spanOf(id) }))) };
   }
@@ -931,7 +931,7 @@ async function lowerTarget(run: TargetRun, { found, target, check, parsed, used,
       result: { type: check.returnType!, ...(check.returnNullable && { nullable: [...check.returnNullable] }) },
     }),
     assumptions: assumptionsOf(file, check.parameters, texts(contract.requires), claimEffects, closureOf(index, member), needs.capabilities.includes("scalar.string"),
-      needs.capabilities.includes("heap.array")),
+      needs.capabilities.includes("heap.array"), needs.capabilities.includes("heap.array.tagged")),
     conditionalOn: "external-callers",
     preconditions: texts(contract.requires),
     postconditions: texts(contract.ensures),
@@ -1044,7 +1044,8 @@ async function proveTarget(
   const known = usable(recorded?.witness);
   if (recorded?.precondition) save("precondition.vpr", Buffer.from(written.precondition));
   const search = await findInput(ir, known ? [known, ...userInputs] : userInputs, model, () =>
-    prove("precondition.vpr", "precondition-result.json", "precondition-log.txt", { ...precondition, text: written.precondition }));
+    prove("precondition.vpr", "precondition-result.json", "precondition-log.txt", { ...precondition, text: written.precondition }),
+    undefined, check.parameters);
   // The receipt needs a witness file for "user", and this input need not come from one.
   if (known && search.input === known) search.nonVacuity.method = "candidate";
   const replayWitness = usable(recorded?.replayWitness);
@@ -1114,6 +1115,7 @@ async function proveTarget(
       target: found,
       counterexamples: proof.counterexamples,
       model,
+      inputDomain: check.parameters,
       witness: search.input,
       userInputs,
       modules: () => project.modulesOf(found, functionValues),

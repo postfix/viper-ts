@@ -15,7 +15,7 @@ import {
 import { declaratorOf, functionValue, isDefaultExport, isValue, WRITTEN_TYPE, type FunctionNode } from './functions.ts';
 import type { SourcePosition } from '../evidence/receipt.ts';
 import { ruleFor, ruleOn, rules, updateOf, type Update } from '../lower/lower.ts';
-import { arrayOf, domainType, elementLiteralsOf, elementNullablesOf, elementOf, elementTypeOf, type ElementType, isArray, MAX_RECORD_FIELDS, MAX_RECORD_PARAMETERS, type ArrayKind, type ValueType, baseOf, isTagged, type Nullish, type ScalarType } from '../values.ts';
+import { arrayDomainsOverlap, arrayOf, domainType, elementLiteralsOf, elementNullablesOf, elementOf, elementTypeOf, type ElementType, isArray, MAX_ARRAYS, MAX_RECORD_FIELDS, MAX_RECORD_PARAMETERS, type ArrayKind, type ValueType, baseOf, isTagged, type Nullish, type ScalarType } from '../values.ts';
 import { bare, constantRules, MAX_BIGINT_LITERAL, type Constant, type ConstantUse } from './constants.ts';
 import { numberLiteralProblem } from './number-literal.ts';
 import { stringLiteralProblem } from './string-literal.ts';
@@ -130,7 +130,6 @@ export const MAX_FUNCTION_LENGTH = 262_144;
 // M4 design "Limits of one target": the record variables whose permissions one loop can have to state.
 const MAX_LOOP_RECORDS = 256;
 // M6 design "Limits of one target": the array parameters and variables of one function.
-const MAX_ARRAYS = 16;
 const MAX_LITERAL_ELEMENTS = 32;
 export const MAX_ELEMENT_ACCESSES = 200;
 export const TOO_MANY_ACCESSES = `more than ${MAX_ELEMENT_ACCESSES} element accesses in the body and the clauses`;
@@ -1106,18 +1105,14 @@ function checkArrayKind(walk: Walk, kind: ArrayKind, at: Node): void {
   if (walk.arrayKinds.has(kind)) return;
   const literals = elementLiteralsOf(kind);
   const nullable = elementNullablesOf(kind);
-  for (const other of walk.arrayKinds) {
-    const previous = elementLiteralsOf(other);
-    const absent = elementNullablesOf(other);
-    const commonValue = elementOf(kind) === elementOf(other) &&
-      (!literals || !previous || literals.some((literal) => previous.includes(literal)));
-    if (commonValue || nullable?.some((value) => absent?.includes(value))) {
-      walk.rejectType(at, 'arrays with overlapping element domains must have the same element type');
-      break;
-    }
+  if ([...walk.arrayKinds].some((other) => arrayDomainsOverlap(kind, other))) {
+    walk.rejectType(at, 'arrays with overlapping element domains must have the same element type');
   }
   walk.arrayKinds.add(kind);
-  if (literals || nullable) walk.used.add('tagged-array-domain', at);
+  if (literals || nullable) {
+    walk.used.add('tagged-array-domain', at);
+    walk.typed('nullish', at);
+  }
 }
 
 // The declarations of a statement or of the `init` of a `for`. `node` is what a rejection points at.

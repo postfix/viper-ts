@@ -128,7 +128,10 @@ export function modelParameters(fn: FunctionIr): ModelParameter[] {
   const allowed = new Set(effects.map(({ parameter, field }) => `${parameter} ${field}`));
   return fn.parameters.map((parameter): ModelParameter => {
     const name = viperName(parameter);
-    if (isArray(parameter.type)) return { name, type: parameter.type, length: lengthName(parameter.index) };
+    if (isArray(parameter.type)) {
+      return { name, type: parameter.type, length: lengthName(parameter.index),
+        ...(parameter.length !== undefined && { tupleLength: parameter.length }) };
+    }
     if (parameter.type !== 'record') return { name, type: parameter.type as ScalarType };
     const fields = (parameter.fields ?? []).map((field) => {
       const n = index.get(field)!;

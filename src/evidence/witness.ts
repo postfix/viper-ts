@@ -692,6 +692,7 @@ export async function findInput(
   model: readonly ModelParameter[],
   runPrecondition: () => Promise<ProgramRun>,
   limit = WORK_BUDGET,
+  inputDomain?: readonly Parameter[],
 ): Promise<InputSearch> {
   let tried = 0;
   let candidatesCut = false;
@@ -736,7 +737,10 @@ export async function findInput(
   const precondition = await runPrecondition();
   const read = readPrecondition(precondition);
   if (read.kind === "not_shown") {
-    const suggested = read.counterexamples.flatMap((counterexample) => readCounterexample(counterexample, model) ?? []);
+    const suggested = read.counterexamples.flatMap((counterexample) => {
+      const input = readCounterexample(counterexample, model);
+      return input !== null && (!inputDomain || checkInput(input, inputDomain) === null) ? [input] : [];
+    });
     const input = await first(suggested, () => problems.push("Silicon's input needs more evaluation work than the limit of one target"));
     if (input) return { ...found("silicon", input), precondition };
   }

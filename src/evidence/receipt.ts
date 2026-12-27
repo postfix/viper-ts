@@ -6,7 +6,7 @@ import { fileListDigest, sha256 } from "../hash.ts";
 import type { Parameter, ValueType } from "../frontend/subset.ts";
 import { loadSchema, stableStringify } from "../json.ts";
 import type { ToolchainUsed } from "../toolchain.ts";
-import { isNullish, MAX_RECORD_FIELDS, MAX_RECORD_PARAMETERS, type Value, stringOf, type Nullish } from "../values.ts";
+import { arrayDomainsOverlap, arrayOf, type ArrayKind, elementTypeOf, isNullish, MAX_ARRAYS, MAX_RECORD_FIELDS, MAX_RECORD_PARAMETERS, type Value, stringOf, type Nullish } from "../values.ts";
 import { checkInput, fromFile, heapText, isTooLarge, type FileInput, type HeapObject, type InputObject, elementDomainsOf, followsFrom } from "./input.ts";
 import type { FalseClause, TraceReport } from "./trace.ts";
 
@@ -263,6 +263,7 @@ const TRUSTED_STRINGS = "The same holds for the meaning of semantics/string.vpr 
 const ELEMENTS = "[]";
 
 // Added to trusted-tools for a target with an array (M6 design "Receipt and `reproduce`"), behind that of math.vpr.
+const TRUSTED_TAGGED_ARRAYS = "Tagged array element contracts use the bounds-checked slot function in semantics/element-tagged.vpr.";
 const TRUSTED_ARRAYS = "The same holds for the meaning of semantics/array.vpr, semantics/element.vpr and semantics/index.vpr, with the facts that relate array keys to numbers, and for the methods js_init_array_*, which give a new array its length and one permission for each element";
 
 // Added to trusted-tools for a target with a quantifier, its own or in a callee, behind that of the arrays.
@@ -431,7 +432,7 @@ function closureAssumptions({ loops, more = 0, imports, constants, called, math,
 // Everything that the claim of a target takes for granted.
 export function assumptionsOf(
   file: string, domain: Claim["inputDomain"], preconditions: Clause[], effects: Claim["effects"] = [],
-  closure: Closure = { loops: [], imports: false }, strings = false, arrays = false,
+  closure: Closure = { loops: [], imports: false }, strings = false, arrays = false, taggedArrays = false,
 ): Assumption[] {
   const records = domain.some(({ type }) => type === "record");
   const written = new Set(effects.flatMap(({ root, field, elements, mode }) => (mode === "write" ? [key(root, elements ? ELEMENTS : field!)] : [])));
@@ -443,6 +444,7 @@ export function assumptionsOf(
   ];
   if (closure.number || closure.object) trusted.push(TRUSTED_BUILTINS);
   if (arrays) trusted.push(TRUSTED_ARRAYS);
+  if (taggedArrays) trusted.push(TRUSTED_TAGGED_ARRAYS);
   // Keep the quantified semantics after the array assumptions, as the Silver prelude depends on both.
   if (closure.quantifiers) trusted.push(TRUSTED_QUANTIFIERS);
   // What no other code may change, beside the records.
@@ -731,25 +733,29 @@ export const ADDED_KINDS: ReadonlySet<ObligationKind> = new Set(KINDS.slice(KIND
 // Admission is judged by the search for an input, and its failure is no rejection by Silicon.
 const refutes = ({ kind, state }: Obligation) => state === "REJECTED" && kind !== "precondition_admission";
 
+// Literal unions share the plain string field. A nullable value uses a distinct tag and payload.
+const storageOf = (parameter: Extract<Parameter, { type: "array" }>) =>
+  elementTypeOf(arrayOf(parameter.element, undefined, parameter.nullable));
+
 /**
  * Whether the element_frame and element_return obligations can be those of the claim. A method has one
  * element_frame for each element type of its array parameters that it reaches, so at least for those with an
- * effect; and one element_return for a reached type without an effect, of which there are four. Which types are
+ * effect; and one element_return for a reached storage layout without an effect. Which types are
  * reached is in the body, also through literals and callees, so `decide` has the exact numbers.
  */
 function elementLinesFit(obligations: readonly Pick<Obligation, "kind">[], claim: Claim): boolean {
   const { effects, inputDomain: domain } = claim;
   const places = new Map(domain.map((parameter) => [parameter.name, parameter] as const).reverse());
-  const given = new Set(domain.flatMap((parameter) => (parameter.type === "array" ? [parameter.element] : [])));
+  const given = new Set(domain.flatMap((parameter) => (parameter.type === "array" ? [storageOf(parameter)] : [])));
   const named = new Set(effects.flatMap(({ root, elements }) => {
     const parameter = elements ? places.get(root) : undefined;
-    return parameter?.type === "array" ? [parameter.element] : [];
+    return parameter?.type === "array" ? [storageOf(parameter)] : [];
   }));
   const count = (kind: ObligationKind) => obligations.filter((o) => o.kind === kind).length;
   const frames = count("element_frame");
   const returns = count("element_return");
   // The features are only read when there is something to allow.
-  return frames >= named.size && frames <= given.size && returns <= 4 - named.size && (returns === 0 || hasArrays(claim));
+  return frames >= named.size && frames <= given.size && returns <= (claim.features.includes("heap.array.tagged") ? 8 : 4) - named.size && (returns === 0 || hasArrays(claim));
 }
 
 /**
@@ -774,7 +780,7 @@ export function effectObligationsFit(
   const returned = effects.filter(({ root, elements }) => {
     if (!elements) return true;
     const parameter = places.get(root);
-    const type = parameter?.type === "array" ? parameter.element : root;
+    const type = parameter?.type === "array" ? storageOf(parameter) : root;
     return !sets.has(type) && sets.add(type) !== undefined;
   });
   return fits("frame", effects.filter(({ mode }) => mode === "read")) && fits("permission_return", returned);
@@ -842,10 +848,23 @@ function effectsProblem({ effects, inputDomain }: Claim): string | null {
 // Design "Inputs": the types and field names of the records, and the profile that has records.
 function domainProblem({ profile, inputDomain }: Claim): string | null {
   if (profile !== "m6" && inputDomain.some(({ type }) => type === "array")) return "a target with an array has profile m6";
+  const arrays = new Set<ArrayKind>();
+  const sorted = (values: readonly string[] = []) => values.every((value, i) => i === 0 || values[i - 1]! < value);
+  let arrayCount = 0;
   const types = new Map<string, ValueType>();
   let records = 0;
   let count = 0;
   for (const parameter of inputDomain) {
+    if (parameter.type === "array") {
+      if (++arrayCount > MAX_ARRAYS) return `inputDomain has more than ${MAX_ARRAYS} array parameters`;
+      if (!sorted(parameter.literals) || !sorted(parameter.nullable)) return "an array element domain is not sorted";
+      const array = arrayOf(parameter.element, parameter.literals, parameter.nullable);
+      if (!arrays.has(array) && [...arrays].some((other) => arrayDomainsOverlap(array, other))) {
+        return "inputDomain has overlapping array element domains with distinct representations";
+      }
+      arrays.add(array);
+      continue;
+    }
     if (parameter.type !== "record") continue;
     if (profile !== "m3" && profile !== "m4" && profile !== "m5" && profile !== "m6") return "a target with a record parameter has profile m3, m4, m5 or m6";
     if (++records > MAX_RECORD_PARAMETERS) return `inputDomain has more than ${MAX_RECORD_PARAMETERS} record parameters`;
@@ -1238,15 +1257,15 @@ function checkTarget(result: TargetResult, index: number, receipt: Receipt, dige
   }
   const wrongClosure = invariantsProblem(result) ?? calleesProblem(result, index, receipt, digestOf);
   if (wrongClosure !== null) return wrongClosure;
+  const wrongDomain = domainProblem(claim);
+  if (wrongDomain !== null) return wrongDomain;
   const closure = closureOf(index, (at) => targets[at] && { file: targets[at].target.relativePath, symbol: targets[at].target.symbol, claim: targets[at].claim });
   const assumptions = assumptionsOf(target.relativePath, claim.inputDomain, claim.preconditions, claim.effects, closure,
-    hasStrings(claim), hasArrays(claim));
+    hasStrings(claim), hasArrays(claim), claim.features.includes("heap.array.tagged"));
   if (!isDeepStrictEqual(claim.assumptions, assumptions)) {
     return "the assumptions are not those of the claim";
   }
   if (claim.features.some((feature, i) => i > 0 && feature <= claim.features[i - 1]!)) return "features are not sorted, or one is listed twice";
-  const wrongDomain = domainProblem(claim);
-  if (wrongDomain !== null) return wrongDomain;
   const wrongEffects = effectsProblem(claim);
   if (wrongEffects !== null) return wrongEffects;
   const wrongConstants = constantsProblem(claim);

@@ -247,3 +247,17 @@ test('tagged array candidates use each declared domain and share only equal doma
   assert.ok(all.some(({ arguments: [a, , c] }) => a?.type === 'record' && c?.type === 'record' && a.ref === c.ref));
   assert.ok(all.some(({ objects }) => objects.some(({ elements }) => elements?.[0]?.type === 'null')));
 });
+
+test('a model fills a literal-domain array only with admitted values and refuses incompatible reference views', () => {
+  const first = { name: 'a', type: 'string:0078[]', length: 'len_a' } as const;
+  const same = { name: 'b', type: 'string:0078[]', length: 'len_b' } as const;
+  const model = { a: '$Ref!val!0', b: '$Ref!val!0', len_a: '1', len_b: '1' };
+  assert.deepEqual(readCounterexample(model, [first, same]), {
+    arguments: [ref('o0'), ref('o0')], objects: [{ id: 'o0', elements: [{ type: 'string', value: '0078' }] }],
+  });
+  assert.equal(readCounterexample(model, [first, { ...same, type: 'string:0079[]' }]), null);
+  assert.equal(readCounterexample(model, [{ ...first, tupleLength: 2 }, same]), null);
+  assert.equal(readCounterexample(model, [
+    { ...first, type: 'bigint|null[]' }, { ...same, type: 'bigint|undefined[]' },
+  ]), null);
+});

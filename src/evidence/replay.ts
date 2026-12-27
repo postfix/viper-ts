@@ -17,8 +17,9 @@ import { argumentsOf, clauseValue, falseAt, isDivisionByZero, isNegativeExponent
 import { PADDING } from "../frontend/precheck.ts";
 import { watched, type ProjectTarget } from "../frontend/project.ts";
 import { sha256 } from "../hash.ts";
-import { canonicalInput, elementDomainsOf, followsFrom, heapText, inputText, isTooLarge, toFile, type FileInput, type Input, type Reference } from "./input.ts";
+import { canonicalInput, checkInput, elementDomainsOf, followsFrom, heapText, inputText, isTooLarge, toFile, type FileInput, type Input, type Reference } from "./input.ts";
 import { portableMessage } from "../terminal.ts";
+import type { Parameter } from "../frontend/subset.ts";
 import type { FunctionIr, Statement } from "../lower/ir.ts";
 import type { Effects, Outcome, ReplayModules, ReplayRequest, ReplayResult } from "./container.ts";
 import { traceFunction } from "./trace.ts";
@@ -241,6 +242,7 @@ export interface ReplayOptions extends CheckOptions {
   // Silicon's counterexamples from the main proof, in error order, and the parameters' Viper names.
   counterexamples: readonly Record<string, string>[];
   model: readonly ModelParameter[];
+  inputDomain?: readonly Parameter[];
   // The input of the witness search, and those of the witness file.
   witness?: Input;
   userInputs: readonly Input[];
@@ -305,11 +307,11 @@ const UNJUDGED = "Some results were not judged: checking the postconditions need
 // An input that is too long by itself is skipped. `notes` says what is missing, and `unchecked` that the limit of
 // work ended a source of inputs.
 async function inputsOf(
-  { fn, recorded, counterexamples, model, witness, userInputs, workBudget }: ReplayOptions,
+  { fn, recorded, counterexamples, model, inputDomain, witness, userInputs, workBudget }: ReplayOptions,
 ): Promise<{ inputs: Input[]; notes: string[]; unchecked: boolean }> {
   const suggested = counterexamples.flatMap((counterexample) => {
     const input = readCounterexample(counterexample, model);
-    return input ? [input] : [];
+    return input !== null && (!inputDomain || checkInput(input, inputDomain) === null) ? [input] : [];
   });
   // By the hash of each input, the work that checking it took.
   const seen = new Map<string, number>();
