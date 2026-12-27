@@ -1744,6 +1744,7 @@
         "write-element-tagged"
       ],
       "cases": [
+        "reject-tagged-array-overlap",
         "reject-heap-readonly-write"
       ],
       "tests": [

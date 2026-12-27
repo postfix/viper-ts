@@ -888,8 +888,8 @@ const PROMOTED_REPRESENTATION_GROUPS: Record<string, string[]> = {
   null: ['function-value', 'default-import', 'global-nan', 'global-infinity', 'number-max-safe-integer', 'forall', 'exists', 'tagged-array-domain'],
   bigint: ['bit-not', 'bit-and-mask', 'shift-left', 'shift-right', 'bit-and-mask-assign', 'shift-left-assign', 'shift-right-assign', 'power', 'power-assign', 'object-is-bigint'],
   number: ['bit-and-number', 'bit-or-number', 'bit-xor-number', 'bit-not-number', 'shift-left-number', 'shift-right-number', 'shift-right-unsigned-number', 'bit-and-assign-number', 'bit-or-assign-number', 'bit-xor-assign-number', 'shift-left-assign-number', 'shift-right-assign-number', 'shift-right-unsigned-assign-number', 'remainder-number', 'remainder-assign-number', 'number-is-nan', 'number-is-finite', 'number-is-integer', 'number-is-safe-integer', 'object-is-number'],
-  boolean: ['object-is-boolean'], record: ['object-is-record'], string: ['object-is-string'], tagged: ['object-is-tagged'],
-  array: ['array-length', 'equal-array', 'not-equal-array', 'conditional-array', 'declare-array', 'assign-array', 'read-element', 'read-element-boolean', 'read-element-number', 'read-element-string', 'write-element', 'write-element-boolean', 'write-element-number', 'write-element-string', 'allocate-array', 'initial-element', 'initial-element-boolean', 'initial-element-number', 'initial-element-string', 'argument-array', ...TAGGED_ARRAY_RULES.slice(1)],
+  boolean: ['object-is-boolean'], record: ['object-is-record'], string: ['object-is-string'], tagged: ['object-is-tagged', ...TAGGED_ARRAY_RULES.slice(1)],
+  array: ['array-length', 'equal-array', 'not-equal-array', 'conditional-array', 'declare-array', 'assign-array', 'read-element', 'read-element-boolean', 'read-element-number', 'read-element-string', 'write-element', 'write-element-boolean', 'write-element-number', 'write-element-string', 'allocate-array', 'initial-element', 'initial-element-boolean', 'initial-element-number', 'initial-element-string', 'argument-array'],
 };
 
 test('all rule IDs are explicitly covered, with promoted rule representation and capability expectations', () => {
