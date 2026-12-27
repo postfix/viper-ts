@@ -413,7 +413,9 @@ export async function lowerFunction(
     if (parameter.type === 'record') return { ...variable, type: parameter.type, fields: parameter.fields.map(({ name }) => name) };
     if (parameter.type === 'array') {
       const { element, literals, nullable, length } = parameter;
-      return { ...variable, type: arrayOf(element, literals, nullable), ...(literals && { literals }), ...(nullable && { nullable }), ...(length !== undefined && { length }) };
+      return { ...variable, type: arrayOf(element, literals, nullable), ...(literals && { literals }),
+        ...(nullable && { nullable }), ...(length !== undefined && { length }),
+        ...(parameter.element === 'record' && { fields: parameter.fields.map(({ name }) => name) }) };
     }
     const { type, nullable, literals } = parameter;
     return { ...variable, type: staticType(type, nullable), ...(nullable && { nullable }), ...(literals && { literals }) };
@@ -421,15 +423,19 @@ export async function lowerFunction(
   const returnType = staticType(signature.returnType, signature.returnNullable);
   const effects: Effect[] = [];
   const elementEffects: ElementEffect[] = [];
+  const elementFieldEffects: (ElementEffect & { field: string })[] = [];
   for (const [n, { root, field, elements, mode }] of (contract.effects ?? []).entries()) {
     const parameter = parameters.findIndex(({ name }) => name === root);
-    const span = contract.effectSpans?.[n]?.[elements ? 'root' : 'field'];
-    if (!span || !(elements ? field === undefined && isArray(parameters[parameter]?.type)
-      : parameters[parameter]?.fields?.includes(field!))) {
-      throw new TypeError(`cannot lower effects[${n}] on ${root}.${field ?? 'elements'}`);
-    }
-    if (elements) elementEffects.push({ id: `effects[${n}]`, parameter, mode, span });
-    else effects.push({ id: `effects[${n}]`, parameter, field: field!, mode, span });
+    const span = contract.effectSpans?.[n]?.[field === undefined ? 'root' : 'field'];
+    const type = parameters[parameter]?.type;
+    const hasField = field !== undefined && parameters[parameter]?.fields?.includes(field);
+    const admitted = elements ? field === undefined ? isArray(type) : type === 'record[]' && hasField
+      : type === 'record' && hasField;
+    if (!span || !admitted) throw new TypeError(`cannot lower effects[${n}] on ${root}.${field ?? 'elements'}`);
+    const effect = { id: `effects[${n}]`, parameter, mode, span };
+    if (!elements) effects.push({ ...effect, field: field! });
+    else if (field === undefined) elementEffects.push(effect);
+    else elementFieldEffects.push({ ...effect, field });
   }
 
   if ((fn as FunctionExpression).asteriskToken || fn.modifiers?.some((modifier) =>
@@ -875,6 +881,7 @@ export async function lowerFunction(
     fields: fields.map(({ name, type, literals, nullable }) => ({ name, type, ...(literals && { literals }), ...(nullable && { nullable }) })),
     effects,
     ...(elementEffects.length > 0 && { elementEffects }),
+    ...(elementFieldEffects.length > 0 && { elementFieldEffects }),
     callees: called,
     body,
   };

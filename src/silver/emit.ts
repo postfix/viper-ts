@@ -1231,8 +1231,10 @@ class Writer {
   private elementAccess(array: Variable, mode: 'read' | 'write'): { roots: string[]; made: string } {
     const name = viperName(array);
     const type = typeOfElements(array.type);
-    const roots = (this.fn.elementEffects ?? []).filter((effect) => mode === 'read' || effect.mode === 'write')
-      .map(({ parameter }) => this.fn.parameters[parameter]!)
+    const allowed = mode === 'read'
+      ? [...(this.fn.elementEffects ?? []), ...(this.fn.elementFieldEffects ?? [])]
+      : (this.fn.elementEffects ?? []).filter((effect) => effect.mode === 'write');
+    const roots = allowed.map(({ parameter }) => this.fn.parameters[parameter]!)
       .filter((root) => typeOfElements(root.type) === type).map((root) => `${name} == ${viperName(root)}`);
     const others = arraysOf(this.fn, type).map((parameter) => `${name} != ${viperName(parameter)}`);
     return { roots, made: others.length === 0 ? 'true' : others.join(' && ') };
@@ -2015,7 +2017,8 @@ function returned(out: Writer): void {
 // keep their values.
 function returnedElements(out: Writer): void {
   const { fn } = out;
-  const effects = fn.elementEffects ?? [];
+  const fieldReads = (fn.elementFieldEffects ?? []).map(({ id, parameter, span }) => ({ id, parameter, mode: 'read' as const, span }));
+  const effects = [...(fn.elementEffects ?? []), ...fieldReads];
   const rootOf = ({ parameter }: ElementEffect) => fn.parameters[parameter]!;
   for (const type of elementTypesOf(fn)) {
     // The one obligation of the line is that of the first effect on elements of this type.

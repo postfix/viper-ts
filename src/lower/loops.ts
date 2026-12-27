@@ -374,7 +374,7 @@ const typesOfArrays = new WeakMap<FunctionIr, ElementType[]>();
 export function elementTypesOf(fn: FunctionIr): ElementType[] {
   let found = typesOfArrays.get(fn);
   if (found) return found;
-  const types = new Set((fn.elementEffects ?? []).map(({ parameter }) => elementTypeOf(fn.parameters[parameter]!.type as ArrayKind)));
+  const types = new Set([...(fn.elementEffects ?? []), ...(fn.elementFieldEffects ?? [])].map(({ parameter }) => elementTypeOf(fn.parameters[parameter]!.type as ArrayKind)));
   for (const parameter of fn.parameters) {
     if (isArray(parameter.type) && (parameter.literals || parameter.nullable)) types.add(elementTypeOf(parameter.type));
   }

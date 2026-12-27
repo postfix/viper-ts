@@ -45,10 +45,10 @@ async function run(
       texts.map((text, n) => ({ id: `${list}[${n}]`, text, span: clauseSpan(symbol, `${list}[${n}]`) }));
     return { file: 'a.ts', symbol, requires: clauses('requires', requires), ensures: clauses('ensures', ensures),
       effects: effects.map((text) => {
-        const [mode, root, field] = text.split(/[ .]/) as [string, string, string];
+        const [mode, root, field, elementField] = text.split(/[ .]/) as [string, string, string, string?];
         const access = mode === 'w' ? 'write' as const : 'read' as const;
         // `r a.[]` is an effect on the elements of a.
-        return field === '[]' ? { root, elements: true as const, mode: access } : { root, field, mode: access };
+        return field === '[]' ? { root, elements: true as const, ...(elementField && { field: elementField }), mode: access } : { root, field, mode: access };
       }),
       effectSpans: effects.map((_, n) =>
         ({ root: clauseSpan(symbol, `effects[${n}].root`), field: clauseSpan(symbol, `effects[${n}].field`) })),
