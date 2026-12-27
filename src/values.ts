@@ -19,11 +19,11 @@ export type ScalarType = ValueType | Nullable | 'nullish';
 
 /** The static type of an array, by that of its elements (doc/viper-ts-m6-design.md). */
 type NullishDomain = Nullish | 'null,undefined';
-export type ElementType = ValueType | Nullable;
-export type ArrayKind = `${ValueType}[]` | `string:${string}[]` | `${ValueType}|${NullishDomain}[]`;
+export type ElementType = ValueType | Nullable | "record";
+export type ArrayKind = `${ValueType | "record"}[]` | `string:${string}[]` | `${ValueType}|${NullishDomain}[]`;
 export const isArray = (type: string): type is ArrayKind => type.endsWith('[]');
-export const elementOf = (type: ArrayKind): ValueType => type.slice(0, -2).split(/[:|]/, 1)[0] as ValueType;
-export const arrayOf = (element: ValueType, literals?: readonly string[], nullable?: readonly Nullish[]): ArrayKind =>
+export const elementOf = (type: ArrayKind): ValueType | "record" => type.slice(0, -2).split(/[:|]/, 1)[0] as ValueType | "record";
+export const arrayOf = (element: ValueType | "record", literals?: readonly string[], nullable?: readonly Nullish[]): ArrayKind =>
   `${domainType(element, literals, nullable)}[]` as ArrayKind;
 export const elementLiteralsOf = (type: ArrayKind): string[] | undefined =>
   type.startsWith('string:') ? type.slice('string:'.length, -2).split('|', 1)[0]!.split(',') : undefined;
@@ -31,7 +31,10 @@ export const elementNullablesOf = (type: ArrayKind): readonly Nullish[] | undefi
   const separator = type.indexOf('|');
   return separator < 0 ? undefined : type.slice(separator + 1, -2).split(',') as Nullish[];
 };
-export const elementTypeOf = (type: ArrayKind): ElementType => type.includes('|') ? `${elementOf(type)}?` : elementOf(type);
+export const elementTypeOf = (type: ArrayKind): ElementType => {
+  const element = elementOf(type);
+  return element !== "record" && type.includes('|') ? `${element}?` : element;
+};
 
 /** Two array domains can own the same nonempty storage if they share an element value. */
 export function arrayDomainsOverlap(left: ArrayKind, right: ArrayKind): boolean {

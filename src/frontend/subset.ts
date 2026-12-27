@@ -212,7 +212,7 @@ export interface ExpressionContext {
   /** Arrays are read: a refused literal says where one may stand. */
   arraysOpen?: boolean;
   /** `a[e]` of an element of the type. */
-  element?(type: ElementType, node: ElementAccessExpression): void;
+  element?(type: Exclude<ElementType, 'record'>, node: ElementAccessExpression): void;
   /** `a.f`, after the check of its form. */
   property(node: PropertyAccessExpression): ExpressionType | undefined;
   /** Both sides of `? :` need one record type: in a function body, not in a clause. */
@@ -401,6 +401,7 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
       return undefined;
     }
     const type = elementTypeOf(array);
+    if (type === 'record') return refuse('record array elements are not supported');
     context.element(type, node as ElementAccessExpression);
     // A clause checks the bound where the element is read, so the read cannot stand under the tag of a value.
     context.checks.count += 1;
@@ -780,7 +781,7 @@ function typeOf(walk: Walk, node: Node, scope: Scope, depth: number): Expression
     return type;
   };
   const call = (node: CallExpression, depth: number) => checkCall(walk, node, scope, depth);
-  const element = (type: ElementType, at: ElementAccessExpression) => useOn(walk, 'read-element', type, at);
+  const element = (type: Exclude<ElementType, 'record'>, at: ElementAccessExpression) => useOn(walk, 'read-element', type, at);
   const { reject, rejectType, used, printsSeparatedLiterals } = walk;
   const checks = { count: 0 };
   const globalUndefined = (node: Identifier) => !walk.otherUndefineds.has(node.pos);
@@ -971,8 +972,8 @@ function checkArrayLiteral(
     walk.reject(node, `an array literal of more than ${MAX_LITERAL_ELEMENTS} values`);
     return undefined;
   }
-  const wanted = typeof of === 'string' && isArray(of) ? elementTypeOf(of) : undefined;
-  let element: ElementType | undefined = wanted;
+  const wanted = typeof of === 'string' && isArray(of) && of !== 'record[]' ? elementTypeOf(of) as Exclude<ElementType, 'record'> : undefined;
+  let element: Exclude<ElementType, 'record'> | undefined = wanted;
   let complete = true;
   for (const member of node.elements) {
     if (member.kind === SyntaxKind.OmittedExpression || member.kind === SyntaxKind.SpreadElement) {
@@ -1231,7 +1232,7 @@ function checkAssignment(walk: Walk, at: Node, expression: Node, scope: Scope, d
 
 // The element `a[e]` that a write or an update stores in, with its type (M6 design "Order of evaluation"). The
 // array is a name, which the lines of a loop can give.
-function checkElementTarget(walk: Walk, node: ElementAccessExpression, scope: Scope, depth: number): ElementType | undefined {
+function checkElementTarget(walk: Walk, node: ElementAccessExpression, scope: Scope, depth: number): Exclude<ElementType, 'record'> | undefined {
   const { expression, argumentExpression, questionDotToken } = node;
   only(walk, node, [expression, argumentExpression]);
   if (questionDotToken) walk.reject(node, 'a?.[e] is not supported');
@@ -1250,7 +1251,8 @@ function checkElementTarget(walk: Walk, node: ElementAccessExpression, scope: Sc
     walk.rejectType(argumentExpression, 'the index of an array is a number');
     return undefined;
   }
-  return elementTypeOf(array);
+  const type = elementTypeOf(array);
+  return type === 'record' ? undefined : type;
 }
 
 // `x++`, `x += e` and the like (doc/viper-ts-updates-design.md), which mean `x = x <operator> e`.
@@ -1269,8 +1271,9 @@ function checkUpdate(
   if (depth >= MAX_DEPTH) return walk.reject(at, `more than ${MAX_DEPTH} nested levels`);
   let type: ExpressionType | undefined;
   if (element) {
-    type = checkElementTarget(walk, element, scope, depth);
-    const base = type && baseOf(type);
+    const targetType = checkElementTarget(walk, element, scope, depth);
+    type = targetType;
+    const base = targetType && baseOf(targetType);
     if (type && base !== 'bigint' && base !== 'number') {
       return walk.rejectType(expression, `${token} on an element needs a bigint or a number, not ${aOrNone(kindOf(type))}${words(kindOf(type))}`);
     }
@@ -1819,7 +1822,7 @@ export async function checkFunction(
     rejections,
     rules: [...rulesUsed].sort(),
     parameters: signature.map(({ name, type, literals, nullable, length }): Parameter => (typeof type === 'string'
-      ? isArray(type) ? { name, type: 'array', element: elementOf(type), ...(literals && { literals }), ...(nullable && { nullable }), ...(length !== undefined && { length }) }
+      ? isArray(type) ? { name, type: 'array', element: elementOf(type) as ValueType, ...(literals && { literals }), ...(nullable && { nullable }), ...(length !== undefined && { length }) }
         : { name, type: baseOf(type) as ValueType, ...(literals && { literals }), ...(nullable && { nullable }) }
       : { name, type: 'record', fields: listOf(type).fields })),
     returnType: walk.returnType ? baseOf(walk.returnType) as ValueType : null,

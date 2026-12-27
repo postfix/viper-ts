@@ -31,7 +31,7 @@ export interface Variable {
   index: number;
   name: string;
   type: Type;
-  /** Of a record parameter: the modeled fields that its type declares. */
+  /** The modeled fields of a record parameter or of the elements of an array parameter. */
   fields?: string[];
   /** A parameter of a literal union: the only strings that it has at entry, sorted, in the form of a file. */
   literals?: readonly string[];
@@ -142,6 +142,8 @@ export interface FunctionIr extends Node {
   effects: Effect[];
   /** Those on the elements of arrays, which count in the same IDs. Without them the property is left out. */
   elementEffects?: ElementEffect[];
+  /** Field effects on the entry objects of record-array parameters. */
+  elementFieldEffects?: (ElementEffect & { field: string })[];
   /** The functions that the body calls, in the order of their first call. */
   callees: Callee[];
   /** The target, or a function that it calls, uses `Math`: replay then tries more numbers. */

@@ -66,7 +66,7 @@ const UNLISTED: Record<ValueType, Value> = {
 
 const arrayElementDefault = (array: ArrayKind): Value => {
   const literal = elementLiteralsOf(array)?.[0];
-  return literal === undefined ? UNLISTED[elementOf(array)] : { type: "string", value: literal };
+  return literal === undefined ? UNLISTED[elementOf(array) as ValueType] : { type: "string", value: literal };
 };
 
 // An object of the input that is read: a record with its fields, or an array with its length.
@@ -88,7 +88,7 @@ export function readCounterexample(model: Record<string, string> | undefined, pa
     const text = textOf(parameter.name);
     if (text === undefined) return null;
     if ("length" in parameter) {
-      if (!REFERENCE.test(text)) return null;
+      if (!REFERENCE.test(text) || parameter.type === "record[]") return null;
       const found = read(textOf(parameter.length) ?? "", "bigint");
       // A longer array than this is no input of at most 128 KiB.
       const length = found?.type === "bigint" ? Number(found.value) : -1;

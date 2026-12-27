@@ -607,7 +607,7 @@ export async function lowerFunction(
     if (element === undefined) throw new TypeError('cannot lower an array literal without a type');
     const elements = values.map((value) => coerce(value, element));
     if (elements.some((value) => value.type !== element)) throw new TypeError('cannot lower an array literal of two types');
-    return { kind: 'array-literal', type: wanted && isArray(wanted) ? wanted : arrayOf(baseOf(element) as ValueType), elements, span: position(node) };
+    return { kind: 'array-literal', type: wanted && isArray(wanted) ? wanted : arrayOf(element === 'record' ? element : baseOf(element) as ValueType), elements, span: position(node) };
   }
 
   function list(statements: Iterable<SyntaxStatement>, out: Statement[]): Statement[] {

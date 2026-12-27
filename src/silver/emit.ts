@@ -260,6 +260,26 @@ function layout(fn: FunctionIr): Layout {
   return found;
 }
 
+const recordSetForm = new WeakMap<FunctionIr, boolean>();
+
+function usesRecordSets(fn: FunctionIr): boolean {
+  let set = recordSetForm.get(fn);
+  if (set === undefined) {
+    set = [...fn.parameters, ...fn.locals].some(({ type }) => type === 'record[]') ||
+      fn.callees.some(({ fn: callee }) => usesRecordSets(callee));
+    recordSetForm.set(fn, set);
+  }
+  return set;
+}
+
+const recordObjects = (field: string) => `js_objs_${field}`;
+const readableRecords = (field: string) => `js_readable_${field}`;
+const allocationRecords = 'js_new_records';
+const entryRecords = 'js_recs';
+const recordElement = (array: string, index: string) => `js_slot(${array}, ${index}).js_el_record`;
+const recordArrayMembership = (array: string, set: string) =>
+  `forall k: Int :: {js_slot(${array}, k)} 0 <= k && k < js_length(${array}) ==> ${recordElement(array, 'k')} in ${set}`;
+
 const fieldIndex = (fn: FunctionIr, name: string) => layout(fn).index.get(name)!;
 
 // "the root of `effect` is none of `others`", in front of a line that holds only then.
@@ -301,7 +321,7 @@ function total(e: unknown): boolean {
 
 const elementKey = (type: ElementType) => type.replace('?', '_tagged');
 const elementField = (type: ElementType) => `js_el_${elementKey(type)}`;
-const elementTag = (type: ElementType) => isTagged(type) ? `js_el_tag_${baseOf(type)}` : undefined;
+const elementTag = (type: ElementType) => type !== 'record' && isTagged(type) ? `js_el_tag_${baseOf(type)}` : undefined;
 const elementFields = (type: ElementType): string[] => {
   const tag = elementTag(type);
   return tag ? [elementField(type), tag] : [elementField(type)];
@@ -425,6 +445,7 @@ class Writer {
   private quantifierDepth = 0;
   // The fields of the program are those of the target, also in the header of a callee.
   private readonly target: FunctionIr;
+  get recordSets(): boolean { return usesRecordSets(this.target); }
   // While true, what is written has no obligation: a callee's header, and the text of its clause at a call.
   private silent = false;
 
@@ -963,11 +984,27 @@ class Writer {
   // record parameters, which means that this method made it.
   accessCondition(object: Variable, field: string, access: 'read' | 'write'): { roots: string[]; made: string } {
     const name = viperName(object);
+    if (usesRecordSets(this.target)) {
+      const readable = `${name} in ${readableRecords(this.fieldName(field))}`;
+      const roots = access === 'read' ? [readable] : this.recordWriters(field, name);
+      return { roots, made: `${name} in ${allocationRecords}` };
+    }
     const roots = layout(this.fn).byField.get(field)!
       .filter((effect) => access === 'read' || effect.mode === 'write')
       .map(({ parameter }) => `${name} == ${viperName(this.fn.parameters[parameter]!)}`);
     const parameters = layout(this.fn).records.map((parameter) => `${name} != ${viperName(parameter)}`);
     return { roots, made: parameters.length === 0 ? 'true' : parameters.join(' && ') };
+  }
+
+  recordWriters(field: string, object: string): string[] {
+    const roots = layout(this.fn).byField.get(field)!.filter(({ mode }) => mode === 'write')
+      .map(({ parameter }) => `${object} == ${viperName(this.fn.parameters[parameter]!)}`);
+    for (const effect of this.fn.elementFieldEffects ?? []) {
+      if (effect.field !== field || effect.mode !== 'write') continue;
+      const array = viperName(this.fn.parameters[effect.parameter]!);
+      roots.push(`(exists k: Int :: {js_slot(${array}, k)} 0 <= k && k < js_length(${array}) && old(${recordElement(array, 'k')}) == ${object})`);
+    }
+    return roots;
   }
 
   // The check of an access, directly before it, and of an effect of a callee before its call.
@@ -1772,10 +1809,64 @@ function positions(text: string): (start: number, end: number) => ViperPosition 
   };
 }
 
+function recordSetParameters(out: Writer): string[] {
+  if (!out.recordSets) return [];
+  return [
+    ...out.fn.fields.flatMap(({ name }) => {
+      const field = out.fieldName(name);
+      return [`${recordObjects(field)}: Set[Ref]`, `${readableRecords(field)}: Set[Ref]`];
+    }),
+    `${entryRecords}: Set[Ref]`,
+  ];
+}
+
+function requireRecordSets(out: Writer): void {
+  if (!out.recordSets) return;
+  const { fn } = out;
+  for (const parameter of fn.parameters) {
+    const root = viperName(parameter);
+    if (parameter.type === 'record') out.write(`\n  requires ${root} in ${entryRecords}`);
+    if (parameter.type === 'record[]') out.write(`\n  requires ${recordArrayMembership(root, entryRecords)}`);
+  }
+  for (const { name } of fn.fields) {
+    const field = out.fieldName(name);
+    const objects = recordObjects(field);
+    const readable = readableRecords(field);
+    for (const cell of out.parts(name)) {
+      out.write(`\n  requires forall o: Ref :: {o.${cell}} o in ${objects} ==> acc(o.${cell})`);
+    }
+    for (const parameter of fn.parameters.filter(({ fields }) => fields?.includes(name))) {
+      const root = viperName(parameter);
+      if (parameter.type === 'record') out.write(`\n  requires ${root} in ${objects}`);
+      else if (parameter.type === 'record[]') out.write(`\n  requires ${recordArrayMembership(root, objects)}`);
+    }
+    for (const { parameter } of layout(fn).byField.get(name)!) {
+      out.write(`\n  requires ${viperName(fn.parameters[parameter]!)} in ${readable}`);
+    }
+    for (const effect of fn.elementFieldEffects ?? []) {
+      if (effect.field !== name) continue;
+      const root = viperName(fn.parameters[effect.parameter]!);
+      out.write(`\n  requires ${recordArrayMembership(root, readable)}`);
+    }
+  }
+}
+
+function returnRecordSets(out: Writer): void {
+  for (const { name } of out.fn.fields) {
+    const objects = recordObjects(out.fieldName(name));
+    const writers = out.recordWriters(name, 'o');
+    const unchanged = writers.length > 0 ? ` && !(${writers.join(' || ')})` : '';
+    for (const cell of out.parts(name)) {
+      out.write(`\n  ensures forall o: Ref :: {o.${cell}} o in ${objects} ==> acc(o.${cell})`);
+      out.write(`\n  ensures forall o: Ref :: {o.${cell}} o in ${objects}${unchanged} ==> o.${cell} == old(o.${cell})`);
+    }
+  }
+}
+
 const header = (out: Writer, name: string) =>
   `method ${name}(${[...out.fn.parameters.flatMap((p) => out.declarations(p)),
     // A ghost parameter: the locations of the elements, which the caller has the permissions of.
-    ...elementTypesOf(out.fn).map((type) => `${locations(type)}: Set[Ref]`)].join(', ')})`;
+    ...elementTypesOf(out.fn).map((type) => `${locations(type)}: Set[Ref]`), ...recordSetParameters(out)].join(', ')})`;
 
 // What the method assumes: the records, one permission for each location, then the user's preconditions.
 // `bounded` says that the method is proved: it then states how long each string input can be. A header that
@@ -1785,7 +1876,7 @@ function requires(out: Writer, bounded: boolean): void {
     out.from(out.fn.span, 'non-null');
     out.write(`\n  requires ${viperName(parameter)} != null`);
   }
-  for (const { effect, text } of permissions(out)) {
+  for (const { effect, text } of out.recordSets ? [] : permissions(out)) {
     out.from(effect.span, 'permission', 'contract', effect.id);
     out.write(`\n  requires ${text}`);
   }
@@ -1808,6 +1899,7 @@ function requires(out: Writer, bounded: boolean): void {
       out.write(`\n  requires forall k: Int :: {js_slot(${array}, k)} 0 <= k && k < js_length(${array}) ==> js_slot(${array}, k) in ${locations(type)}`);
     }
   }
+  requireRecordSets(out);
   for (const parameter of out.fn.parameters) {
     if (!parameter.literals && !parameter.nullable) continue;
     out.from(out.fn.span, 'requires');
@@ -1873,6 +1965,11 @@ function elementLine(out: Writer, kind: 'element_frame' | 'element_return', reas
 // The permissions that the caller gets back, and the fields that only readers name, which keep their values.
 function returned(out: Writer): void {
   const { fn } = out;
+  if (out.recordSets) {
+    returnedElements(out);
+    returnRecordSets(out);
+    return;
+  }
   // One obligation for each effect, at the line of the payload. Silicon cannot lose the tag alone: every
   // method takes and gives both. An error at its line has no obligation, so it ends the check without a proof.
   for (const { effect, text, tag } of permissions(out)) {
@@ -1988,7 +2085,9 @@ export function emitProgram(
     out.from(fn.span, local.kind === 'temporary' ? 'temporary' : 'declaration');
     for (const declaration of out.declarations(local)) out.write(`  var ${declaration}\n`);
   }
+  if (usesRecordSets(fn)) out.write(`  var ${allocationRecords}: Set[Ref]\n`);
   out.assignEntries('  ');
+  if (usesRecordSets(fn)) out.write(`  ${allocationRecords} := Set[Ref]()\n`);
   out.growingSets(body, '  ');
   if (fn.parameters.some(({ type }) => isArray(type))) out.counters = countersOf(fn, body);
   out.statements(body, '  ');

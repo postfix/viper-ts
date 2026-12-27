@@ -1,7 +1,7 @@
 // Runs the compiled function on inputs that satisfy the preconditions and compares what it did with the
 // contract (design "Replay eligibility" and "Replay").
 import { isDeepStrictEqual } from "node:util";
-import { baseOf, elementOf, isArray, type Nullish } from "../values.ts";
+import { baseOf, elementOf, isArray, type Nullish, type ValueType } from "../values.ts";
 import { NOT_RUN, type Start } from "./invocations.ts";
 import { setImmediate } from "node:timers/promises";
 import { API } from "typescript/async";
@@ -382,7 +382,7 @@ function completeEffects(fn: FunctionIr, input: Input, { heap, accesses, agree }
   if (heap.length !== objects.length || heapText(heap) > MAX_HEAP_TEXT) return false;
   const byName = new Map(fn.fields.map((field) => [field.name, field]));
   const elements = elementDomainsOf(input, fn.parameters.map(({ type, nullable, literals }) => (isArray(type)
-    ? { type, element: elementOf(type), ...(nullable && { nullable }), ...(literals && { literals }) } : { type })));
+    ? { type, element: elementOf(type) as ValueType, ...(nullable && { nullable }), ...(literals && { literals }) } : { type })));
   return heap.every((after, n) => {
     const before = objects[n]!;
     if (after.id !== before.id) return false;
