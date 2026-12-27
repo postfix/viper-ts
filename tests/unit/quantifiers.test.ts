@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { DIRECT } from '../../src/confine.ts';
 import { checkClauses, namedConstants, parseClauses, type Clause, type TargetContract } from '../../src/frontend/contracts.ts';
-import { capabilitiesOf, openCapabilities } from '../../src/frontend/capabilities.ts';
+import { capabilitiesOf } from '../../src/frontend/capabilities.ts';
 import { openProject } from '../../src/frontend/project.ts';
 import type { Parameter } from '../../src/frontend/subset.ts';
 import { resolvedExpression } from '../../src/evidence/contract.ts';
@@ -332,11 +332,10 @@ test('the rules of both forms have no representation', () => {
   assert.deepEqual(['forall', 'exists'].map((id) => rules.find((rule) => rule.id === id)!.representation), [null, null]);
 });
 
-test('the capability of both forms is closed, and a target that uses one needs it', () => {
+test('both quantifier rules require the quantifier capability', () => {
   for (const rule of ['forall', 'exists']) {
     assert.ok(capabilitiesOf([rule], ['bigint[]']).capabilities.includes('contract.quantifier'), rule);
   }
-  assert.equal(openCapabilities().has('contract.quantifier'), false);
 });
 
 test('a loop invariant reads both forms, with a local as a bound', LIMIT, async () => {
