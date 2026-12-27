@@ -380,7 +380,7 @@ function completeEffects(fn: FunctionIr, input: Input, { heap, accesses, agree }
   if (heap.length !== objects.length || heapText(heap) > MAX_HEAP_TEXT) return false;
   const byName = new Map(fn.fields.map((field) => [field.name, field]));
   const elements = elementDomainsOf(input, fn.parameters.map(({ type, nullable, literals }) => (isArray(type)
-    ? { element: elementOf(type), ...(nullable && { nullable }), ...(literals && { literals }) } : {})));
+    ? { type, element: elementOf(type), ...(nullable && { nullable }), ...(literals && { literals }) } : { type })));
   return heap.every((after, n) => {
     const before = objects[n]!;
     if (after.id !== before.id) return false;

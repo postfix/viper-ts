@@ -230,3 +230,20 @@ test('two tuples that can be one array are counted once against the size limit',
   }
   assert.fail('no candidate with one array for both');
 });
+
+test('tagged array candidates use each declared domain and share only equal domains', LIMIT, async () => {
+  const [fn] = await lower('export function f(a: [string], b: [string], c: [string]): boolean { return true; }', [{ symbol: 'f' }]);
+  const parameters = [
+    { name: 'a', type: 'array' as const, element: 'string' as const, literals: ['0078'], nullable: ['null'] as const, length: 1 },
+    { name: 'b', type: 'array' as const, element: 'string' as const, literals: ['0079'], length: 1 },
+    { name: 'c', type: 'array' as const, element: 'string' as const, literals: ['0078'], nullable: ['null'] as const, length: 1 },
+  ];
+  parameters.forEach(({ literals, nullable }, i) => {
+    Object.assign(fn!.parameters[i]!, { literals, nullable });
+  });
+  const all = [...candidates(fn!)];
+  assert.ok(all.length > 0);
+  assert.ok(all.every((input) => checkInput(input, parameters) === null));
+  assert.ok(all.some(({ arguments: [a, , c] }) => a?.type === 'record' && c?.type === 'record' && a.ref === c.ref));
+  assert.ok(all.some(({ objects }) => objects.some(({ elements }) => elements?.[0]?.type === 'null')));
+});

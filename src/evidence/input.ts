@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import { stableStringify } from "../json.ts";
 import type { ArrayType } from "../frontend/records.ts";
 import type { Parameter } from "../frontend/subset.ts";
-import type { Nullish, Value, ValueType } from "../values.ts";
+import { domainType, type Nullish, type Value, type ValueType } from "../values.ts";
 
 export interface Reference { type: "record"; ref: string }
 export interface FieldObject { id: string; fields: Record<string, Value>; elements?: never }
@@ -27,7 +27,7 @@ export const toFile = (input: Input): FileInput =>
 export const canonicalInput = (input: Input): string => stableStringify(toFile(input));
 
 // What the objects of one parameter are: a record, or an array of one element type.
-const representation = (parameter: Parameter) => (parameter.type === "array" ? `${parameter.element}[]` : parameter.type);
+const representation = (parameter: Parameter) => (parameter.type === "array" ? domainType(`${parameter.element}[]`, parameter.literals, parameter.nullable) : parameter.type);
 
 // A value outside a declared domain is no input of the target.
 const outside = (value: Value, literals?: readonly string[]) =>
@@ -68,11 +68,8 @@ export function checkInput(input: Input, parameters: readonly Parameter[]): stri
     const object = objects[place]!;
     if (parameter.type === "array") {
       if (!object.elements) return `needs the elements in ${ref}`;
-      const previous = arrays[place] ??= parameter;
-      const { length, nullable, literals } = parameter;
-      if (previous !== parameter && (!isDeepStrictEqual(previous.nullable, nullable) || !isDeepStrictEqual(previous.literals, literals))) {
-        return `gives ${ref} to ${parameter.name}, whose objects have another representation`;
-      }
+      arrays[place] ??= parameter;
+      const { length } = parameter;
       if (length !== undefined && object.elements.length !== length) return `needs ${length} elements in ${ref}`;
       continue;
     }
@@ -136,7 +133,7 @@ export function followsFrom(before: ElementObject, after: ElementHeap, domain: E
 
 /** By object, the element domain of the arrays of an input. Shared references have the same domain. */
 export function elementDomainsOf(
-  { arguments: values }: Input, parameters: readonly Partial<ElementDomain>[],
+  { arguments: values }: Input, parameters: readonly (Partial<ElementDomain> & { type: string })[],
 ): ReadonlyMap<string, ElementDomain> {
   const domains = new Map<string, ElementDomain>();
   for (const [i, value] of values.entries()) {

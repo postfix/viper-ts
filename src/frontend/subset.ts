@@ -15,14 +15,14 @@ import {
 import { declaratorOf, functionValue, isDefaultExport, isValue, WRITTEN_TYPE, type FunctionNode } from './functions.ts';
 import type { SourcePosition } from '../evidence/receipt.ts';
 import { ruleFor, ruleOn, rules, updateOf, type Update } from '../lower/lower.ts';
-import { elementOf, isArray, MAX_RECORD_FIELDS, MAX_RECORD_PARAMETERS, type ArrayKind, type ValueType, baseOf, isTagged, type Nullish, type ScalarType } from '../values.ts';
+import { domainType, elementOf, isArray, MAX_RECORD_FIELDS, MAX_RECORD_PARAMETERS, type ArrayKind, type ValueType, baseOf, isTagged, type Nullish, type ScalarType } from '../values.ts';
 import { bare, constantRules, MAX_BIGINT_LITERAL, type Constant, type ConstantUse } from './constants.ts';
 import { numberLiteralProblem } from './number-literal.ts';
 import { stringLiteralProblem } from './string-literal.ts';
 import type { ProjectTarget } from './project.ts';
 import type { InvariantEntry, TargetContract } from './contracts.ts';
 import {
-  domainType, followType, MAX_LITERALS, modeledFields, readArrayType, recordOf, sameRecordType, type ArrayType, type Field, type Known, type Member,
+  followType, MAX_LITERALS, modeledFields, readArrayType, recordOf, sameRecordType, type ArrayType, type Field, type Known, type Member,
   type ReadTypes, type RecordType, type Refused,
 } from './records.ts';
 import type { Type } from '../lower/ir.ts';

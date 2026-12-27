@@ -6,7 +6,7 @@ import {
   type ArrayTypeNode, type ParenthesizedTypeNode, type PropertySignatureDeclaration, type TupleTypeNode, type TypeOperatorNode, type TypeAliasDeclaration, type TypeElement,
   type TypeLiteralNode, type TypeNode, type TypeReferenceNode,
 } from 'typescript/ast';
-import { stringText, type Nullish, type ValueType } from '../values.ts';
+import { domainType, stringText, type Nullish, type ValueType } from '../values.ts';
 import { MAX_STRING_LITERAL, stringLiteralValue } from './string-literal.ts';
 import type { ProjectTarget } from './project.ts';
 
@@ -296,8 +296,6 @@ async function readMembers(
 }
 
 // Two declarations of a field agree only with one type and one domain.
-export const domainType = (type: string, literals?: readonly string[], nullable?: readonly Nullish[]) =>
-  `${type}${literals ? `:${literals.join()}` : ''}${nullable ? `|${nullable.join()}` : ''}`;
 const typeOf = (member: Member) => (member.kind === 'value' ? domainType(member.type, member.literals, member.nullable) : member.kind);
 
 // The types of a field that every function could use before there were strings and `null`. Each other value

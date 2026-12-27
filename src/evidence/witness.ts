@@ -1,5 +1,5 @@
 // Finds an input that satisfies the preconditions (design "Witness search" and "Witness file").
-import { baseOf, elementOf, isArray, type Nullish, type ScalarType, type ValueType } from "../values.ts";
+import { baseOf, domainType, elementOf, isArray, type Nullish, type ScalarType, type ValueType } from "../values.ts";
 import { setImmediate } from "node:timers/promises";
 import { readPrecondition, type ProgramRun } from "../decision.ts";
 import { argumentsOf, clauseValue, concrete, JS_NULL, JS_UNDEFINED, OutOfWork, Work, WORK_BUDGET, type Concrete, type Operand } from "../evaluate.ts";
@@ -460,7 +460,7 @@ function* judged(fn: FunctionIr, limit: number): Generator<undefined, Slot[]> {
       }
       // A slot for each element that the array can have.
       const most = lengthOf((yield* add(`${i}.length`, all)).at(-1)!);
-      const element = listOf(elementOf(type));
+      const element = listOf(elementOf(type), literals, nullable);
       for (let k = 0; k < most; k++) yield* add(`${i}[${k}]`, element);
     }
   }
@@ -473,7 +473,7 @@ const prepared = new WeakMap<FunctionIr, Slot[]>();
 // array are one: then no candidate could be used, and none is built. Two tuples can be one array when they have
 // one type and one length.
 const tooLong = ({ parameters }: FunctionIr) =>
-  [...new Map(parameters.map(({ type, length }) => [`${type} ${length}`, length ?? 0])).values()]
+  [...new Map(parameters.map(({ type, length, literals, nullable }) => [`${domainType(type, literals, nullable)} ${length}`, length ?? 0])).values()]
     .reduce((sum, length) => sum + length, 0) > MAX_ELEMENTS;
 
 // judged() with a turn of the event loop at each yield: a signal is handled from the event loop. candidates()
@@ -568,7 +568,7 @@ function* objectCandidates(fn: FunctionIr): Generator<Input> {
   const lists = slots.map(({ list }) => list);
   // What the objects of each reference parameter are: two parameters can be one object only of one representation.
   const shapes = fn.parameters.filter(({ type }) => type === "record" || isArray(type))
-    .map(({ type, length }): Shape => ({ type: String(type), ...(length !== undefined && { length }) }));
+    .map(({ type, length, literals, nullable }): Shape => ({ type: domainType(type, literals, nullable), ...(length !== undefined && { length }) }));
   const given = new Set<string>();
 
   // The input of one choice of values and one alias case, or nothing when it was given before or when the two

@@ -26,6 +26,10 @@ export const isTagged = (type: string): boolean => type === 'nullish' || type.en
 /** The base type of a nullable type, or the type itself. */
 export const baseOf = (type: ScalarType): ValueType | 'nullish' => type.replace('?', '') as ValueType | 'nullish';
 
+/** A key for a declared domain, including its sorted string literals and nullish values. */
+export const domainType = (type: string, literals?: readonly string[], nullable?: readonly Nullish[]) =>
+  `${type}${literals ? `:${literals.join()}` : ''}${nullable ? `|${nullable.join()}` : ''}`;
+
 /** A value as every file holds it. A number is the 16 lowercase hex digits of its bits, big-endian. */
 export type Value =
   | { type: 'bigint'; value: string }
