@@ -1,7 +1,7 @@
 // Runs the compiled function on inputs that satisfy the preconditions and compares what it did with the
 // contract (design "Replay eligibility" and "Replay").
 import { isDeepStrictEqual } from "node:util";
-import { baseOf, elementOf, isArray, type Nullish, type ValueType } from "../values.ts";
+import { baseOf, elementOf, isArray, type Nullish } from "../values.ts";
 import { NOT_RUN, type Start } from "./invocations.ts";
 import { setImmediate } from "node:timers/promises";
 import { API } from "typescript/async";
@@ -24,7 +24,7 @@ import type { FunctionIr, Statement } from "../lower/ir.ts";
 import type { Effects, Outcome, ReplayModules, ReplayRequest, ReplayResult } from "./container.ts";
 import { traceFunction } from "./trace.ts";
 import { readCounterexample, type ModelParameter } from "./model.ts";
-import type { Access, Replay, Value } from "./receipt.ts";
+import { allowedAccess, type Access, type Replay, type Value } from "./receipt.ts";
 import { candidates, prepareCandidates, satisfiesInTurns } from "./witness.ts";
 import { constantStatement } from "../frontend/constants.ts";
 
@@ -381,13 +381,14 @@ function completeEffects(fn: FunctionIr, input: Input, { heap, accesses, agree }
   // The harness prints the objects in the order of the input.
   if (heap.length !== objects.length || heapText(heap) > MAX_HEAP_TEXT) return false;
   const byName = new Map(fn.fields.map((field) => [field.name, field]));
-  const elements = elementDomainsOf(input, fn.parameters.map(({ type, nullable, literals }) => (isArray(type)
-    ? { type, element: elementOf(type) as ValueType, ...(nullable && { nullable }), ...(literals && { literals }) } : { type })));
+  const elements = elementDomainsOf(input, fn.parameters.map(({ type, nullable, literals, fields }) => (isArray(type)
+    ? { type, element: elementOf(type), nullable, literals, fields: fields?.map((name) => byName.get(name)!) }
+    : { type })));
   return heap.every((after, n) => {
     const before = objects[n]!;
     if (after.id !== before.id) return false;
     if (before.elements) {
-      return "length" in after && followsFrom(before, after, elements.get(before.id)!, written.get(before.id)!);
+      return "length" in after && followsFrom(before, after, elements.get(before.id)!, written.get(before.id)!, entry);
     }
     const { fields } = after;
     if (!fields) return false;
@@ -407,12 +408,13 @@ function completeEffects(fn: FunctionIr, input: Input, { heap, accesses, agree }
 // The first access that no effect allows. Both modes include reading, and `length` of an array needs none.
 // Arguments that are one object share the effects on it, so a write through an alias of a writer is allowed.
 function undeclared(fn: FunctionIr, input: Input, accesses: NonNullable<Effects["accesses"]>): Access | undefined {
-  const arrays = new Set(input.objects.filter(({ elements }) => elements).map(({ id }) => id));
-  const allows = (effect: { parameter: number; mode: "read" | "write" }, { operation, object }: Access) =>
-    (input.arguments[effect.parameter] as Reference).ref === object && (operation === "read" || effect.mode === "write");
-  return (accesses as Access[]).find((access) => (arrays.has(access.object)
-    ? access.field !== "length" && !(fn.elementEffects ?? []).some((effect) => allows(effect, access))
-    : !fn.effects.some((effect) => effect.field === access.field && allows(effect, access))));
+  const effects = [
+    ...fn.effects,
+    ...(fn.elementEffects ?? []).map((effect) => ({ ...effect, elements: true as const })),
+    ...(fn.elementFieldEffects ?? []).map((effect) => ({ ...effect, elements: true as const })),
+  ];
+  const allowed = allowedAccess(input, effects);
+  return (accesses as Access[]).find((access) => !allowed(access));
 }
 
 // The work for the judging of one result. Each result has its own, so that what is said of it does not depend

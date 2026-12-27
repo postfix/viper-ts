@@ -1,7 +1,7 @@
 // Evaluates a contract clause on concrete values, as Node would (design "Contract clauses").
 // undefined means that the clause has no value: it divides a bigint by zero, or a bigint passes the size limit.
 // An expression over numbers always has a value.
-import type { HeapObject, Input, InputObject } from "./evidence/input.ts";
+import type { HeapObject, Input, InputObject, Reference } from "./evidence/input.ts";
 import type { BinaryOperator, Clause, Expression, Variable } from "./lower/ir.ts";
 import { integralConstant } from "./lower/lengths.ts";
 import { quantifiersOf, type Quantified } from "./lower/quantifiers.ts";
@@ -16,8 +16,8 @@ export interface RecordObject {
 }
 /** An array of an input, in the same two states. An index without a value is a hole. */
 export interface ArrayObject {
-  entry: readonly (Concrete | undefined)[];
-  current: readonly (Concrete | undefined)[];
+  entry: readonly (Concrete | RecordObject | undefined)[];
+  current: readonly (Concrete | RecordObject | undefined)[];
 }
 // `null` and `undefined` of the program. `undefined` alone means here that there is no value, and typeof gives
 // "object" for `null`, so both have markers of their own.
@@ -213,6 +213,7 @@ function numberBinary(operator: string, x: number, y: number): number | boolean 
 
 // What the variables of an expression are, and what a body can do that a clause cannot.
 export interface Environment {
+  element?: (read: Expression) => RecordObject | undefined;
   /** undefined: a bigint over the size limit. */
   variable(variable: Variable): Operand | undefined;
   /** A call of the function with this index in `fn.callees`. */
@@ -252,6 +253,8 @@ export function evaluate(expression: Expression, environment: Environment, work:
       return array?.[expression.state].length;
     }
     case "element": {
+      const held = environment.element?.(expression);
+      if (held) return held;
       const array = value(expression.array) as ArrayObject | undefined;
       const index = value(expression.index) as number | undefined;
       if (array === undefined || index === undefined) return undefined;
@@ -312,8 +315,10 @@ export function evaluate(expression: Expression, environment: Environment, work:
       if (operator === "**" && (right as bigint) < 0n) return none("negative-exponent");
       return none((operator === "/" || operator === "%") && right === 0n ? "division-by-zero" : "too-large");
     }
-    case "field": {
-      const object = environment.variable(expression.object) as RecordObject;
+    case "field":
+    case "element-field": {
+      const object = (expression.kind === "field" ? environment.variable(expression.object) : value(expression.object)) as RecordObject | undefined;
+      if (object === undefined) return undefined;
       const read = object[expression.state].get(expression.field);
       // A clause may read only fields that the contract's effects name (D7), and every input and final heap has
       // those, so another one is a defect.
@@ -324,7 +329,7 @@ export function evaluate(expression: Expression, environment: Environment, work:
     case "array-literal": {
       // A clause cannot create an object.
       if (!environment.allocate) throw new TypeError("A clause creates an object");
-      const list = expression.elements.map(value) as (Concrete | undefined)[];
+      const list = expression.elements.map(value) as (Concrete | RecordObject | undefined)[];
       return list.includes(undefined) ? undefined : { entry: [], current: list };
     }
     case "allocate": {
@@ -542,15 +547,16 @@ const concreteFields = (fields: Record<string, Value>) =>
   new Map<string, Concrete>(Object.entries(fields).map(([name, value]) => [name, concrete(value)]));
 
 // The elements of an array of an input, or of a heap, which has its own length and can have holes.
-function concreteElements(object: InputObject | HeapObject): (Concrete | undefined)[] {
-  if (Array.isArray(object.elements)) return object.elements.map(concrete);
-  const list: Concrete[] = [];
+function concreteElements(object: InputObject | HeapObject, records: ReadonlyMap<string, RecordObject>): (Concrete | RecordObject | undefined)[] {
+  const resolve = (value: Value | Reference) => value.type === "record" ? records.get(value.ref) : concrete(value);
+  if (Array.isArray(object.elements)) return object.elements.map(resolve);
+  const list: (Concrete | RecordObject | undefined)[] = [];
   // An index far behind the others makes the list sparse; the length alone would take 8 bytes for each index.
   if ("length" in object && object.length > 0) {
     list[object.length - 1] = JS_NULL;
     delete list[object.length - 1];
   }
-  for (const [index, value] of Object.entries(object.elements ?? {})) list[Number(index)] = concrete(value);
+  for (const [index, value] of Object.entries(object.elements ?? {})) list[Number(index)] = resolve(value);
   return list;
 }
 
@@ -558,20 +564,36 @@ function concreteElements(object: InputObject | HeapObject): (Concrete | undefin
 // without one, "current" means the state at entry. A record that the heap lacks has no current fields, so that
 // reading one throws and never gives its value at entry, and such an array is empty. Each argument, field and
 // element costs 1.
-export function argumentsOf(
+export function inputValues(
   { arguments: values, objects }: Input, heap?: readonly (InputObject | HeapObject)[], work: Work = unlimited(),
-): Operand[] {
+): { args: Operand[]; objects: Map<string, RecordObject | ArrayObject> } {
   const parts = (list: readonly (InputObject | HeapObject)[]) =>
     list.reduce((sum, object) => sum + Object.keys(object.fields ?? object.elements).length, 0);
   work.charge(values.length + parts(objects) + parts(heap ?? []));
   const final = new Map(heap?.map((object) => [object.id, object]));
-  const made = new Map<string, RecordObject | ArrayObject>(objects.map((object) => {
-    const now = heap ? final.get(object.id) : object;
-    if (object.elements) return [object.id, { entry: concreteElements(object), current: now ? concreteElements(now) : [] }];
+  const records = new Map<string, RecordObject>();
+  const all = new Map<string, RecordObject | ArrayObject>();
+  for (const object of objects) {
+    if (!object.fields) continue;
     const entry = concreteFields(object.fields);
-    return [object.id, { entry, current: heap ? concreteFields(now?.fields ?? {}) : entry }];
-  }));
-  return values.map((value) => (value.type === "record" ? made.get(value.ref)! : concrete(value)));
+    const now = final.get(object.id);
+    const record = { entry, current: heap ? concreteFields(now?.fields ?? {}) : entry };
+    records.set(object.id, record);
+    all.set(object.id, record);
+  }
+  for (const object of objects) {
+    if (!object.elements) continue;
+    const entry = concreteElements(object, records);
+    const now = final.get(object.id);
+    const current = heap ? (now ? concreteElements(now, records) : []) : entry;
+    all.set(object.id, { entry, current });
+  }
+  const args = values.map((value) => value.type === "record" ? all.get(value.ref)! : concrete(value));
+  return { args, objects: all };
+}
+
+export function argumentsOf(input: Input, heap?: readonly (InputObject | HeapObject)[], work?: Work): Operand[] {
+  return inputValues(input, heap, work).args;
 }
 
 // The value of one clause on the values of argumentsOf().

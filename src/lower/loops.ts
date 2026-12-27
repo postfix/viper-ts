@@ -86,6 +86,7 @@ function useOf(fn: FunctionIr, loop: Loop): Use {
       case 'binary': return [e.left, e.right].forEach(expression);
       case 'conditional': return [e.condition, e.whenTrue, e.whenFalse].forEach(expression);
       case 'quantifier': return [...e.ranges.flatMap(({ start, end }) => [start, end]), e.body].forEach(expression);
+      case 'element-field': expression(e.object);
       case 'field':
         touched.add(e.field);
         return;
@@ -98,7 +99,8 @@ function useOf(fn: FunctionIr, loop: Loop): Use {
       case 'array-literal': return e.elements.forEach(expression);
       case 'call':
         e.arguments.forEach(expression);
-        for (const { parameter, field, mode } of fn.callees[e.callee]!.fn.effects) {
+        const called = fn.callees[e.callee]!.fn;
+        for (const { parameter, field, mode } of [...called.effects, ...called.elementFieldEffects ?? []]) {
           touched.add(field);
           if (mode !== 'write') continue;
           const argument = e.arguments[parameter]!;
@@ -118,6 +120,10 @@ function useOf(fn: FunctionIr, loop: Loop): Use {
       case 'write':
         expression(s.value);
         writer(s.field, s.object);
+        return true;
+      case 'write-element-field':
+        touched.add(s.field);
+        [s.object, s.value].forEach(expression);
         return true;
       case 'write-element':
         [s.array, s.index, s.value].forEach(expression);
@@ -300,6 +306,7 @@ function clauseReads(loop: Loop): Map<string, Set<Variable>> {
       case 'binary': return [e.left, e.right].forEach(expression);
       case 'conditional': return [e.condition, e.whenTrue, e.whenFalse].forEach(expression);
       case 'quantifier': return [...e.ranges.flatMap(({ start, end }) => [start, end]), e.body].forEach(expression);
+      case 'element-field': return expression(e.object);
       case 'field':
         if (e.object.kind !== 'parameter') reads.set(e.field, (reads.get(e.field) ?? new Set()).add(e.object));
         return;
@@ -365,6 +372,18 @@ function madeArrays(root: unknown, before: (variable: Variable) => boolean): Set
   }
   return made;
 }
+
+const methodArrays = new WeakMap<FunctionIr, Set<Variable>>();
+
+export function madeInMethod(fn: FunctionIr): Set<Variable> {
+  let made = methodArrays.get(fn);
+  if (!made) {
+    made = madeArrays(fn.body, (variable) => variable.kind === 'parameter');
+    methodArrays.set(fn, made);
+  }
+  return made;
+}
+
 
 const typesOfArrays = new WeakMap<FunctionIr, ElementType[]>();
 

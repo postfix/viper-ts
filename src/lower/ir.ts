@@ -70,6 +70,7 @@ export type Expression = Node & { type: Type } & (
   | { kind: 'binary'; operator: BinaryOperator; left: Expression; right: Expression }
   | { kind: 'conditional'; condition: Expression; whenTrue: Expression; whenFalse: Expression }
   | { kind: 'field'; object: Variable; field: string; type: ScalarType; state: State }
+  | { kind: 'element-field'; object: ElementRead; field: string; type: ScalarType; state: State }
   /** A new object. The fields are in source order. */
   | { kind: 'allocate'; fields: { name: string; value: Expression }[]; type: 'record' }
   | { kind: 'array-literal'; elements: Expression[]; type: ArrayKind }
@@ -77,12 +78,15 @@ export type Expression = Node & { type: Type } & (
   | { kind: 'call'; callee: number; arguments: Expression[] }
 );
 
+export type ElementRead = Extract<Expression, { kind: 'element' }>;
+
 export type Statement = Node & (
   | { kind: 'assign'; variable: Variable; value: Expression }
   | { kind: 'if'; condition: Expression; thenBody: Statement[]; elseBody: Statement[] }
   | { kind: 'return'; value: Expression }
   /** `a.f = e`. `targetSpan` is that of `a.f`. */
   | { kind: 'write'; object: Variable; field: string; value: Expression; targetSpan: SourcePosition }
+  | { kind: 'write-element-field'; object: ElementRead; field: string; value: Expression; targetSpan: SourcePosition }
   /**
    * `a[i] = e`. `targetSpan` is that of `a[i]`. `update` says that `value` reads that element by these two
    * expressions, which JavaScript evaluates once.

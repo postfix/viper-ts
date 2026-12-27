@@ -235,13 +235,16 @@ function equality(operator: '===' | '!==' | 'Object.is', left: Expression, right
 }
 
 // The record and the field of `a.f`.
-function access(node: PropertyAccessExpression, names: Names): { object: Variable; field: Field } {
+function access(node: PropertyAccessExpression, names: Names): Extract<Expression, { kind: 'field' | 'element-field' }> {
   if (node.questionDotToken) throw new TypeError('cannot lower ?.');
-  const object = names.variable(identifier(unwrapped(node.expression)));
+  const object = expression(node.expression, names);
   const { text } = identifier(node.name);
   const field = names.fields.find(({ name }) => name === text);
-  if (object.type !== 'record' || !field) throw new TypeError(`cannot lower the field ${text} of ${object.name}`);
-  return { object, field };
+  if (object.type !== 'record' || !field) throw new TypeError(`cannot lower the field ${text} of ${object.kind}`);
+  const read = { field: field.name, type: staticType(field.type, field.nullable), state: names.state, span: names.span(node) };
+  if (object.kind === 'element') return { ...read, kind: 'element-field', object };
+  if (object.kind === 'variable') return { ...read, kind: 'field', object: object.variable };
+  throw new TypeError('a field is read through a variable or an element');
 }
 
 function expression(node: Node, names: Names): Expression {
@@ -299,10 +302,9 @@ function expression(node: Node, names: Names): Expression {
           && !names.constant?.(value as Identifier)
           && names.variable(value as Identifier).type === 'record' ? undefined : operand(value);
         if (found && isArray(found.type)) return { kind: 'array-length', type: 'number', operand: found, state: names.state, span };
-        if (found) return { kind: 'length', type: 'number', operand: based(found), span };
+        if (found && found.type !== 'record') return { kind: 'length', type: 'number', operand: based(found), span };
       }
-      const { object, field } = access(node as PropertyAccessExpression, names);
-      return { kind: 'field', object, field: field.name, type: staticType(field.type, field.nullable), state: names.state, span };
+      return access(property, names);
     }
     case SyntaxKind.ElementAccessExpression: {
       const element = node as ElementAccessExpression;
@@ -631,10 +633,11 @@ export async function lowerFunction(
       const name = identifier(declaration.name);
       const declared = signature.localDomains?.get(name.pos);
       const value = assignedValue(declaration.initializer!, declared?.type);
-      const { literals, nullable } = declared ?? {};
+      const { literals, nullable, recordFields } = declared ?? {};
       const type = declared?.type ?? value.type;
       const variable: Variable = {
         kind: 'local', index: next++, name: name.text, type, ...(literals && { literals }), ...(nullable && { nullable }),
+        ...(recordFields && { fields: recordFields.filter((name) => fields.some((field) => field.name === name)) }),
       };
       variables.set(symbolOf(name), variable);
       visible.names.set(name.text, variable);
@@ -665,6 +668,8 @@ export async function lowerFunction(
     if (value.type !== left.type) throw new TypeError(`cannot lower a ${value.type} in a ${left.type}`);
     if (left.kind === 'field') {
       out.push({ kind: 'write', object: left.object, field: left.field, value, span, targetSpan: left.span });
+    } else if (left.kind === 'element-field') {
+      out.push({ kind: 'write-element-field', object: left.object, field: left.field, value, span, targetSpan: left.span });
     } else if (left.kind === 'element') {
       out.push({ kind: 'write-element', array: left.array, index: left.index, value, update: true, span, targetSpan: left.span });
     } else if (left.kind === 'variable') out.push({ kind: 'assign', variable: left.variable, value, span });
@@ -679,11 +684,12 @@ export async function lowerFunction(
       throw new TypeError(`cannot lower ${SyntaxKind[node.kind]} as an assignment`);
     }
     if (assignment.left.kind === SyntaxKind.PropertyAccessExpression) {
-      const { object, field } = access(assignment.left as PropertyAccessExpression, inBody);
-      const type = staticType(field.type, field.nullable);
-      const value = coerce(expression(assignment.right, inBody), type);
-      if (value.type !== type) throw new TypeError(`cannot lower a ${value.type} in the field ${field.name}`);
-      out.push({ kind: 'write', object, field: field.name, value, span, targetSpan: position(assignment.left) });
+      const left = access(assignment.left as PropertyAccessExpression, inBody);
+      const value = coerce(expression(assignment.right, inBody), left.type);
+      if (value.type !== left.type) throw new TypeError(`cannot lower a ${value.type} in the field ${left.field}`);
+      const write = { field: left.field, value, span, targetSpan: left.span };
+      if (left.kind === 'field') out.push({ ...write, kind: 'write', object: left.object });
+      else out.push({ ...write, kind: 'write-element-field', object: left.object });
       return;
     }
     if (assignment.left.kind === SyntaxKind.ElementAccessExpression) {
@@ -710,7 +716,7 @@ export async function lowerFunction(
   // The record variables that the body can assign or has made, with the modeled fields that their types declare.
   function recordScope(check: LoopCheck): Variable[] {
     return check.scope.flatMap(({ name, type, parameter, assigned, hidden }) => {
-      if (typeof type === 'string' || (parameter && !assigned)) return [];
+      if (typeof type === 'string' || 'element' in type || (parameter && !assigned)) return [];
       const variable = hidden ? variables.get(symbolOf(hidden)) : named(name);
       if (variable?.type !== 'record') throw new TypeError(`${name} is not a record variable at the loop`);
       variable.fields = fields.filter((field) => type.members.get(field.name)?.kind === 'value').map((field) => field.name);

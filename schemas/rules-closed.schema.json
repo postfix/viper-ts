@@ -64,6 +64,7 @@
               "scalar.builtins",
               "heap.array",
               "heap.array.tagged",
+              "heap.array.record",
               "contract.quantifier"
             ]
           },
@@ -147,7 +148,8 @@
         "bigint[]",
         "boolean[]",
         "number[]",
-        "string[]"
+        "string[]",
+        "record[]"
       ]
     }
   }

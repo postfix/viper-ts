@@ -18,7 +18,7 @@
           "id": { "type": "string", "pattern": "^[a-z]+(-[a-z]+)*$" },
           "syntax": { "type": ["string", "null"] },
           "ecmascript": { "type": "string", "pattern": "^sec-[a-z-]+$" },
-          "capability": { "enum": ["scalar.bool", "scalar.bigint", "scalar.number", "scalar.string", "scalar.tagged", "heap.record", "control.loop", "call.closed", "function.inferred-result", "scalar.math", "module.constant", "function.value", "scalar.number-bits", "scalar.number-shift", "scalar.bigint-bits", "scalar.number-remainder", "scalar.bigint-power", "scalar.builtins", "heap.array", "heap.array.tagged", "contract.quantifier"] },
+          "capability": { "enum": ["scalar.bool", "scalar.bigint", "scalar.number", "scalar.string", "scalar.tagged", "heap.record", "control.loop", "call.closed", "function.inferred-result", "scalar.math", "module.constant", "function.value", "scalar.number-bits", "scalar.number-shift", "scalar.bigint-bits", "scalar.number-remainder", "scalar.bigint-power", "scalar.builtins", "heap.array", "heap.array.tagged", "heap.array.record", "contract.quantifier"] },
           "representation": {
             "description": "The type of the value that the rule works on; null for a rule that reads no value",
             "enum": ["bigint", "boolean", "number", "record", "string", "tagged", "array", null]
@@ -49,7 +49,7 @@
     }
   },
   "definitions": {
-    "type": { "enum": ["bigint", "boolean", "number", "record", "string", "bigint?", "boolean?", "number?", "string?", "bigint[]", "boolean[]", "number[]", "string[]"] },
+    "type": { "enum": ["bigint", "boolean", "number", "record", "string", "bigint?", "boolean?", "number?", "string?", "bigint[]", "boolean[]", "number[]", "string[]", "record[]"] },
     "cases": { "type": "array", "minItems": 1, "items": { "type": "string", "pattern": "^(t262-)?(true|false)(-[a-z]+)+$" } }
   }
 }

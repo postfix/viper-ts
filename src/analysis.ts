@@ -17,7 +17,7 @@ import {
   type Status, type TargetResult, type ClaimConstant, type Value,
 } from "./evidence/receipt.ts";
 import { elementTypeOf, isArray, numberText, stringText, type ArrayKind } from "./values.ts";
-import { elementTypesOf } from "./lower/loops.ts";
+import { elementTypesOf, madeInMethod } from "./lower/loops.ts";
 import { MAX_CONTENT_MARKS, MAX_FILE_MARKS, MAX_TOTAL_BYTES } from "./evidence/bundle.ts";
 import { fitBundle } from "./evidence/fit.ts";
 import type { ReplayRequest } from "./evidence/container.ts";
@@ -39,7 +39,7 @@ import { structureOf } from "./json.ts";
 import type { Expression, FunctionIr, Statement } from "./lower/ir.ts";
 import { lowerFunction, rules as enabledRules, type Callee } from "./lower/lower.ts";
 import { indexTermsOf } from "./lower/quantifiers.ts";
-import { emitPrecondition, emitProgram, modelParameters, ProgramLimitError, type Program } from "./silver/emit.ts";
+import { emitPrecondition, emitProgram, modelParameters, usesRecordSets, ProgramLimitError, type Program } from "./silver/emit.ts";
 import { MapBuilder } from "./silver/map.ts";
 import { resolvedClause, type ResolvedContract } from "./evidence/contract.ts";
 import { textProblem } from "./silver/text.ts";
@@ -533,8 +533,9 @@ function domainIds({ parameters, fields, effects }: FunctionIr): string[] {
 // The reads of an expression and the reads and writes of a body, each with the span that its obligation has.
 // Clauses, the copies of the entry state and the writes that fill a new object have none. Both switches name
 // every node and return a value, so a new node of the IR does not compile until it is named here.
-function neededByExpression(e: Expression, callees: FunctionIr["callees"]): Needed[] {
-  const all = (...operands: Expression[]) => operands.flatMap((operand) => neededByExpression(operand, callees));
+function neededByExpression(e: Expression, callees: FunctionIr["callees"], held?: Expression): Needed[] {
+  if (e === held) return [];
+  const all = (...operands: Expression[]) => operands.flatMap((operand) => neededByExpression(operand, callees, held));
   switch (e.kind) {
     case "literal":
     case "variable": return [];
@@ -546,16 +547,17 @@ function neededByExpression(e: Expression, callees: FunctionIr["callees"]): Need
     case "binary": return all(e.left, e.right);
     case "conditional": return all(e.condition, e.whenTrue, e.whenFalse);
     case "field": return [{ kind: "read_effect", sourceSpan: e.span }];
+    case "element-field": return [...all(e.object), { kind: "read_effect", sourceSpan: e.span }];
     case "element": return [...all(e.array, e.index), { kind: "read_effect", sourceSpan: e.span }, { kind: "index_bounds", sourceSpan: e.span }];
     case "quantifier": throw new TypeError("a quantifier in a body");
-    case "allocate": return e.fields.flatMap(({ value }) => neededByExpression(value, callees));
-    case "array-literal": return e.elements.flatMap((value) => neededByExpression(value, callees));
+    case "allocate": return e.fields.flatMap(({ value }) => neededByExpression(value, callees, held));
+    case "array-literal": return e.elements.flatMap((value) => neededByExpression(value, callees, held));
     case "call": {
       const { fn } = callees[e.callee]!;
       const index = e.callee;
       return [
-        ...e.arguments.flatMap((argument) => neededByExpression(argument, callees)),
-        ...[...fn.effects, ...fn.elementEffects ?? []].map(({ id, parameter }): Needed =>
+        ...e.arguments.flatMap((argument) => neededByExpression(argument, callees, held)),
+        ...[...fn.effects, ...fn.elementEffects ?? [], ...fn.elementFieldEffects ?? []].map(({ id, parameter }): Needed =>
           ({ kind: "call_effect", sourceSpan: e.arguments[parameter]!.span, callee: { index, id } })),
         ...domainIds(fn).map((id): Needed => ({ kind: "call_requires", sourceSpan: e.span, callee: { index, id } })),
         ...fn.requires.map(({ id }): Needed => ({ kind: "call_requires", sourceSpan: e.span, callee: { index, id } })),
@@ -574,6 +576,10 @@ function neededByStatement(s: Statement, callees: FunctionIr["callees"]): Needed
     case "evaluate": return read(s.value);
     case "if": return [...read(s.condition), ...all(s.thenBody), ...all(s.elseBody)];
     case "write": return [...read(s.value), { kind: "write_effect", sourceSpan: s.targetSpan }];
+    case "write-element-field": return [
+      ...read(s.object), ...neededByExpression(s.value, callees, s.object),
+      { kind: "write_effect", sourceSpan: s.targetSpan },
+    ];
     case "write-element": return [
       // Of an update, the array and the index stand in the read of the value.
       ...(s.update ? [] : [...read(s.array), ...read(s.index)]), ...read(s.value),
@@ -588,8 +594,36 @@ function neededByStatement(s: Statement, callees: FunctionIr["callees"]): Needed
 }
 
 /** The obligations that the lowered body needs, see Needed in decision.ts. */
-export function neededOf({ body, callees }: FunctionIr): Needed[] {
-  return body.flatMap((statement) => neededByStatement(statement, callees));
+export function neededOf(fn: FunctionIr): Needed[] {
+  const { body, callees, parameters } = fn;
+  const needed = body.flatMap((statement) => neededByStatement(statement, callees));
+  if (!usesRecordSets(fn)) return needed;
+  const createdArrays = madeInMethod(fn);
+  const escape = (sourceSpan: Needed["sourceSpan"]) => needed.push({ kind: "record_escape", sourceSpan });
+  const seen = new WeakSet<object>();
+  const visit = (node: unknown): void => {
+    if (typeof node !== "object" || node === null || seen.has(node)) return;
+    seen.add(node);
+    const value = node as Extract<Expression, { kind: "call" }> | Extract<Statement, { kind: "write-element" }>;
+    if (value.kind === "write-element" && value.array.type === "record[]" &&
+      parameters.some(({ type }) => type === "record[]")) escape(value.targetSpan);
+    if (value.kind === "call") {
+      const callee = callees[value.callee]!.fn;
+      const writesEntry = (callee.elementEffects ?? []).some(({ parameter, mode }) => {
+        if (mode !== "write" || callee.parameters[parameter]?.type !== "record[]") return false;
+        const arg = value.arguments[parameter]!;
+        return arg.kind !== "variable" || !createdArrays.has(arg.variable);
+      });
+      if (writesEntry) {
+        for (const [i, { type }] of callee.parameters.entries()) {
+          if (type === "record" || type === "record[]") escape(value.arguments[i]!.span);
+        }
+      }
+    }
+    for (const child of Object.values(node)) visit(child);
+  };
+  visit(body);
+  return needed;
 }
 
 // The invariant clauses of all loops.
@@ -624,7 +658,7 @@ function resolvedContract(ir: FunctionIr, claim: Claim, file: string, symbol: st
 export function elementLinesOf(ir: FunctionIr): ("element_frame" | "element_return")[] {
   const typeOf = (parameter: number) => elementTypeOf(ir.parameters[parameter]!.type as ArrayKind);
   const given = new Set(ir.parameters.flatMap((parameter) => isArray(parameter.type) ? [elementTypeOf(parameter.type)] : []));
-  const named = new Set((ir.elementEffects ?? []).map(({ parameter }) => typeOf(parameter)));
+  const named = new Set([...(ir.elementEffects ?? []), ...(ir.elementFieldEffects ?? [])].map(({ parameter }) => typeOf(parameter)));
   return elementTypesOf(ir).flatMap((type) => [
     ...(given.has(type) ? ["element_frame" as const] : []), ...(named.has(type) ? [] : ["element_return" as const]),
   ]);
@@ -654,12 +688,14 @@ function numberVariable(term: Expression, clauseId?: string): Division[] {
 
 // The bigint divisions and remainders, which throw on a zero divisor; dividing numbers never does. Not by the
 // emitter's own test, so that a fault there does not hide a missing obligation.
-function dividing(e: Expression, clauseId?: string): Division[] {
-  const all = (...operands: Expression[]) => operands.flatMap((operand) => dividing(operand, clauseId));
+function dividing(e: Expression, clauseId?: string, held?: Expression): Division[] {
+  if (e === held) return [];
+  const all = (...operands: Expression[]) => operands.flatMap((operand) => dividing(operand, clauseId, held));
   switch (e.kind) {
     case "literal":
     case "variable":
     case "field": return [];
+    case "element-field": return all(e.object);
     case "unary":
     case "wrap":
     case "array-length":
@@ -684,9 +720,9 @@ function dividing(e: Expression, clauseId?: string): Division[] {
       return [...inside, { ...found, sourceSpan: e.span }];
     }
     case "conditional": return all(e.condition, e.whenTrue, e.whenFalse);
-    case "allocate": return e.fields.flatMap(({ value }) => dividing(value, clauseId));
-    case "array-literal": return e.elements.flatMap((value) => dividing(value, clauseId));
-    case "call": return e.arguments.flatMap((argument) => dividing(argument, clauseId));
+    case "allocate": return e.fields.flatMap(({ value }) => dividing(value, clauseId, held));
+    case "array-literal": return e.elements.flatMap((value) => dividing(value, clauseId, held));
+    case "call": return e.arguments.flatMap((argument) => dividing(argument, clauseId, held));
   }
 }
 
@@ -695,6 +731,7 @@ function divisionsOfStatement(s: Statement): Division[] {
     case "assign":
     case "return":
     case "write": return dividing(s.value);
+    case "write-element-field": return [...dividing(s.object), ...dividing(s.value, undefined, s.object)];
     case "write-element": return [...(s.update ? [] : [...dividing(s.array), ...dividing(s.index)]), ...dividing(s.value)];
     case "if": return [...dividing(s.condition), ...[...s.thenBody, ...s.elseBody].flatMap(divisionsOfStatement)];
     // A division of an invariant clause has one obligation, although Silicon can report it for the start and the round.
@@ -763,7 +800,7 @@ async function checkTargetSource(run: TargetRun): Promise<Ended | Checked> {
       functionValues: open.has("function.value"),
       // Constants are looked up also while their gate is closed, so that the refusal can name the gate.
       constants: true,
-      arrays: open.has("heap.array"), taggedArrays: open.has("heap.array.tagged") }));
+      arrays: open.has("heap.array"), taggedArrays: open.has("heap.array.tagged"), recordArrays: open.has("heap.array.record") }));
   // A callee has a signature when its parameters, result type and effects are accepted. A wrong clause or a
   // missing invariant, which are checked after its types, leave it.
   const reason = check.reasonCode as ReasonCode | null;
@@ -1065,6 +1102,7 @@ async function proveTarget(
     text: textProblem(program.text, ir),
     divisions: divisionsOf(ir),
     elementLines: elementLinesOf(ir),
+    ...(usesRecordSets(ir) && { recordLines: ir.fields.reduce((sum, field) => sum + (field.nullable ? 2 : 1), 0) }),
     converted: convertedOf(ir),
     postconditions: contract.ensures.map(({ id }) => id),
     effects: claimEffects,

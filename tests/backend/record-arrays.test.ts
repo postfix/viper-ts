@@ -97,3 +97,57 @@ ${names.map((name) => `export function ${name}(a: [Cell], once: boolean): bigint
   assert.deepEqual(judged.obligations.flatMap(({ kind, state }, i) => state === 'REJECTED'
     ? [[obligations[i]!.member, kind]] : []), [['m_refused', 'write_effect']]);
 });
+
+test('each modular array field write checks its own argument and index', LIMIT, async () => {
+  const programs = await lowerControl(`
+type Cell = { value: bigint };
+export function step(a: [Cell]): bigint { const c = a[0]; c.value = 1n; return 0n; }
+export function allowed(a: [Cell], b: [Cell]): bigint { step(a); return step(b); }
+export function refused(a: [Cell], b: [Cell]): bigint { step(a); return step(b); }
+`, [
+    { symbol: 'step', effects: ['w a.[].value'] },
+    { symbol: 'allowed', effects: ['w a.[].value', 'w b.[].value'] },
+    { symbol: 'refused', effects: ['w a.[].value', 'r b.[].value'] },
+  ], { recordArrays: true });
+  const { text, obligations } = together(programs);
+  const result = await run(folder, 'record-array-separate-call-checks', text);
+  assert.equal(result.outcome, 'verification_failure', JSON.stringify(result.result));
+  const judged = judgeProof(obligations, result);
+  assert.deepEqual(judged.unmatched, [], JSON.stringify(result.result?.errors));
+  assert.deepEqual(judged.obligations.flatMap(({ kind, state }, i) => state === 'REJECTED'
+    ? [[obligations[i]!.member, kind]] : []), [['m_refused', 'call_effect'], ['m_refused', 'record_frame']]);
+});
+
+test('a direct record-array field update reads its receiver once and preserves the old field for contracts', LIMIT, async () => {
+  const programs = await lowerControl(`
+type Cell = { value: bigint };
+export function allowed(a: [Cell]): bigint { a[0]!.value += 1n; return a[0].value; }
+export function refused(a: [Cell]): bigint { a[0]!.value += 2n; return a[0].value; }
+`, ['allowed', 'refused'].map((symbol) => ({
+    symbol, effects: ['w a.[].value'], ensures: ['result === old(a[0].value) + 1n'],
+  })), { recordArrays: true });
+  const { text, obligations } = together(programs);
+  const result = await run(folder, 'record-array-direct-field-update', text);
+  assert.equal(result.outcome, 'verification_failure', JSON.stringify(result.result));
+  const judged = judgeProof(obligations, result);
+  assert.deepEqual(judged.unmatched, [], JSON.stringify(result.result?.errors));
+  assert.deepEqual(judged.obligations.flatMap(({ kind, state }, i) => state === 'REJECTED'
+    ? [[obligations[i]!.member, kind]] : []), [['m_refused', 'postcondition']]);
+});
+
+test('a local record array can store a newly allocated record and read its field', LIMIT, async () => {
+  const programs = await lower(`
+type Cell = { value: bigint };
+export function f(p: Cell, choose: boolean): bigint {
+  const a: [Cell] = [p];
+  const b: [Cell] = [p];
+  const c = choose ? a : b;
+  const fresh = { value: 5n };
+  c[0] = fresh;
+  return c[0].value;
+}
+`, [{ symbol: 'f', ensures: ['result === 5n'] }], { recordArrays: true });
+  const { text } = together(programs);
+  const result = await run(folder, 'record-array-local-allocation', text);
+  assert.equal(result.outcome, 'success', JSON.stringify(result.result?.errors));
+});

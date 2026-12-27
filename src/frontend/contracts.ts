@@ -1,8 +1,8 @@
 // Reads contracts.json and checks its clauses. A clause is only parsed, never run.
 import { API } from 'typescript/async';
 import {
-  SyntaxKind, type CallExpression, type Expression, type ExpressionStatement, type Identifier, type Node,
-  type ParenthesizedExpression, type PropertyAccessExpression, type SourceFile,
+  SyntaxKind, type CallExpression, type ElementAccessExpression, type Expression, type ExpressionStatement, type Identifier, type Node,
+  type NonNullExpression, type ParenthesizedExpression, type PropertyAccessExpression, type SourceFile,
 } from 'typescript/ast';
 import { serverFS, type FileSystemCallbacks } from 'typescript/fs';
 import { quantifierOf, ruleOn } from '../lower/lower.ts';
@@ -184,10 +184,23 @@ export async function parseClauses(
 /** `clause` is null when the cause is a parameter's name, and in the entry that counts the rejections not listed. */
 export interface ClauseRejection { clause: Clause | null; message: string }
 
-const recordOf = (fields: readonly { name: string; type: ValueType; nullable?: readonly Nullish[] }[]): RecordType => ({
+const recordOf = (fields: readonly { name: string; type: ValueType; literals?: readonly string[]; nullable?: readonly Nullish[] }[]): RecordType => ({
   declaration: undefined,
-  members: new Map(fields.map(({ name, type, nullable }) => [name, { kind: 'value', type, readonly: false, ...(nullable && { nullable }) }])),
+  members: new Map(fields.map(({ name, type, literals, nullable }) => [name,
+    { kind: 'value', type, readonly: false, ...(literals && { literals }), ...(nullable && { nullable }) }])),
 });
+
+function recordArrayElementRoot(node: Expression): string | undefined {
+  while (node.kind === SyntaxKind.ParenthesizedExpression) node = (node as ParenthesizedExpression).expression;
+  if (node.kind === SyntaxKind.NonNullExpression) {
+    node = (node as NonNullExpression).expression;
+    while (node.kind === SyntaxKind.ParenthesizedExpression) node = (node as ParenthesizedExpression).expression;
+  }
+  if (node.kind !== SyntaxKind.ElementAccessExpression) return undefined;
+  node = (node as ElementAccessExpression).expression;
+  while (node.kind === SyntaxKind.ParenthesizedExpression) node = (node as ParenthesizedExpression).expression;
+  return node.kind === SyntaxKind.Identifier ? (node as Identifier).text : undefined;
+}
 
 // Where a clause stands, and what its names mean there.
 interface Names {
@@ -200,6 +213,8 @@ interface Names {
   field(root: string, field: string, insideOld: boolean): string | undefined;
   /** Why an element of the array `root` is refused, or nothing. */
   element(root: string, insideOld: boolean): string | undefined;
+  /** Why a field of an element of the array `root` is refused, or nothing. */
+  elementField(root: string, field: string, insideOld: boolean): string | undefined;
   /** What a name that `type` does not have means, when it is a variable of a module. */
   constant(name: string): ConstantUse | undefined;
   /** Whether a function or a variable of a module has the name of a form that the clause calls. */
@@ -232,9 +247,15 @@ export function checkClauses(
   // The first clause that uses each rule.
   const places = new Map<string, SourcePosition>();
   // A record has the fields that its parameter lists; clauses compare records of any two types.
-  const types = new Map(parameters.map((parameter): [string, ExpressionType] => [parameter.name,
-    parameter.type === 'record' ? recordOf(parameter.fields)
-      : parameter.type === 'array' ? arrayOf(parameter.element, parameter.literals, parameter.nullable) : staticType(parameter.type, parameter.nullable)]));
+  const types = new Map(parameters.map((parameter): [string, ExpressionType] => {
+    if (parameter.type === 'record') return [parameter.name, recordOf(parameter.fields)];
+    if (parameter.type === 'array' && parameter.element === 'record') {
+      const element = recordOf(parameter.fields);
+      return [parameter.name, { ...element, element, ...(parameter.length !== undefined && { length: parameter.length }) }];
+    }
+    return [parameter.name, parameter.type === 'array'
+      ? arrayOf(parameter.element, parameter.literals, parameter.nullable) : staticType(parameter.type, parameter.nullable)];
+  }));
   // With such a parameter the two words are ambiguous, so no clause is read.
   const reserved = ['result', 'old'].find((name) => types.has(name));
   if (reserved) return { rejections: [{ clause: null, message: `a parameter cannot be named ${reserved}` }], rules: [], places, constants: read };
@@ -263,9 +284,13 @@ export function checkClauses(
     : `${root}.${field} needs { "root": "${root}", "field": "${field}", "mode": "read" } in effects`);
   const needsElements = (root: string) => (contract.effects.some((effect) => effect.elements && effect.root === root) ? undefined
     : `${root}[...] needs { "root": "${root}", "elements": true, "mode": "read" } in effects`);
+  const needsElementField = (root: string, field: string) => (contract.effects.some((effect) =>
+    effect.elements && effect.root === root && effect.field === field) ? undefined
+    : `${root}[...].${field} needs { "root": "${root}", "elements": true, "field": "${field}", "mode": "read" } in effects`);
   for (const list of ['requires', 'ensures'] as const) {
     const ensures = list === 'ensures';
-    const names = { type: (name: string) => types.get(name), result: ensures, old: ensures, field: needsEffect, element: needsElements };
+    const names = { type: (name: string) => types.get(name), result: ensures, old: ensures, field: needsEffect,
+      element: needsElements, elementField: (root: string, field: string) => needsElementField(root, field) };
     for (const clause of contract[list]) check(clause, names);
   }
   // The same key as in checkFunction, which has matched every entry with a loop.
@@ -295,6 +320,10 @@ export function checkClauses(
       element: (root, insideOld) => {
         const { parameter, assigned } = scope.get(root)!;
         return insideOld || (parameter && !assigned) ? needsElements(root) : undefined;
+      },
+      elementField: (root, field, insideOld) => {
+        const { parameter, assigned } = scope.get(root)!;
+        return insideOld || (parameter && !assigned) ? needsElementField(root, field) : undefined;
       },
     };
     for (const clause of clauses) check(clause, names);
@@ -359,16 +388,20 @@ export function checkClauses(
         }
         return undefined;
       },
-      property(node: PropertyAccessExpression) {
-        const { text: root } = objectName(node);
+      property(node: PropertyAccessExpression, object?: ExpressionType) {
+        const root = object === undefined ? objectName(node).text : recordArrayElementRoot(node.expression);
         const { text: field } = node.name as Identifier;
-        const record = this.identifier(objectName(node));
+        if (!root) {
+          reject('an element in a clause is read from a name');
+          return undefined;
+        }
+        const record = object ?? this.identifier(objectName(node));
         if (!record) return undefined;
         if (typeof record === 'string') {
           reject(`${root} is not a record`);
           return undefined;
         }
-        const problem = names.field(root, field, insideOld);
+        const problem = object === undefined ? names.field(root, field, insideOld) : names.elementField(root, field, insideOld);
         if (problem) {
           reject(problem);
           return undefined;

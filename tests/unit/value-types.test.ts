@@ -105,3 +105,35 @@ test('record has a name in the program, a slot for each field, a counterexample 
     accesses: [{ operation: 'read', object: 'o0', field: 'value' }], agree: true,
   });
 });
+
+test('record array references keep their identity through harness reads and writes', (t) => {
+  const ref = (id: string) => ({ type: 'record', ref: id });
+  const objects = [
+    { id: 'o0', elements: [ref('o1'), ref('o2')] },
+    { id: 'o1', fields: { value: { type: 'bigint', value: '1' } } },
+    { id: 'o2', fields: { value: { type: 'bigint', value: '2' } } },
+  ];
+  const input = { arguments: [ref('o0'), ref('o1')], objects };
+  const folder = mkdtempSync(join(tmpdir(), 'viper-ts-record-array-'));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  writeWorkFolder(folder, Buffer.from(`export function f(a, p) {
+    a[0].value = 3n;
+    a[1] = p;
+    return a[0] === a[1];
+  }\n`));
+  const printed = execFileSync(process.execPath, [join(folder, 'harness.mjs')], { input: JSON.stringify({ export: 'f', inputs: [input] }) });
+  assert.deepEqual(JSON.parse(printed.toString()), {
+    index: 0, returned: { type: 'boolean', value: true }, agree: true,
+    heap: [
+      { id: 'o0', length: 2, elements: { 0: ref('o1'), 1: ref('o1') } },
+      { id: 'o1', fields: { value: { type: 'bigint', value: '3' } } },
+      objects[2],
+    ],
+    accesses: [
+      { operation: 'read', object: 'o0', field: '0' },
+      { operation: 'write', object: 'o1', field: 'value' },
+      { operation: 'write', object: 'o0', field: '1' },
+      { operation: 'read', object: 'o0', field: '1' },
+    ],
+  });
+});

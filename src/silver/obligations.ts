@@ -61,6 +61,8 @@ const ERRORS: Record<Obligation['kind'], { error: string; reason?: string }> = {
   // cannot fail in a correct program, at any position inside it.
   element_frame: { error: 'postcondition.violated', reason: 'assertion.false' },
   element_return: { error: 'postcondition.violated', reason: 'insufficient.permission' },
+  record_frame: { error: 'postcondition.violated', reason: 'assertion.false' },
+  record_return: { error: 'postcondition.violated', reason: 'insufficient.permission' },
   translation_check: { error: 'assert.failed', reason: 'assertion.false' },
   // Any reason, anywhere inside the clause.
   well_formed: { error: 'not.wellformed' },

@@ -77,6 +77,9 @@ function literals(expression: Expression, found: (bigint | number | string)[]): 
     case "array-length":
       literals(expression.operand, found);
       return;
+    case "element-field":
+      literals(expression.object, found);
+      return;
     case "element":
       literals(expression.index, found);
       return;
@@ -324,6 +327,7 @@ function reads(e: Expression, slots: Set<string>): boolean {
     case "literal": return true;
     case "variable":
     case "field":
+    case "element-field":
     case "array-length":
     case "element": {
       const slot = e.type === "record" || (typeof e.type === "string" && isArray(e.type)) ? undefined : slotOf(e);

@@ -63,7 +63,7 @@ export type Parameter =
   | { name: string; type: 'array'; element: 'record'; fields: Field[]; length?: number; literals?: never; nullable?: never };
 
 /** What a declared type allows: the values of its base type, or of its literals, and its `nullable`. */
-export interface Declared { type: ScalarType | ArrayKind; literals?: readonly string[] | undefined; nullable?: readonly Nullish[] | undefined }
+export interface Declared { type: ScalarType | ArrayKind; recordFields?: readonly string[]; literals?: readonly string[] | undefined; nullable?: readonly Nullish[] | undefined }
 
 /** The static type of a parameter, result or variable with this base type. */
 const DIFFERENT_RECORDS = 'the two sides of ? : have different record types';
@@ -219,7 +219,7 @@ export interface ExpressionContext {
   /** `a[e]` of an element of the type. */
   element?(type: ElementType, node: ElementAccessExpression): void;
   /** `a.f`, after the check of its form. */
-  property(node: PropertyAccessExpression): ExpressionType | undefined;
+  property(node: PropertyAccessExpression, object?: ExpressionType): ExpressionType | undefined;
   /** Both sides of `? :` need one record type: in a function body, not in a clause. */
   sameRecords: boolean;
   /** The two sides of `? :` have a field of this name with types that only a use of the field tells apart. */
@@ -302,6 +302,7 @@ interface Walk extends Pick<ExpressionContext, 'reject' | 'rejectType' | 'used' 
   declaresFunction: (name: string) => boolean;
   /** Whether the gate of arrays is open. */
   arraysOpen: boolean;
+  recordArraysOpen: boolean;
   arrayKinds: Set<ArrayKind>;
   /** The array parameters and variables so far. */
   arrays: number;
@@ -357,6 +358,14 @@ function accessOfName(context: Pick<ExpressionContext, 'reject'>, node: Property
   if (object.kind === SyntaxKind.Identifier && name.kind === SyntaxKind.Identifier) return true;
   context.reject(node, 'a field can be read and written only as a.f, where a is a parameter or a local variable');
   return false;
+}
+
+function recordElementObject(node: Node): ElementAccessExpression | undefined {
+  node = unbracketed(node);
+  if (node.kind === SyntaxKind.NonNullExpression) node = unbracketed((node as NonNullExpression).expression);
+  if (node.kind !== SyntaxKind.ElementAccessExpression) return undefined;
+  const array = unbracketed((node as ElementAccessExpression).expression);
+  return array.kind === SyntaxKind.Identifier ? node as ElementAccessExpression : undefined;
 }
 
 /** The name in `a.f` of an accepted form. */
@@ -454,6 +463,16 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
     if ((syntax === '/' || syntax === '%' || syntax === '**') && found.signature.result === 'bigint') context.checks.count += 1;
     const { result } = found.signature;
     const branch = kinds[1];
+    if (result === 'record[]') {
+      const a = types[1];
+      const b = types[2];
+      if (!isRecordArray(a) || !isRecordArray(b)) return undefined;
+      if (!sameRecordType(a.element, b.element, (name) => context.differs(name, node))) {
+        context.rejectType(node, DIFFERENT_RECORDS);
+        return undefined;
+      }
+      return a;
+    }
     if (isArray(result) && branch !== undefined && isArray(branch)) return branch;
     if (result !== 'record') return result;
     // Only `? :` has a record as its result.
@@ -568,6 +587,12 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
         context.used.add('length-string', access);
         return 'number';
       }
+    }
+    if (recordElementObject(expression)) {
+      only(context, access, [expression, name]);
+      const object = checkExpression(context, expression, depth + 1);
+      if (object === undefined) return undefined;
+      return context.property(access, object);
     }
     return accessOfName(context, access) ? context.property(access) : undefined;
   }
@@ -730,9 +755,7 @@ function noPlainValue(walk: Walk, node: Node, type: RecordType, text: string, me
 }
 
 // The type of the field in an accepted `a.f` of a function body.
-function fieldOf(walk: Walk, node: PropertyAccessExpression, scope: Scope): ScalarType | undefined {
-  const object = resolve(walk, objectName(node), scope)?.type;
-  if (!object) return undefined;
+function fieldOfType(walk: Walk, node: PropertyAccessExpression, object: ExpressionType): ScalarType | undefined {
   const { text } = node.name as Identifier;
   if (isArray(kindOf(object))) {
     walk.reject(node.name, text === 'length' ? 'the length of an array cannot be assigned' : 'an array has only the property length');
@@ -742,15 +765,28 @@ function fieldOf(walk: Walk, node: PropertyAccessExpression, scope: Scope): Scal
     walk.rejectType(node.name, `${aOrNone(object)}${words(object)} has no fields`);
     return undefined;
   }
+  const record = object as RecordType;
   walk.modeled.add(text);
-  const member = object.members.get(text);
+  const member = record.members.get(text);
   if (member?.kind === 'value') {
     const type = staticType(member.type, member.nullable);
     walk.typed(type, node);
     return type;
   }
-  noPlainValue(walk, node.name, object, text, member?.kind);
+  noPlainValue(walk, node.name, record, text, member?.kind);
   return undefined;
+}
+
+function fieldOf(walk: Walk, node: PropertyAccessExpression, scope: Scope): ScalarType | undefined {
+  const object = resolve(walk, objectName(node), scope)?.type;
+  return object ? fieldOfType(walk, node, object) : undefined;
+}
+
+function fieldTarget(walk: Walk, node: PropertyAccessExpression, scope: Scope, depth: number): ScalarType | undefined {
+  only(walk, node, [node.expression, node.name]);
+  if (!recordElementObject(node.expression)) return accessOfName(walk, node) ? fieldOf(walk, node, scope) : undefined;
+  const object = typeOf(walk, node.expression, scope, depth + 1);
+  return object ? fieldOfType(walk, node, object) : undefined;
 }
 
 // Notes the rule of a statement, a field write or a call on a value of this type. A value whose type is not
@@ -780,8 +816,8 @@ function typeOf(walk: Walk, node: Node, scope: Scope, depth: number): Expression
     if (walk.globals.has(name.pos) && Object.hasOwn(GLOBAL_NUMBERS, name.text) && !lookup(scope, name.text)) return useGlobal(walk.used, name.text, name);
     return resolve(walk, name, scope)?.type;
   };
-  const property = (access: PropertyAccessExpression) => {
-    const type = fieldOf(walk, access, scope);
+  const property = (access: PropertyAccessExpression, object?: ExpressionType) => {
+    const type = object ? fieldOfType(walk, access, object) : fieldOf(walk, access, scope);
     if (type) useOn(walk, 'read-field', type, access);
     return type;
   };
@@ -861,7 +897,7 @@ function checkCall(walk: Walk, node: CallExpression, scope: Scope, depth: number
   };
   // By parameter, the fields on which the callee has an effect.
   const touched = new Map<string, Set<string>>();
-  for (const { root, field, elements } of effects) if (!elements) touched.set(root, (touched.get(root) ?? new Set()).add(field!));
+  for (const { root, field } of effects) if (field !== undefined) touched.set(root, (touched.get(root) ?? new Set()).add(field));
   for (const [i, parameter] of parameters.entries()) {
     const type = types[i];
     const argument = args[i]!;
@@ -869,21 +905,30 @@ function checkCall(walk: Walk, node: CallExpression, scope: Scope, depth: number
       complete = false;
       continue;
     }
+    let record: RecordType;
+    let fields: Map<string, Field>;
     if (parameter.type === 'array') {
       const wanted = arrayOf(parameter.element, parameter.literals, parameter.nullable);
-      if (type !== wanted) refuse(argument, `expected ${words(wanted)}, not ${words(kindOf(type))}`);
-      continue;
+      if (kindOf(type) !== wanted) {
+        refuse(argument, `expected ${words(wanted)}, not ${words(kindOf(type))}`);
+        continue;
+      }
+      if (parameter.element !== 'record' || !isRecordArray(type)) continue;
+      record = type.element;
+      fields = new Map(parameter.fields.map((field) => [field.name, field]));
+    } else {
+      const wanted = parameter.type === 'record' ? parameter.type : staticType(parameter.type, parameter.nullable);
+      if (kindOf(type) === 'record' ? wanted !== 'record' : wanted === 'record' || !fits(walk, argument, type, wanted)) {
+        refuse(argument, `expected ${wanted}, not ${kindOf(type)}`);
+        continue;
+      }
+      if (parameter.type !== 'record' || typeof type === 'string') continue;
+      record = type;
+      fields = new Map(parameter.fields.map((field) => [field.name, field]));
     }
-    const wanted = parameter.type === 'record' ? parameter.type : staticType(parameter.type, parameter.nullable);
-    if (kindOf(type) === 'record' ? wanted !== 'record' : wanted === 'record' || !fits(walk, argument, type, wanted)) {
-      refuse(argument, `expected ${wanted}, not ${kindOf(type)}`);
-      continue;
-    }
-    if (parameter.type !== 'record' || typeof type === 'string') continue;
-    const fields = new Map(parameter.fields.map((field) => [field.name, field]));
     for (const name of touched.get(parameter.name) ?? []) {
       const { type: wanted, literals, nullable } = fields.get(name)!;
-      const member = type.members.get(name);
+      const member = record.members.get(name);
       if (member?.kind !== 'value' || domainType(member.type, member.literals, member.nullable) !== domainType(wanted, literals, nullable)) {
         refuse(argument, `${text} uses the field ${name} as a ${wanted}, which the type of this argument does not declare`);
         continue;
@@ -931,7 +976,10 @@ function checkBrought(walk: Walk): void {
 // tagged values there.
 function fits(walk: Walk, node: Node, type: ExpressionType, expected: ExpressionType): boolean {
   const [from, to] = [kindOf(type), kindOf(expected)];
-  if (from === to) return true;
+  if (from === to) {
+    return !isRecordArray(type) || !isRecordArray(expected) ||
+      sameRecordType(type.element, expected.element, (name) => walk.differing.push({ name, node }));
+  }
   if (from !== 'record' && to !== 'record' && !isArray(from) && isTagged(from) && baseOf(from as ScalarType) === to) {
     walk.used.add('narrow', node);
     return true;
@@ -966,7 +1014,7 @@ export function arrayLiteralOf(node: Node): ArrayLiteralExpression | undefined {
 // known, and otherwise the one type of its values.
 function checkArrayLiteral(
   walk: Walk, node: ArrayLiteralExpression, scope: Scope, depth: number, of: ExpressionType | undefined,
-): ArrayKind | undefined {
+): ExpressionType | undefined {
   if (depth >= MAX_DEPTH) {
     walk.reject(node, `more than ${MAX_DEPTH} nested levels`);
     return undefined;
@@ -979,6 +1027,7 @@ function checkArrayLiteral(
   }
   const wanted = typeof of === 'string' && isArray(of) && of !== 'record[]' ? elementTypeOf(of) as Exclude<ElementType, 'record'> : undefined;
   let element: Exclude<ElementType, 'record'> | undefined = wanted;
+  let record = isRecordArray(of) ? of.element : undefined;
   let complete = true;
   for (const member of node.elements) {
     if (member.kind === SyntaxKind.OmittedExpression || member.kind === SyntaxKind.SpreadElement) {
@@ -989,8 +1038,15 @@ function checkArrayLiteral(
     }
     const type = typeOf(walk, member, scope, depth + 1);
     if (type === undefined) complete = false;
-    else if (typeof type !== 'string' || isArray(type)) {
-      walk.rejectType(member, 'an array holds bigint, boolean, number or string values');
+    else if (typeof type !== 'string' && !isRecordArray(type) && walk.recordArraysOpen && !element &&
+      unbracketed(member).kind === SyntaxKind.Identifier) {
+      record ??= type;
+      if (!sameRecordType(type, record, (name) => walk.differing.push({ name, node: member }))) {
+        walk.rejectType(member, 'the records of an array must have one element type');
+      }
+      useOn(walk, 'initial-element', type, member);
+    } else if (record || typeof type !== 'string' || isArray(type)) {
+      walk.rejectType(member, 'an array literal needs one supported element type');
       complete = false;
     } else if (wanted) {
       useOn(walk, 'initial-element', wanted, member);
@@ -1004,6 +1060,7 @@ function checkArrayLiteral(
       if (type !== element) walk.rejectType(member, `the values of an array have one type, not ${element} and ${type}`);
     }
   }
+  if (record) return { ...record, element: record };
   if (element === undefined) {
     if (complete) walk.rejectType(node, 'an array literal without a value needs a written type');
     return undefined;
@@ -1115,6 +1172,7 @@ function checkArrayKind(walk: Walk, kind: ArrayKind, at: Node): void {
     walk.rejectType(at, 'arrays with overlapping element domains must have the same element type');
   }
   walk.arrayKinds.add(kind);
+  if (kind === 'record[]') walk.used.add('record-array-domain', at);
   if (literals || nullable) {
     walk.used.add('tagged-array-domain', at);
     walk.typed('nullish', at);
@@ -1136,7 +1194,7 @@ async function checkDeclarations(walk: Walk, node: Node, list: VariableDeclarati
     else walk.reject(declaration, 'a variable needs an initial value');
     mismatch(walk, declaration, value, written);
     // A variable can bring a record type of its own: a written one, or that of a literal.
-    if (written && typeof written !== 'string') walk.declared.push({ type: written, at: type! });
+    if (written && typeof written !== 'string') walk.declared.push({ type: isRecordArray(written) ? written.element : written, at: type! });
     else if (!type && value && typeof value !== 'string' && literalOf(initializer!)) {
       walk.declared.push({ type: value, at: initializer! });
     }
@@ -1145,10 +1203,14 @@ async function checkDeclarations(walk: Walk, node: Node, list: VariableDeclarati
     variable.declared = true;
     variable.type = type ? written : value;
     // An empty literal does not show which array it is.
-    if (typeof variable.type === 'string' && isArray(variable.type) && initializer && arrayLiteralOf(initializer)) {
-      walk.localDomains.set((name as Identifier).pos, { type: variable.type });
+    const local = variable.type && kindOf(variable.type);
+    const array = local && isArray(local) ? local : undefined;
+    if (isRecordArray(variable.type)) {
+      const recordFields = [...variable.type.element.members].filter(([, member]) => member.kind === 'value').map(([field]) => field);
+      walk.localDomains.set((name as Identifier).pos, { type: 'record[]', recordFields });
+    } else if (array && initializer && arrayLiteralOf(initializer)) {
+      walk.localDomains.set((name as Identifier).pos, { type: array });
     }
-    const array = typeof variable.type === 'string' && isArray(variable.type) ? variable.type : undefined;
     if (array) {
       checkArrayKind(walk, array, type ?? declaration);
       if (++walk.arrays === MAX_ARRAYS + 1) {
@@ -1224,7 +1286,7 @@ function checkAssignment(walk: Walk, at: Node, expression: Node, scope: Scope, d
   if (left.kind === SyntaxKind.PropertyAccessExpression) {
     const access = left as PropertyAccessExpression;
     // A write is no level of nesting of its own; the check of the form does not recurse.
-    const field = accessOfName(walk, access) ? fieldOf(walk, access, scope) : undefined;
+    const field = fieldTarget(walk, access, scope, depth);
     useOn(walk, 'write-field', field, at);
     return checkValue(walk, right, scope, depth, field);
   }
@@ -1237,7 +1299,7 @@ function checkAssignment(walk: Walk, at: Node, expression: Node, scope: Scope, d
 
 // The element `a[e]` that a write or an update stores in, with its type (M6 design "Order of evaluation"). The
 // array is a name, which the lines of a loop can give.
-function checkElementTarget(walk: Walk, node: ElementAccessExpression, scope: Scope, depth: number): Exclude<ElementType, 'record'> | undefined {
+function checkElementTarget(walk: Walk, node: ElementAccessExpression, scope: Scope, depth: number): ExpressionType | undefined {
   const { expression, argumentExpression, questionDotToken } = node;
   only(walk, node, [expression, argumentExpression]);
   if (questionDotToken) walk.reject(node, 'a?.[e] is not supported');
@@ -1248,7 +1310,8 @@ function checkElementTarget(walk: Walk, node: ElementAccessExpression, scope: Sc
   const array = typeOf(walk, expression, scope, depth);
   const index = typeOf(walk, argumentExpression, scope, depth);
   if (array === undefined || index === undefined) return undefined;
-  if (typeof array !== 'string' || !isArray(array)) {
+  const kind = kindOf(array);
+  if (!isArray(kind)) {
     walk.reject(node, 'ElementAccessExpression is not supported');
     return undefined;
   }
@@ -1256,8 +1319,8 @@ function checkElementTarget(walk: Walk, node: ElementAccessExpression, scope: Sc
     walk.rejectType(argumentExpression, 'the index of an array is a number');
     return undefined;
   }
-  const type = elementTypeOf(array);
-  return type === 'record' ? undefined : type;
+  const type = elementTypeOf(kind);
+  return type === 'record' ? (array as RecordArrayBinding).element : type;
 }
 
 // `x++`, `x += e` and the like (doc/viper-ts-updates-design.md), which mean `x = x <operator> e`.
@@ -1278,15 +1341,15 @@ function checkUpdate(
   if (element) {
     const targetType = checkElementTarget(walk, element, scope, depth);
     type = targetType;
-    const base = targetType && baseOf(targetType);
-    if (type && base !== 'bigint' && base !== 'number') {
+    const primitive = typeof targetType === 'string' && baseOf(targetType as ScalarType);
+    if (type && primitive !== 'bigint' && primitive !== 'number') {
       return walk.rejectType(expression, `${token} on an element needs a bigint or a number, not ${aOrNone(kindOf(type))}${words(kindOf(type))}`);
     }
     useOn(walk, 'write-element', type, at);
     if (type) useOn(walk, 'read-element', type, element);
   } else if (target.kind === SyntaxKind.PropertyAccessExpression) {
     const access = target as PropertyAccessExpression;
-    type = accessOfName(walk, access) ? fieldOf(walk, access, scope) : undefined;
+    type = fieldTarget(walk, access, scope, depth);
     useOn(walk, 'write-field', type, at);
     if (type) useOn(walk, 'read-field', type, access);
   } else {
@@ -1577,7 +1640,11 @@ export async function checkFunction(
           if (found.length !== undefined) walk.lengths.set(node, found.length);
           return arrayOf(found.element, found.literals, found.nullable);
         }
-        if (extensions.recordArrays && found.cause === 'an array of records is not supported') {
+        if (found.cause === 'an array of records is not supported') {
+          if (!extensions.recordArrays) {
+            refuseType(node, { cause: `an array of records: ${closedMessage('heap.array.record')}` });
+            return undefined;
+          }
           const records = await readRecordArrayType(end, checker, known, readable, target.isLibrary ?? (async () => false), readTypes);
           if ('element' in records) {
             if (records.length !== undefined) walk.lengths.set(node, records.length);
@@ -1605,6 +1672,7 @@ export async function checkFunction(
     nullables: new Map(),
     lengths: new Map(),
     arraysOpen: !!extensions.arrays,
+    recordArraysOpen: !!extensions.recordArrays,
     arrayKinds: new Set(),
     arrays: 0,
     localDomains: new Map(),
