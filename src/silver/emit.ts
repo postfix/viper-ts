@@ -1858,6 +1858,10 @@ function signature(out: Writer, name: string, bounded = false): void {
     const { literals, nullable } = out.fn.fields[fieldIndex(out.fn, effect.field)]!;
     if ((literals || nullable) && effect.mode === 'write') declared(out.domain(out.cell(effect), literals, nullable, out.tagCell(effect)));
   }
+  for (const { parameter, mode } of out.fn.elementEffects ?? []) {
+    const root = out.fn.parameters[parameter]!;
+    if (mode === 'write' && root.literals) declared(out.elementDomainOf(root));
+  }
   for (const clause of out.fn.ensures) {
     out.from(clause.span, 'ensures', 'contract', clause.id);
     out.write('\n  ensures ');

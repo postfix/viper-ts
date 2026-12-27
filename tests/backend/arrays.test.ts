@@ -374,3 +374,15 @@ test('a string array element proof is bounded by its declared literal domain', L
   for (const fn of programs) fn.parameters[0]!.literals = ['0078', '0079'];
   assert.deepEqual(await rejected('literal-domain', programs), ['m_wrong ensures[0]']);
 });
+
+test('an array write must preserve its declared literal domain', LIMIT, async () => {
+  const programs = await lower(`
+export function good(a: [string]): string { a[0] = "y"; return a[0]; }
+export function bad(a: [string]): string { a[0] = "z"; return a[0]; }
+`, [
+    { symbol: 'good', effects: ['w a.[]'] },
+    { symbol: 'bad', effects: ['w a.[]'] },
+  ]);
+  for (const fn of programs) fn.parameters[0]!.literals = ['0078', '0079'];
+  assert.deepEqual(await rejected('literal-domain-write', programs, 'kind'), ['m_bad declared_type']);
+});
