@@ -37,7 +37,8 @@ beforeEach(async () => {
 });
 const started: number[] = [];
 afterEach(() => {
-  mock.timers.reset();
+  mock.reset();
+  syncBuiltinESMExports();
   // A test that failed must not leave a program behind, which would also keep this process alive.
   for (const pid of started.splice(0)) {
     // 0 and negative numbers name whole groups, such as that of this process.

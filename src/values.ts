@@ -3,6 +3,7 @@
 
 // Design "Limits of one target": the record parameters of a target, and their modeled fields together, each shared
 // type counted for each parameter. verify ends a target that has more, and a receipt claims no more.
+export const MAX_ARRAYS = 16;
 export const MAX_RECORD_PARAMETERS = 256;
 export const MAX_RECORD_FIELDS = 4096;
 
@@ -17,14 +18,42 @@ export type Nullable = `${ValueType}?`;
 export type ScalarType = ValueType | Nullable | 'nullish';
 
 /** The static type of an array, by that of its elements (doc/viper-ts-m6-design.md). */
-export type ArrayKind = `${ValueType}[]`;
+type NullishDomain = Nullish | 'null,undefined';
+export type ElementType = ValueType | Nullable | "record";
+export type ArrayKind = `${ValueType | "record"}[]` | `string:${string}[]` | `${ValueType}|${NullishDomain}[]`;
 export const isArray = (type: string): type is ArrayKind => type.endsWith('[]');
-export const elementOf = (type: ArrayKind) => type.slice(0, -2) as ValueType;
+export const elementOf = (type: ArrayKind): ValueType | "record" => type.slice(0, -2).split(/[:|]/, 1)[0] as ValueType | "record";
+export const arrayOf = (element: ValueType | "record", literals?: readonly string[], nullable?: readonly Nullish[]): ArrayKind =>
+  `${domainType(element, literals, nullable)}[]` as ArrayKind;
+export const elementLiteralsOf = (type: ArrayKind): string[] | undefined =>
+  type.startsWith('string:') ? type.slice('string:'.length, -2).split('|', 1)[0]!.split(',') : undefined;
+export const elementNullablesOf = (type: ArrayKind): readonly Nullish[] | undefined => {
+  const separator = type.indexOf('|');
+  return separator < 0 ? undefined : type.slice(separator + 1, -2).split(',') as Nullish[];
+};
+export const elementTypeOf = (type: ArrayKind): ElementType => {
+  const element = elementOf(type);
+  return element !== "record" && type.includes('|') ? `${element}?` : element;
+};
+
+/** Two array domains can own the same nonempty storage if they share an element value. */
+export function arrayDomainsOverlap(left: ArrayKind, right: ArrayKind): boolean {
+  const leftLiterals = elementLiteralsOf(left);
+  const rightLiterals = elementLiteralsOf(right);
+  if (elementOf(left) === elementOf(right) &&
+      (!leftLiterals || !rightLiterals || leftLiterals.some((literal) => rightLiterals.includes(literal)))) return true;
+  const nullable = elementNullablesOf(right);
+  return elementNullablesOf(left)?.some((value) => nullable?.includes(value)) ?? false;
+}
 
 export const isNullish = (type: string): type is Nullish => type === 'null' || type === 'undefined';
 export const isTagged = (type: string): boolean => type === 'nullish' || type.endsWith('?');
 /** The base type of a nullable type, or the type itself. */
 export const baseOf = (type: ScalarType): ValueType | 'nullish' => type.replace('?', '') as ValueType | 'nullish';
+
+/** A key for a declared domain, including its sorted string literals and nullish values. */
+export const domainType = (type: string, literals?: readonly string[], nullable?: readonly Nullish[]) =>
+  `${type}${literals ? `:${literals.join()}` : ''}${nullable ? `|${nullable.join()}` : ''}`;
 
 /** A value as every file holds it. A number is the 16 lowercase hex digits of its bits, big-endian. */
 export type Value =

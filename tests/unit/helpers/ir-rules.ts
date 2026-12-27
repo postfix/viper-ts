@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import type { Expression, FunctionIr, Statement, Variable } from '../../../src/lower/ir.ts';
 import { ruleFor, ruleOn, rules } from '../../../src/lower/lower.ts';
-import { isTagged } from '../../../src/values.ts';
+import { isArray, isTagged } from '../../../src/values.ts';
 
 // The lowered form has no trace of a block, of an import or of how an update was written, nor of a constant of
 // Math, which is a number literal there, or of where a result type comes from.
@@ -15,6 +15,10 @@ const UNSEEN = new Set(['block', 'import-function', 'math-constant-number', 'fun
 
 export function loweredRules(fn: FunctionIr): Set<string> {
   const used = new Set<string>();
+  if ([...fn.parameters, ...fn.locals].some(({ type, literals, nullable }) => isArray(type) && (literals || nullable))) {
+    used.add('tagged-array-domain');
+  }
+  if ([...fn.parameters, ...fn.locals].some(({ type }) => type === 'record[]')) used.add('record-array-domain');
   const declared = new Set<Variable>();
   const operation = (syntax: string | null, operands: Expression[]) => ruleFor(syntax, operands.map(({ type }) => type))!.rule.id;
 
@@ -32,6 +36,7 @@ export function loweredRules(fn: FunctionIr): Set<string> {
       case 'narrow': used.add('narrow'); return expression(e.operand);
       case 'length': used.add('length-string'); return expression(e.operand);
       case 'array-length': used.add('array-length'); return expression(e.operand);
+      case 'element-field': expression(e.object);
       case 'field': return void used.add(ruleOn('read-field', e.type));
       case 'element': used.add(ruleOn('read-element', e.type)); return [e.array, e.index].forEach(expression);
       case 'unary': used.add(operation(e.operator, [e.operand])); return expression(e.operand);
@@ -89,6 +94,7 @@ export function loweredRules(fn: FunctionIr): Set<string> {
         used.add(ruleOn(variable.kind === 'local' && first ? 'declare' : 'assign', variable.type));
         return expression(value);
       }
+      case 'write-element-field': expression(s.object);
       case 'write': used.add(ruleOn('write-field', s.value.type)); return expression(s.value);
       // An update reads the element by the array and the index of the write.
       case 'write-element':

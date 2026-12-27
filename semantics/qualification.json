@@ -80,13 +80,21 @@
    "gate": "open"
   },
   {
+   "id": "heap.array.tagged",
+   "gate": "open"
+  },
+  {
+   "id": "heap.array.record",
+   "gate": "open"
+  },
+  {
    "id": "contract.quantifier",
    "gate": "open"
   }
  ],
  "evidence": {
-  "commit": "471fe3ff988f4aadd7f6f4ad456bd88ec43405e8b04f83374afc4b30906f1411",
-  "tested": "d5343f39ad37089db963b105bd78dd9073ba63f69523097ee15b160e36be7797",
+  "commit": "9e9320fcddac6ba9eb2f669787fcfa48fbc94d7d99143f58c30a292ca691673f",
+  "tested": "cc41e3ebd8c1b7393a82de6d3160291b65d0369d9d1b70905ffb8aa9040746ab",
   "toolchain": {
    "parser": {
     "version": "7.1.2",
@@ -131,24 +139,24 @@
    },
    {
     "command": "npm run test:unit",
-    "tests": 4754,
-    "passed": 4754,
+    "tests": 4834,
+    "passed": 4834,
     "failed": 0,
     "skipped": 0,
     "skippedTests": []
    },
    {
     "command": "npm run test:backend",
-    "tests": 402,
-    "passed": 402,
+    "tests": 420,
+    "passed": 420,
     "failed": 0,
     "skipped": 0,
     "skippedTests": []
    },
    {
     "command": "npm run test:corpus",
-    "tests": 771,
-    "passed": 771,
+    "tests": 786,
+    "passed": 786,
     "failed": 0,
     "skipped": 0,
     "skippedTests": []
@@ -1262,19 +1270,35 @@
     "test": "a quantifier stands only where a clause reads as it is proved"
    },
    {
+    "file": "tests/backend/arrays.test.ts",
+    "test": "tagged array rules agree with Node and reject a wrong element translation"
+   },
+   {
+    "file": "tests/unit/arrays.test.ts",
+    "test": "literal-union arrays retain their domain and refuse incompatible array views"
+   },
+   {
+    "file": "tests/backend/record-arrays.test.ts",
+    "test": "record-array reads, writes and literals agree with Node and reject changed references"
+   },
+   {
+    "file": "tests/unit/record-array-property.test.ts",
+    "test": "record arrays with overlapping values require one modeled field representation"
+   },
+   {
     "file": "tests/unit/test262.test.ts",
     "test": "every Test262 case says in Node what its contract claims"
    }
   ],
   "corpus": {
-   "cases": 728,
+   "cases": 743,
    "byMark": {
-    "prove": 333,
-    "counterexample": 210,
+    "prove": 340,
+    "counterexample": 216,
     "UNSUPPORTED_SYNTAX": 80,
     "UNSUPPORTED_CALL": 17,
     "MISSING_INVARIANT": 4,
-    "UNSUPPORTED_TYPE": 26,
+    "UNSUPPORTED_TYPE": 28,
     "UNSUPPORTED_COMPILER_VERSION": 1,
     "UNSUPPORTED_COMPILER_OPTIONS": 1,
     "MISSING_RETURN": 1,
@@ -1285,9 +1309,9 @@
     "INVALID_PROJECT": 1
    },
    "byStatus": {
-    "PROVED": 333,
-    "VIOLATION": 210,
-    "UNSUPPORTED": 126,
+    "PROVED": 340,
+    "VIOLATION": 216,
+    "UNSUPPORTED": 128,
     "INPUT_ERROR": 29,
     "NOT_PROVED": 26,
     "INCONCLUSIVE": 4
@@ -1307,7 +1331,11 @@
     "paulmillr/noble-curves 1.6.0: src/abstract/modular.ts": 1,
     "visgl/math.gl fef167e1eb75: modules/dggs/src/s2-geometry/s2-token.ts": 1,
     "visgl/math.gl fef167e1eb75: modules/geospatial/src/line-network/build-line-network.ts": 1,
-    "formatjs/formatjs 518311caca19: packages/intl-collator/scripts/parse-uca.ts": 1
+    "formatjs/formatjs 518311caca19: packages/intl-collator/scripts/parse-uca.ts": 1,
+    "local tagged-array qualification": 5,
+    "local tagged-array qualification; witness elements [1n]": 2,
+    "local tagged-array qualification; overlapping string element domains": 1,
+    "local record-array qualification": 7
    },
    "allowed": {
     "open-number-commutative": "INCONCLUSIVE",
@@ -1490,10 +1518,10 @@
 {"id":"object-is-record","digest":"a3e8ebd07f5348c90475c27326931b7d891c941f7ead27609402da42d1326930","qualified":true,"missing":[],"validProof":["true-object-is-record"],"falseClaim":["false-object-is-record"],"differential":[{"file":"tests/backend/builtins.test.ts","test":"Node built-in values reject changed identity and constant translations"}],"adversarial":[{"file":"tests/backend/builtins.test.ts","test":"Node built-in values reject changed identity and constant translations"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"object-is-record-neighbor"}],"test262":{"folders":["test/built-ins/Object/is"],"files":[]}},
 {"id":"object-is-string","digest":"601a2d6568ffce2ebd0eada50957020cfa7e98323bd4d31735bd89162c13335e","qualified":true,"missing":[],"validProof":["true-object-is-string","t262-true-object-is-string"],"falseClaim":["false-object-is-string"],"differential":[{"file":"tests/backend/builtins.test.ts","test":"Node built-in values reject changed identity and constant translations"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/builtins.test.ts","test":"Node built-in values reject changed identity and constant translations"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"object-is-string-neighbor"}],"test262":{"folders":["test/built-ins/Object/is"],"files":["test/built-ins/Object/is/same-value-x-y-string.js"]}},
 {"id":"object-is-tagged","digest":"13db8728f18d40e6f5599fcc7122b4a09007c3a4090d48e400cdf07eeaa59f80","qualified":true,"missing":[],"validProof":["true-object-is-tagged"],"falseClaim":["false-object-is-tagged"],"differential":[{"file":"tests/backend/builtins.test.ts","test":"Node built-in values reject changed identity and constant translations"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/builtins.test.ts","test":"Node built-in values reject changed identity and constant translations"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"object-is-tagged-neighbor"}],"test262":{"folders":["test/built-ins/Object/is"],"files":["test/built-ins/Object/is/not-same-value-x-y-null.js","test/built-ins/Object/is/not-same-value-x-y-string.js","test/built-ins/Object/is/not-same-value-x-y-type.js","test/built-ins/Object/is/not-same-value-x-y-undefined.js","test/built-ins/Object/is/same-value-x-y-null.js","test/built-ins/Object/is/same-value-x-y-undefined.js"]}},
-{"id":"array-length","digest":"49bfb36d24a9e9a5c16c1fb890614ab3fb65ed48f124b99adc7a48dea5a416e6","qualified":true,"missing":[],"validProof":["true-get","true-negzero","true-clause-guard","true-alias","true-two-names","true-frame-element","true-sum","true-countdown","true-fill-other","true-literal","true-element-call","true-elements-number","true-elements-nan","true-elements-boolean","true-elements-string","true-chosen-array","true-nonempty-range","true-nonempty-exists","true-fill","true-max","true-search","true-sorted-check","true-equal","true-add-one","true-swap","true-quantified-call","t262-true-array-dense-literal","true-insertion-sort","t262-true-array-empty-literal"],"falseClaim":["false-get","false-negzero","false-fraction","false-past-end","false-clause-guard","false-not-whole","false-alias","false-two-names","false-frame-element","false-undeclared","false-sum-past-end","false-countdown","false-fill-alias","false-literal","false-element-call-alias","false-elements-number","false-elements-nan","false-elements-boolean","false-elements-string","false-chosen-array","false-past-end-requires","false-past-end-witness","false-quantified-past-end","false-forall-first-element","false-fill","false-search","false-max","false-sorted-check","false-sorted-nan","false-add-one-alias","false-insertion-sort","false-swap"],"differential":[{"file":"tests/backend/arrays.test.ts","test":"array rules match Node and Silicon rejects each wrong emitted translation"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/arrays.test.ts","test":"array rules match Node and Silicon rejects each wrong emitted translation"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"array-length-neighbor"}],"test262":{"folders":["test/built-ins/Array/length","test/language/expressions/array","test/language/expressions/property-accessors"],"files":["test/language/expressions/array/S11.1.4_A1.3.js","test/language/expressions/array/S11.1.4_A1.1.js"]}},
-{"id":"equal-array","digest":"8e933c74afb793cd35d59540fc11b69b0f7ac3c76e086ec9956500e0c72fa4d8","qualified":true,"missing":[],"validProof":["true-alias"],"falseClaim":["false-equal-array"],"differential":[{"file":"tests/backend/arrays.test.ts","test":"array rules match Node and Silicon rejects each wrong emitted translation"}],"adversarial":[{"file":"tests/backend/arrays.test.ts","test":"array rules match Node and Silicon rejects each wrong emitted translation"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"equal-array-neighbor"}],"test262":{"folders":["test/language/expressions/array","test/language/expressions/strict-equals","test/language/types/reference"],"files":[]}},
-{"id":"not-equal-array","digest":"56ab128988706c20ecba6eebcd4b01546243f1818290e3329987c225139500ad","qualified":true,"missing":[],"validProof":["true-alias","true-fill-other","true-element-call","true-add-one","true-quantified-call"],"falseClaim":["false-not-equal-array"],"differential":[{"file":"tests/backend/arrays.test.ts","test":"array rules match Node and Silicon rejects each wrong emitted translation"}],"adversarial":[{"file":"tests/backend/arrays.test.ts","test":"array rules match Node and Silicon rejects each wrong emitted translation"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"not-equal-array-neighbor"}],"test262":{"folders":["test/language/expressions/array","test/language/expressions/strict-does-not-equals","test/language/types/reference"],"files":[]}},
-{"id":"conditional-array","digest":"e061950b530e696a1b0d0eb99a473964200643a15d00dddd3bb42c2097263b2b","qualified":true,"missing":[],"validProof":["true-chosen-array"],"falseClaim":["false-chosen-array"],"differential":[{"file":"tests/backend/arrays.test.ts","test":"array rules match Node and Silicon rejects each wrong emitted translation"}],"adversarial":[{"file":"tests/backend/arrays.test.ts","test":"array rules match Node and Silicon rejects each wrong emitted translation"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"conditional-array-neighbor"}],"test262":{"folders":["test/language/expressions/array","test/language/expressions/conditional"],"files":[]}},
+{"id":"array-length","digest":"843548f74002c33e6958adcf824cde856da1ed80d585fcb8708f9199d17d175e","qualified":true,"missing":[],"validProof":["true-get","true-negzero","true-clause-guard","true-alias","true-two-names","true-frame-element","true-sum","true-countdown","true-fill-other","true-literal","true-element-call","true-elements-number","true-elements-nan","true-elements-boolean","true-elements-string","true-chosen-array","true-nonempty-range","true-nonempty-exists","true-fill","true-max","true-search","true-sorted-check","true-equal","true-add-one","true-swap","true-quantified-call","t262-true-array-dense-literal","true-insertion-sort","t262-true-array-empty-literal"],"falseClaim":["false-get","false-negzero","false-fraction","false-past-end","false-clause-guard","false-not-whole","false-alias","false-two-names","false-frame-element","false-undeclared","false-sum-past-end","false-countdown","false-fill-alias","false-literal","false-element-call-alias","false-elements-number","false-elements-nan","false-elements-boolean","false-elements-string","false-chosen-array","false-past-end-requires","false-past-end-witness","false-quantified-past-end","false-forall-first-element","false-fill","false-search","false-max","false-sorted-check","false-sorted-nan","false-add-one-alias","false-insertion-sort","false-swap"],"differential":[{"file":"tests/backend/arrays.test.ts","test":"array rules match Node and Silicon rejects each wrong emitted translation"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/arrays.test.ts","test":"array rules match Node and Silicon rejects each wrong emitted translation"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"array-length-neighbor"}],"test262":{"folders":["test/built-ins/Array/length","test/language/expressions/array","test/language/expressions/property-accessors"],"files":["test/language/expressions/array/S11.1.4_A1.3.js","test/language/expressions/array/S11.1.4_A1.1.js"]}},
+{"id":"equal-array","digest":"524e29a50657bcf9f2bee66f627ee3eb8c67085ea11b7efc987d2d99459f9c5e","qualified":true,"missing":[],"validProof":["true-alias"],"falseClaim":["false-equal-array"],"differential":[{"file":"tests/backend/arrays.test.ts","test":"array rules match Node and Silicon rejects each wrong emitted translation"}],"adversarial":[{"file":"tests/backend/arrays.test.ts","test":"array rules match Node and Silicon rejects each wrong emitted translation"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"equal-array-neighbor"}],"test262":{"folders":["test/language/expressions/array","test/language/expressions/strict-equals","test/language/types/reference"],"files":[]}},
+{"id":"not-equal-array","digest":"2f2ac801458f6ed633efc913ee18c028706aa7f800f8a6caea8550403b7ab5c4","qualified":true,"missing":[],"validProof":["true-alias","true-fill-other","true-element-call","true-add-one","true-quantified-call"],"falseClaim":["false-not-equal-array"],"differential":[{"file":"tests/backend/arrays.test.ts","test":"array rules match Node and Silicon rejects each wrong emitted translation"}],"adversarial":[{"file":"tests/backend/arrays.test.ts","test":"array rules match Node and Silicon rejects each wrong emitted translation"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"not-equal-array-neighbor"}],"test262":{"folders":["test/language/expressions/array","test/language/expressions/strict-does-not-equals","test/language/types/reference"],"files":[]}},
+{"id":"conditional-array","digest":"4fc335e3d814d7e0ce797c0b0e63ce1acf5b2953f1be08b8c4bfb0d3b95baacf","qualified":true,"missing":[],"validProof":["true-chosen-array"],"falseClaim":["false-chosen-array"],"differential":[{"file":"tests/backend/arrays.test.ts","test":"array rules match Node and Silicon rejects each wrong emitted translation"}],"adversarial":[{"file":"tests/backend/arrays.test.ts","test":"array rules match Node and Silicon rejects each wrong emitted translation"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"conditional-array-neighbor"}],"test262":{"folders":["test/language/expressions/array","test/language/expressions/conditional"],"files":[]}},
 {"id":"declare-array","digest":"4f2101c10c9152ba709110681cb97dce99e335801abe7c5cdfae86d3a042ebea","qualified":true,"missing":[],"validProof":["true-two-names","true-literal","true-literal-alone","true-elements-number","true-elements-nan","true-elements-boolean","true-elements-string","true-chosen-array","t262-true-array-dense-literal","t262-true-array-empty-literal","t262-true-array-dense-initial-elements"],"falseClaim":["false-two-names","false-literal","false-literal-alone","false-elements-number","false-elements-nan","false-elements-boolean","false-elements-string","false-chosen-array"],"differential":[{"file":"tests/backend/arrays.test.ts","test":"array rules match Node and Silicon rejects each wrong emitted translation"},{"file":"tests/unit/test262.test.ts","test":"every Test262 case says in Node what its contract claims"}],"adversarial":[{"file":"tests/backend/arrays.test.ts","test":"array rules match Node and Silicon rejects each wrong emitted translation"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"declare-array-neighbor"}],"test262":{"folders":["test/language/expressions/array","test/language/statements/const","test/language/statements/let"],"files":["test/language/expressions/array/S11.1.4_A1.3.js","test/language/expressions/array/S11.1.4_A1.1.js"]}},
 {"id":"assign-array","digest":"4edb44247298f2897680cb150ffc449ebcb00e622bf678e0c2ae75bcde068f34","qualified":true,"missing":[],"validProof":["true-chosen-array"],"falseClaim":["false-chosen-array"],"differential":[{"file":"tests/backend/arrays.test.ts","test":"array rules match Node and Silicon rejects each wrong emitted translation"}],"adversarial":[{"file":"tests/backend/arrays.test.ts","test":"array rules match Node and Silicon rejects each wrong emitted translation"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"assign-array-neighbor"}],"test262":{"folders":["test/language/expressions/array","test/language/expressions/assignment"],"files":[]}},
 {"id":"read-element","digest":"c65125b5bcfb2f42c442e366aa45c4eee43690208fd7958e56ab9fd670701023","qualified":true,"missing":[],"validProof":["true-get","true-negzero","true-clause-guard","true-alias","true-two-names","true-frame-element","true-sum","true-countdown","true-fill-other","true-literal","true-literal-alone","true-element-call","true-tuple","true-chosen-array","true-empty-range","true-nonempty-range","true-nonempty-exists","true-fill","true-max","true-search","true-sorted-check","true-equal","true-add-one","true-swap","true-quantified-call","true-insertion-sort"],"falseClaim":["false-get","false-negzero","false-fraction","false-past-end","false-clause-guard","false-not-whole","false-alias","false-two-names","false-frame-element","false-sum-past-end","false-countdown","false-fill-alias","false-literal","false-literal-alone","false-element-call-alias","false-tuple","false-chosen-array","false-empty-exists","false-past-end-requires","false-past-end-witness","false-quantified-past-end","false-forall-first-element","false-fill","false-search","false-max","false-sorted-check","false-add-one-alias","false-insertion-sort","false-swap"],"differential":[{"file":"tests/backend/arrays.test.ts","test":"array rules match Node and Silicon rejects each wrong emitted translation"}],"adversarial":[{"file":"tests/backend/arrays.test.ts","test":"array rules match Node and Silicon rejects each wrong emitted translation"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"read-element-neighbor"}],"test262":{"folders":["test/language/expressions/array","test/language/expressions/property-accessors"],"files":[]}},
@@ -1511,6 +1539,14 @@
 {"id":"initial-element-string","digest":"883044b94e9e7f9919e0e17330e77ddd6a6a74b012cf9175fc1e60c194fa5fdf","qualified":true,"missing":[],"validProof":["true-elements-string"],"falseClaim":["false-elements-string"],"differential":[{"file":"tests/backend/arrays.test.ts","test":"array rules match Node and Silicon rejects each wrong emitted translation"}],"adversarial":[{"file":"tests/backend/arrays.test.ts","test":"array rules match Node and Silicon rejects each wrong emitted translation"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"initial-element-string-neighbor"}],"test262":{"folders":["test/language/expressions/array"],"files":[]}},
 {"id":"argument-array","digest":"d1c555fc86681c2c1f2a68f594f6d53e3a710a2c3bf5770ac4ffc6f2086225e3","qualified":true,"missing":[],"validProof":["true-element-call","true-quantified-call"],"falseClaim":["false-element-call-alias"],"differential":[{"file":"tests/backend/arrays.test.ts","test":"array rules match Node and Silicon rejects each wrong emitted translation"}],"adversarial":[{"file":"tests/backend/arrays.test.ts","test":"array rules match Node and Silicon rejects each wrong emitted translation"}],"unsupportedNeighbor":[{"file":"tests/unit/subset.test.ts","test":"argument-array-neighbor"}],"test262":{"folders":["test/language/expressions/array","test/language/expressions/call"],"files":[]}},
 {"id":"forall","digest":"20569d776477832a06a9876e57450d32a98e34c5f6405c7f413a845d1e8110b9","qualified":true,"missing":[],"validProof":["true-empty-range","true-nonempty-range","true-fill","true-max","true-search","true-sorted-check","true-equal","true-add-one","true-swap","true-quantified-call","true-insertion-sort"],"falseClaim":["false-past-end-requires","false-past-end-witness","false-quantified-past-end","false-forall-first-element","false-fill","false-search","false-max","false-sorted-check","false-sorted-nan","false-add-one-alias","false-insertion-sort","false-swap"],"differential":[{"file":"tests/corpus/quantifier-node.test.ts","test":"Node agrees with forall and exists clauses on dense bigint arrays of lengths zero through three"}],"adversarial":[{"file":"tests/backend/quantifiers.test.ts","test":"wrong quantifier translations reject the contract they change"},{"file":"tests/unit/quantifiers.test.ts","test":"the form has a name, two bounds and a condition"}],"unsupportedNeighbor":[{"file":"tests/unit/quantifiers.test.ts","test":"a quantifier stands only where a clause reads as it is proved"}],"test262":{"folders":[],"files":[]}},
-{"id":"exists","digest":"6d6519976fdee03e37ca8172d6b99e017f4bd6ef66c03ed9e6e5bb598f49d4a3","qualified":true,"missing":[],"validProof":["true-nonempty-exists","true-max","true-equal"],"falseClaim":["false-empty-exists","false-max"],"differential":[{"file":"tests/corpus/quantifier-node.test.ts","test":"Node agrees with forall and exists clauses on dense bigint arrays of lengths zero through three"}],"adversarial":[{"file":"tests/backend/quantifiers.test.ts","test":"wrong quantifier translations reject the contract they change"},{"file":"tests/unit/quantifiers.test.ts","test":"the form has a name, two bounds and a condition"}],"unsupportedNeighbor":[{"file":"tests/unit/quantifiers.test.ts","test":"a quantifier stands only where a clause reads as it is proved"}],"test262":{"folders":[],"files":[]}}
+{"id":"exists","digest":"6d6519976fdee03e37ca8172d6b99e017f4bd6ef66c03ed9e6e5bb598f49d4a3","qualified":true,"missing":[],"validProof":["true-nonempty-exists","true-max","true-equal"],"falseClaim":["false-empty-exists","false-max"],"differential":[{"file":"tests/corpus/quantifier-node.test.ts","test":"Node agrees with forall and exists clauses on dense bigint arrays of lengths zero through three"}],"adversarial":[{"file":"tests/backend/quantifiers.test.ts","test":"wrong quantifier translations reject the contract they change"},{"file":"tests/unit/quantifiers.test.ts","test":"the form has a name, two bounds and a condition"}],"unsupportedNeighbor":[{"file":"tests/unit/quantifiers.test.ts","test":"a quantifier stands only where a clause reads as it is proved"}],"test262":{"folders":[],"files":[]}},
+{"id":"tagged-array-domain","digest":"fd4012c7a83420818fbf8cdc385b8922004fdde00e97d6815f4d761a8d7563c3","qualified":true,"missing":[],"validProof":["true-tagged-array-read-guarded","true-tagged-array-write-null","true-tagged-array-literal-nullable","true-tagged-array-literal-union"],"falseClaim":["false-tagged-array-read-contract","false-tagged-array-write-old","false-tagged-array-literal-nullable"],"differential":[{"file":"tests/backend/arrays.test.ts","test":"tagged array rules agree with Node and reject a wrong element translation"}],"adversarial":[{"file":"tests/backend/arrays.test.ts","test":"tagged array rules agree with Node and reject a wrong element translation"}],"unsupportedNeighbor":[{"file":"tests/unit/arrays.test.ts","test":"literal-union arrays retain their domain and refuse incompatible array views"}],"test262":{"folders":["test/language/expressions/array","test/language/expressions/property-accessors"],"files":[]}},
+{"id":"read-element-tagged","digest":"d3dbc788b42c32b0c19b383f75fc7668cbb351571e7530c3c2363590352073a9","qualified":true,"missing":[],"validProof":["true-tagged-array-read-guarded"],"falseClaim":["false-tagged-array-read-contract"],"differential":[{"file":"tests/backend/arrays.test.ts","test":"tagged array rules agree with Node and reject a wrong element translation"}],"adversarial":[{"file":"tests/backend/arrays.test.ts","test":"tagged array rules agree with Node and reject a wrong element translation"}],"unsupportedNeighbor":[{"file":"tests/unit/arrays.test.ts","test":"literal-union arrays retain their domain and refuse incompatible array views"}],"test262":{"folders":["test/language/expressions/array","test/language/expressions/property-accessors"],"files":[]}},
+{"id":"write-element-tagged","digest":"0935da43415223d5173f901468eb9737962c75f89989ee90bbcd65f75082bb87","qualified":true,"missing":[],"validProof":["true-tagged-array-write-null"],"falseClaim":["false-tagged-array-write-old"],"differential":[{"file":"tests/backend/arrays.test.ts","test":"tagged array rules agree with Node and reject a wrong element translation"}],"adversarial":[{"file":"tests/backend/arrays.test.ts","test":"tagged array rules agree with Node and reject a wrong element translation"}],"unsupportedNeighbor":[{"file":"tests/unit/arrays.test.ts","test":"literal-union arrays retain their domain and refuse incompatible array views"}],"test262":{"folders":["test/language/expressions/array","test/language/expressions/assignment","test/language/expressions/property-accessors"],"files":[]}},
+{"id":"initial-element-tagged","digest":"4f79427db114c9132c96056afd40c1f69766278a66249673c181f112eba6e795","qualified":true,"missing":[],"validProof":["true-tagged-array-literal-nullable"],"falseClaim":["false-tagged-array-literal-nullable"],"differential":[{"file":"tests/backend/arrays.test.ts","test":"tagged array rules agree with Node and reject a wrong element translation"}],"adversarial":[{"file":"tests/backend/arrays.test.ts","test":"tagged array rules agree with Node and reject a wrong element translation"}],"unsupportedNeighbor":[{"file":"tests/unit/arrays.test.ts","test":"literal-union arrays retain their domain and refuse incompatible array views"}],"test262":{"folders":["test/language/expressions/array"],"files":[]}},
+{"id":"record-array-domain","digest":"e1be1d4332b67cf6a717c898c5703d4bf755ea13e1ca5b2c6814ffb06584201f","qualified":true,"missing":[],"validProof":["true-record-array-alias-field","true-record-array-initialize","true-record-array-write-slot"],"falseClaim":["false-record-array-initialize","false-record-array-read-field","false-record-array-write-slot"],"differential":[{"file":"tests/backend/record-arrays.test.ts","test":"record-array reads, writes and literals agree with Node and reject changed references"}],"adversarial":[{"file":"tests/backend/record-arrays.test.ts","test":"record-array reads, writes and literals agree with Node and reject changed references"}],"unsupportedNeighbor":[{"file":"tests/unit/record-array-property.test.ts","test":"record arrays with overlapping values require one modeled field representation"}],"test262":{"folders":["test/language/expressions/array","test/language/expressions/property-accessors"],"files":[]}},
+{"id":"read-element-record","digest":"a81bc150cd9af64e959acbd990a58be0874a7c375b0a27f340e2af77453f9223","qualified":true,"missing":[],"validProof":["true-record-array-alias-field"],"falseClaim":["false-record-array-read-field"],"differential":[{"file":"tests/backend/record-arrays.test.ts","test":"record-array reads, writes and literals agree with Node and reject changed references"}],"adversarial":[{"file":"tests/backend/record-arrays.test.ts","test":"record-array reads, writes and literals agree with Node and reject changed references"}],"unsupportedNeighbor":[{"file":"tests/unit/record-array-property.test.ts","test":"record arrays with overlapping values require one modeled field representation"}],"test262":{"folders":["test/language/expressions/array","test/language/expressions/property-accessors"],"files":[]}},
+{"id":"write-element-record","digest":"b28e504789e8b734495a93b074ba462abe8c3004bd4aae6abdb4d91a4a7f640c","qualified":true,"missing":[],"validProof":["true-record-array-write-slot"],"falseClaim":["false-record-array-write-slot"],"differential":[{"file":"tests/backend/record-arrays.test.ts","test":"record-array reads, writes and literals agree with Node and reject changed references"}],"adversarial":[{"file":"tests/backend/record-arrays.test.ts","test":"record-array reads, writes and literals agree with Node and reject changed references"}],"unsupportedNeighbor":[{"file":"tests/unit/record-array-property.test.ts","test":"record arrays with overlapping values require one modeled field representation"}],"test262":{"folders":["test/language/expressions/array","test/language/expressions/assignment","test/language/expressions/property-accessors"],"files":[]}},
+{"id":"initial-element-record","digest":"5bbc661fe9332a9a4f8fd906d526029e8dbc03cadd3ebcf56d2f2f912e9c24ed","qualified":true,"missing":[],"validProof":["true-record-array-initialize"],"falseClaim":["false-record-array-initialize"],"differential":[{"file":"tests/backend/record-arrays.test.ts","test":"record-array reads, writes and literals agree with Node and reject changed references"}],"adversarial":[{"file":"tests/backend/record-arrays.test.ts","test":"record-array reads, writes and literals agree with Node and reject changed references"}],"unsupportedNeighbor":[{"file":"tests/unit/record-array-property.test.ts","test":"record arrays with overlapping values require one modeled field representation"}],"test262":{"folders":["test/language/expressions/array"],"files":[]}}
  ]
 }

@@ -6,16 +6,17 @@ import { RULES as rules } from '../lower/rules.ts';
 import { loadSchema, parseJson } from '../json.ts';
 import type { Type } from '../lower/ir.ts';
 import type { Parameter } from './subset.ts';
-import { baseOf, elementOf, isArray, isTagged } from '../values.ts';
+import { arrayOf, baseOf, elementLiteralsOf, elementNullablesOf, elementOf, isArray, isTagged, type ScalarType, type ValueType } from '../values.ts';
 
-export type CapabilityId = 'scalar.bool' | 'scalar.bigint' | 'scalar.number' | 'scalar.string' | 'scalar.tagged' | 'heap.record' | 'control.loop' | 'call.closed' | 'function.inferred-result' | 'scalar.math' | 'module.constant' | 'function.value' | 'scalar.number-bits' | 'scalar.number-shift' | 'scalar.bigint-bits' | 'scalar.number-remainder' | 'scalar.bigint-power' | 'scalar.builtins' | 'heap.array' | 'contract.quantifier';
+export type CapabilityId = 'scalar.bool' | 'scalar.bigint' | 'scalar.number' | 'scalar.string' | 'scalar.tagged' | 'heap.record' | 'control.loop' | 'call.closed' | 'function.inferred-result' | 'scalar.math' | 'module.constant' | 'function.value' | 'scalar.number-bits' | 'scalar.number-shift' | 'scalar.bigint-bits' | 'scalar.number-remainder' | 'scalar.bigint-power' | 'scalar.builtins' | 'heap.array' | 'heap.array.tagged' | 'heap.array.record' | 'contract.quantifier';
 
-const OF_TYPE: Record<Type, CapabilityId> = {
+type PlainType = ScalarType | "record" | `${ValueType | "record"}[]`;
+const OF_TYPE: Record<PlainType, CapabilityId> = {
   boolean: 'scalar.bool', bigint: 'scalar.bigint', number: 'scalar.number', string: 'scalar.string',
   record: 'heap.record',
   nullish: 'scalar.tagged', 'bigint?': 'scalar.tagged', 'boolean?': 'scalar.tagged', 'number?': 'scalar.tagged',
   'string?': 'scalar.tagged',
-  'bigint[]': 'heap.array', 'boolean[]': 'heap.array', 'number[]': 'heap.array', 'string[]': 'heap.array',
+  'bigint[]': 'heap.array', 'boolean[]': 'heap.array', 'number[]': 'heap.array', 'string[]': 'heap.array', 'record[]': 'heap.array.record',
 };
 
 /** The gates as the installed program states them. */
@@ -30,11 +31,15 @@ export function openCapabilities(): ReadonlySet<CapabilityId> {
 export const closedMessage = (id: CapabilityId) =>
   `the capability ${id} is closed: its rules are not qualified, see semantics/qualification.json`;
 
-export const isType = (of: string): of is Type => Object.hasOwn(OF_TYPE, of);
+const arrayCapability = (type: Parameters<typeof elementOf>[0]): CapabilityId =>
+  type === 'record[]' ? 'heap.array.record' : elementLiteralsOf(type) || elementNullablesOf(type) ? 'heap.array.tagged' : 'heap.array';
+
+export const isType = (of: string): of is Type => Object.hasOwn(OF_TYPE, of) ||
+  (isArray(of) && Object.hasOwn(OF_TYPE, arrayOf(elementOf(of))));
 
 /** The capability that a type, or a rule by its ID, needs. */
 export const capabilityOf = (of: string): CapabilityId | undefined =>
-  OF_TYPE[of as Type] ?? rules.find((rule) => rule.id === of)?.capability;
+  (isArray(of) && isType(of) ? arrayCapability(of) : OF_TYPE[of as PlainType]) ?? rules.find((rule) => rule.id === of)?.capability;
 
 export interface Needs {
   /** Sorted. */
@@ -48,17 +53,21 @@ export function capabilitiesOf(rulesUsed: readonly string[], types: readonly Typ
   const used = new Set(rulesUsed);
   // A tagged type needs the capability of its base type too.
   // An array needs that of its elements, and that of number, which its length and indexes are.
-  const byType = new Set(types.flatMap((type) => (isArray(type) ? [OF_TYPE[type], OF_TYPE[elementOf(type)], OF_TYPE.number]
+  const byType = new Set(types.flatMap((type) => (isArray(type)
+    ? [arrayCapability(type), 'heap.array' as const, OF_TYPE[elementOf(type)], OF_TYPE.number,
+      ...(arrayCapability(type) === 'heap.array.tagged' ? ['scalar.tagged' as const] : [])]
     : type !== 'record' && type !== 'nullish' && isTagged(type) ? [OF_TYPE[type], OF_TYPE[baseOf(type)]] : [OF_TYPE[type]])));
   const byRule = rules.filter((rule) => used.has(rule.id)).map((rule) => rule.capability);
   // Every array rule needs numeric indexes and length, even when a literal index did not use a number rule.
+  if (byRule.includes('heap.array.tagged')) byRule.push('heap.array', 'scalar.tagged');
+  if (byRule.includes('heap.array.record')) byRule.push('heap.array', 'heap.record');
   if (byRule.includes('heap.array')) byRule.push('scalar.number');
   return { capabilities: [...new Set([...byType, ...byRule])].sort(), byType };
 }
 
 /** The names in the features of a claim that are capabilities. Every other name is the ID of a rule. */
 export const CAPABILITY_IDS: ReadonlySet<string> =
-  new Set<string>([...Object.values(OF_TYPE), ...rules.map((rule) => rule.capability)]);
+  new Set<string>(['heap.array.tagged', ...Object.values(OF_TYPE), ...rules.map((rule) => rule.capability)]);
 
 export const RULE_IDS: ReadonlySet<string> = new Set(rules.map((rule) => rule.id));
 
@@ -77,7 +86,7 @@ const M5_CAPABILITIES: ReadonlySet<string> = new Set([
   'scalar.bigint-power',
   'scalar.builtins',
 ]);
-const M6_CAPABILITIES: ReadonlySet<string> = new Set(['heap.array', 'contract.quantifier']);
+const M6_CAPABILITIES: ReadonlySet<string> = new Set(['heap.array', 'heap.array.tagged', 'heap.array.record', 'contract.quantifier']);
 
 /** The profile of a claim. A target of m3 has neither what m5 brings nor a loop or a call. */
 export const profileOf = (features: readonly string[], loopOrCall: boolean): 'm3' | 'm4' | 'm5' | 'm6' =>
@@ -92,7 +101,8 @@ const typeOf = ({ type, nullable }: { type: string; nullable?: readonly string[]
 export function inputTypes(domain: readonly Parameter[]): Type[] {
   return domain.flatMap((parameter) => parameter.type === 'record'
     ? ['record' as const, ...parameter.fields.map(typeOf)]
-    : parameter.type === 'array' ? [`${parameter.element}[]` as Type] : [typeOf(parameter)]);
+    : parameter.type === 'array' ? [arrayOf(parameter.element, parameter.literals, parameter.nullable),
+      ...(parameter.element === 'record' ? parameter.fields.map(typeOf) : [])] : [typeOf(parameter)]);
 }
 
 const BASE_CAPABILITIES: ReadonlySet<string> = new Set(['scalar.bool', 'scalar.bigint', 'scalar.number', 'scalar.string']);

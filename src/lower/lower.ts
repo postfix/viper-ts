@@ -3,7 +3,7 @@
 // What it throws is a TypeError: analyze() passes that on as a fault of this program, while another
 // error would count as a failure of the compiler.
 import { isGlobalUndefined } from '../frontend/global-undefined.ts';
-import { baseOf, isArray, elementOf, isTagged, type Nullable, type Nullish, type ScalarType } from '../values.ts';
+import { arrayOf, baseOf, isArray, elementOf, elementTypeOf, isTagged, type Nullable, type Nullish, type ScalarType } from '../values.ts';
 import {
   NodeFlags, SyntaxKind, tokenToString, type ArrayLiteralExpression, type BigIntLiteral, type BinaryExpression, type Block, type CallExpression,
   type ConditionalExpression, type Expression as Expression_, type ExpressionStatement, type FunctionExpression, type ForStatement, type Identifier, type IfStatement, type Node,
@@ -42,9 +42,12 @@ export const { rules } = { rules: [...RULES] };
 export function ruleFor(
   syntax: string | null, operandTypes: readonly Type[], resultType?: Type,
 ): { rule: Rule; signature: Signature } | undefined {
+  const arrays = new Set(operandTypes.filter(isArray));
+  if (arrays.size > 1) return undefined;
+  const kinds = operandTypes.map((type) => isArray(type) ? arrayOf(elementOf(type)) : type);
   const found = rules.flatMap((rule) => (rule.syntax !== syntax ? [] : rule.signatures
     .filter(({ operands, result }) => operands.length === operandTypes.length &&
-      operands.every((type, i) => type === operandTypes[i]) && (resultType === undefined ? operands.length > 0 : result === resultType))
+      operands.every((type, i) => type === kinds[i]) && (resultType === undefined ? operands.length > 0 : result === resultType))
     .map((signature) => ({ rule, signature }))));
   // Without the result, rules that differ only in it select none.
   return found.length === 1 ? found[0] : undefined;
@@ -61,7 +64,7 @@ function typeOfRule(syntax: string | null, operands: Expression[]): Type {
   const types = operands.map((operand) => operand.type);
   const found = ruleFor(syntax, types);
   if (!found) throw new TypeError(`no rule for ${syntax ?? 'conditional'} on ${types.join(' and ')}`);
-  return found.signature.result;
+  return isArray(found.signature.result) ? types[1]! : found.signature.result;
 }
 
 // `e` as a value of `to`: a base value is wrapped, and `null` and `undefined` take the type.
@@ -232,13 +235,16 @@ function equality(operator: '===' | '!==' | 'Object.is', left: Expression, right
 }
 
 // The record and the field of `a.f`.
-function access(node: PropertyAccessExpression, names: Names): { object: Variable; field: Field } {
+function access(node: PropertyAccessExpression, names: Names): Extract<Expression, { kind: 'field' | 'element-field' }> {
   if (node.questionDotToken) throw new TypeError('cannot lower ?.');
-  const object = names.variable(identifier(unwrapped(node.expression)));
+  const object = expression(node.expression, names);
   const { text } = identifier(node.name);
   const field = names.fields.find(({ name }) => name === text);
-  if (object.type !== 'record' || !field) throw new TypeError(`cannot lower the field ${text} of ${object.name}`);
-  return { object, field };
+  if (object.type !== 'record' || !field) throw new TypeError(`cannot lower the field ${text} of ${object.kind}`);
+  const read = { field: field.name, type: staticType(field.type, field.nullable), state: names.state, span: names.span(node) };
+  if (object.kind === 'element') return { ...read, kind: 'element-field', object };
+  if (object.kind === 'variable') return { ...read, kind: 'field', object: object.variable };
+  throw new TypeError('a field is read through a variable or an element');
 }
 
 function expression(node: Node, names: Names): Expression {
@@ -296,16 +302,15 @@ function expression(node: Node, names: Names): Expression {
           && !names.constant?.(value as Identifier)
           && names.variable(value as Identifier).type === 'record' ? undefined : operand(value);
         if (found && isArray(found.type)) return { kind: 'array-length', type: 'number', operand: found, state: names.state, span };
-        if (found) return { kind: 'length', type: 'number', operand: based(found), span };
+        if (found && found.type !== 'record') return { kind: 'length', type: 'number', operand: based(found), span };
       }
-      const { object, field } = access(node as PropertyAccessExpression, names);
-      return { kind: 'field', object, field: field.name, type: staticType(field.type, field.nullable), state: names.state, span };
+      return access(property, names);
     }
     case SyntaxKind.ElementAccessExpression: {
       const element = node as ElementAccessExpression;
       const array = operand(element.expression);
       if (!isArray(array.type)) break;
-      return { kind: 'element', type: elementOf(array.type), array, index: based(operand(element.argumentExpression)), state: names.state, span };
+      return { kind: 'element', type: elementTypeOf(array.type), array, index: based(operand(element.argumentExpression)), state: names.state, span };
     }
     // Only on an element, which the frontend checks: it changes nothing that is stored.
     case SyntaxKind.NonNullExpression: return operand((node as NonNullExpression).expression);
@@ -409,7 +414,10 @@ export async function lowerFunction(
     const variable = { kind: 'parameter' as const, index, name: parameter.name };
     if (parameter.type === 'record') return { ...variable, type: parameter.type, fields: parameter.fields.map(({ name }) => name) };
     if (parameter.type === 'array') {
-      return { ...variable, type: `${parameter.element}[]` as const, ...(parameter.length !== undefined && { length: parameter.length }) };
+      const { element, literals, nullable, length } = parameter;
+      return { ...variable, type: arrayOf(element, literals, nullable), ...(literals && { literals }),
+        ...(nullable && { nullable }), ...(length !== undefined && { length }),
+        ...(parameter.element === 'record' && { fields: parameter.fields.map(({ name }) => name) }) };
     }
     const { type, nullable, literals } = parameter;
     return { ...variable, type: staticType(type, nullable), ...(nullable && { nullable }), ...(literals && { literals }) };
@@ -417,15 +425,19 @@ export async function lowerFunction(
   const returnType = staticType(signature.returnType, signature.returnNullable);
   const effects: Effect[] = [];
   const elementEffects: ElementEffect[] = [];
+  const elementFieldEffects: (ElementEffect & { field: string })[] = [];
   for (const [n, { root, field, elements, mode }] of (contract.effects ?? []).entries()) {
     const parameter = parameters.findIndex(({ name }) => name === root);
-    const span = contract.effectSpans?.[n]?.[elements ? 'root' : 'field'];
-    if (!span || !(elements ? field === undefined && isArray(parameters[parameter]?.type)
-      : parameters[parameter]?.fields?.includes(field!))) {
-      throw new TypeError(`cannot lower effects[${n}] on ${root}.${field ?? 'elements'}`);
-    }
-    if (elements) elementEffects.push({ id: `effects[${n}]`, parameter, mode, span });
-    else effects.push({ id: `effects[${n}]`, parameter, field: field!, mode, span });
+    const span = contract.effectSpans?.[n]?.[field === undefined ? 'root' : 'field'];
+    const type = parameters[parameter]?.type;
+    const hasField = field !== undefined && parameters[parameter]?.fields?.includes(field);
+    const admitted = elements ? field === undefined ? isArray(type) : type === 'record[]' && hasField
+      : type === 'record' && hasField;
+    if (!span || !admitted) throw new TypeError(`cannot lower effects[${n}] on ${root}.${field ?? 'elements'}`);
+    const effect = { id: `effects[${n}]`, parameter, mode, span };
+    if (!elements) effects.push({ ...effect, field: field! });
+    else if (field === undefined) elementEffects.push(effect);
+    else elementFieldEffects.push({ ...effect, field });
   }
 
   if ((fn as FunctionExpression).asteriskToken || fn.modifiers?.some((modifier) =>
@@ -599,11 +611,11 @@ export async function lowerFunction(
   // The values of a literal as the element type of its variable, or as the type of the first one.
   function arrayLiteral(node: ArrayLiteralExpression, wanted: Type | undefined): Expression {
     const values = [...node.elements].map((member) => expression(member, inBody));
-    const element = wanted && isArray(wanted) ? elementOf(wanted) : values[0] && based(values[0]).type as ValueType;
+    const element = wanted && isArray(wanted) ? elementTypeOf(wanted) : values[0] && based(values[0]).type as ValueType;
     if (element === undefined) throw new TypeError('cannot lower an array literal without a type');
     const elements = values.map((value) => coerce(value, element));
     if (elements.some((value) => value.type !== element)) throw new TypeError('cannot lower an array literal of two types');
-    return { kind: 'array-literal', type: `${element}[]`, elements, span: position(node) };
+    return { kind: 'array-literal', type: wanted && isArray(wanted) ? wanted : arrayOf(element === 'record' ? element : baseOf(element) as ValueType), elements, span: position(node) };
   }
 
   function list(statements: Iterable<SyntaxStatement>, out: Statement[]): Statement[] {
@@ -621,10 +633,11 @@ export async function lowerFunction(
       const name = identifier(declaration.name);
       const declared = signature.localDomains?.get(name.pos);
       const value = assignedValue(declaration.initializer!, declared?.type);
-      const { literals, nullable } = declared ?? {};
+      const { literals, nullable, recordFields } = declared ?? {};
       const type = declared?.type ?? value.type;
       const variable: Variable = {
         kind: 'local', index: next++, name: name.text, type, ...(literals && { literals }), ...(nullable && { nullable }),
+        ...(recordFields && { fields: recordFields.filter((name) => fields.some((field) => field.name === name)) }),
       };
       variables.set(symbolOf(name), variable);
       visible.names.set(name.text, variable);
@@ -655,6 +668,8 @@ export async function lowerFunction(
     if (value.type !== left.type) throw new TypeError(`cannot lower a ${value.type} in a ${left.type}`);
     if (left.kind === 'field') {
       out.push({ kind: 'write', object: left.object, field: left.field, value, span, targetSpan: left.span });
+    } else if (left.kind === 'element-field') {
+      out.push({ kind: 'write-element-field', object: left.object, field: left.field, value, span, targetSpan: left.span });
     } else if (left.kind === 'element') {
       out.push({ kind: 'write-element', array: left.array, index: left.index, value, update: true, span, targetSpan: left.span });
     } else if (left.kind === 'variable') out.push({ kind: 'assign', variable: left.variable, value, span });
@@ -669,11 +684,12 @@ export async function lowerFunction(
       throw new TypeError(`cannot lower ${SyntaxKind[node.kind]} as an assignment`);
     }
     if (assignment.left.kind === SyntaxKind.PropertyAccessExpression) {
-      const { object, field } = access(assignment.left as PropertyAccessExpression, inBody);
-      const type = staticType(field.type, field.nullable);
-      const value = coerce(expression(assignment.right, inBody), type);
-      if (value.type !== type) throw new TypeError(`cannot lower a ${value.type} in the field ${field.name}`);
-      out.push({ kind: 'write', object, field: field.name, value, span, targetSpan: position(assignment.left) });
+      const left = access(assignment.left as PropertyAccessExpression, inBody);
+      const value = coerce(expression(assignment.right, inBody), left.type);
+      if (value.type !== left.type) throw new TypeError(`cannot lower a ${value.type} in the field ${left.field}`);
+      const write = { field: left.field, value, span, targetSpan: left.span };
+      if (left.kind === 'field') out.push({ ...write, kind: 'write', object: left.object });
+      else out.push({ ...write, kind: 'write-element-field', object: left.object });
       return;
     }
     if (assignment.left.kind === SyntaxKind.ElementAccessExpression) {
@@ -691,7 +707,7 @@ export async function lowerFunction(
   // The variables of a literal union that the body can assign.
   function literalScope(check: LoopCheck): Variable[] {
     return check.scope.flatMap(({ name, type, assigned, hidden }) => {
-      if (typeof type !== 'string' || !assigned) return [];
+      if (typeof type !== 'string' || isArray(type) || !assigned) return [];
       const variable = hidden ? variables.get(symbolOf(hidden)) : named(name);
       return variable?.literals || variable?.nullable ? [variable] : [];
     }).sort((a, b) => a.index - b.index);
@@ -700,7 +716,7 @@ export async function lowerFunction(
   // The record variables that the body can assign or has made, with the modeled fields that their types declare.
   function recordScope(check: LoopCheck): Variable[] {
     return check.scope.flatMap(({ name, type, parameter, assigned, hidden }) => {
-      if (typeof type === 'string' || (parameter && !assigned)) return [];
+      if (typeof type === 'string' || 'element' in type || (parameter && !assigned)) return [];
       const variable = hidden ? variables.get(symbolOf(hidden)) : named(name);
       if (variable?.type !== 'record') throw new TypeError(`${name} is not a record variable at the loop`);
       variable.fields = fields.filter((field) => type.members.get(field.name)?.kind === 'value').map((field) => field.name);
@@ -871,6 +887,7 @@ export async function lowerFunction(
     fields: fields.map(({ name, type, literals, nullable }) => ({ name, type, ...(literals && { literals }), ...(nullable && { nullable }) })),
     effects,
     ...(elementEffects.length > 0 && { elementEffects }),
+    ...(elementFieldEffects.length > 0 && { elementFieldEffects }),
     callees: called,
     body,
   };

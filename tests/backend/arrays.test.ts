@@ -362,3 +362,153 @@ test('array rules match Node and Silicon rejects each wrong emitted translation'
   assert.deepEqual(rejectedMembers.sort(), [...mutations.keys()].map((name) =>
     `m_${name} postcondition`).sort());
 });
+
+test('a string array element proof is bounded by its declared literal domain', LIMIT, async () => {
+  const examples = [
+    { symbol: 'choice', ensures: ['result === "x" || result === "y"'] },
+    { symbol: 'wrong', ensures: ['result === "x"'] },
+  ];
+  const programs = await lower(examples.map(({ symbol }) =>
+    `export function ${symbol}(a: ["x" | "y"]): string { return a[0]; }`).join('\n'),
+  examples.map((example) => ({ ...example, effects: ['r a.[]'] })), { taggedArrays: true });
+  assert.deepEqual(await rejected('literal-domain', programs), ['m_wrong ensures[0]']);
+});
+
+test('an array write must preserve its declared literal domain', LIMIT, async () => {
+  const programs = await lower(`
+export function good(a: [string]): string { a[0] = "y"; return a[0]; }
+export function bad(a: [string]): string { a[0] = "z"; return a[0]; }
+`, [
+    { symbol: 'good', effects: ['w a.[]'] },
+    { symbol: 'bad', effects: ['w a.[]'] },
+  ]);
+  for (const fn of programs) fn.parameters[0]!.literals = ['0078', '0079'];
+  assert.deepEqual(await rejected('literal-domain-write', programs, 'kind'), ['m_bad declared_type']);
+});
+
+test('a loop preserves an array element domain on every iteration', LIMIT, async () => {
+  const programs = await lowerControl(`
+export function good(a: [string], once: boolean): string {
+  let go = once;
+  while (go) { a[0] = "y"; go = false; }
+  return a[0];
+}
+export function bad(a: [string], once: boolean): string {
+  let go = once;
+  while (go) { a[0] = "z"; go = false; }
+  return a[0];
+}
+`, [
+    { symbol: 'good', effects: ['w a.[]'], invariants: [['true']] },
+    { symbol: 'bad', effects: ['w a.[]'], invariants: [['true']] },
+  ]);
+  for (const fn of programs) fn.parameters[0]!.literals = ['0078', '0079'];
+  assert.deepEqual(await rejected('literal-domain-loop', programs, 'kind'), ['m_bad declared_type_kept']);
+});
+
+test('an array literal proves each value belongs to its declared element domain', LIMIT, async () => {
+  const programs = await lower(`
+export function good(): string { const a: string[] = ["x", "y"]; return a[0]!; }
+export function bad(): string { const a: string[] = ["x", "z"]; return a[0]!; }
+`, [{ symbol: 'good' }, { symbol: 'bad' }]);
+  for (const fn of programs) {
+    const statement = fn.body.find((statement) => statement.kind === 'assign' && statement.value.kind === 'array-literal');
+    assert.ok(statement?.kind === 'assign');
+    statement.variable.literals = ['0078', '0079'];
+  }
+  assert.deepEqual(await rejected('literal-domain-allocation', programs, 'kind'), ['m_bad declared_type']);
+});
+
+test('a call proves the callee’s literal array element domain before transferring permissions', LIMIT, async () => {
+  const programs = await lowerControl(`
+export function step(a: [string]): string { return a[0]; }
+export function good(a: [string]): string { return step(a); }
+export function bad(a: [string]): string { return step(a); }
+`, [
+    { symbol: 'step', effects: ['r a.[]'], ensures: ['result === "x"'] },
+    { symbol: 'good', effects: ['r a.[]'], ensures: ['result === "x"'] },
+    { symbol: 'bad', effects: ['r a.[]'] },
+  ]);
+  const [step, good, bad] = programs;
+  step!.parameters[0]!.literals = ['0078'];
+  good!.parameters[0]!.literals = ['0078'];
+  bad!.parameters[0]!.literals = ['0078', '0079'];
+  assert.deepEqual(await rejected('literal-domain-call', programs, 'kind'), ['m_bad call_requires']);
+});
+
+test('a nullable element needs a proved tag before it is read as bigint', LIMIT, async () => {
+  const programs = await lower(`
+export function good(a: [bigint | null]): bigint {
+  const x = a[0];
+  return x === null ? 0n : x + 1n;
+}
+export function bad(a: [bigint | null]): bigint { return a[0]!; }
+`, [
+    { symbol: 'good', effects: ['r a.[]'] },
+    { symbol: 'bad', effects: ['r a.[]'] },
+  ], { taggedArrays: true });
+  assert.deepEqual(await rejected('nullable-element-narrowing', programs, 'kind'), ['m_bad narrowing']);
+});
+
+test('a nullable array element in a clause proves its bound and reads the stored tag', LIMIT, async () => {
+  const programs = await lower(`
+export function good(a: [bigint | null]): bigint { return a[0]!; }
+export function outside(a: [bigint | null]): bigint { return 0n; }
+`, [
+    { symbol: 'good', effects: ['r a.[]'], requires: ['a[0] !== null'] },
+    { symbol: 'outside', effects: ['r a.[]'], ensures: ['a[1] === null'] },
+  ], { taggedArrays: true });
+  assert.deepEqual(await rejected('nullable-element-clause', programs, 'kind'), ['m_outside contract_index']);
+});
+
+test('a nullable numeric element update proves its input tag and writes the base value', LIMIT, async () => {
+  const programs = await lower(`
+export function good(a: [bigint | null]): bigint { a[0]! += 1n; return a[0]!; }
+export function bad(a: [bigint | null]): bigint { a[0]! += 1n; return a[0]!; }
+`, [
+    { symbol: 'good', effects: ['w a.[]'], requires: ['a[0] !== null'], ensures: ['result === old(a[0]) + 1n'] },
+    { symbol: 'bad', effects: ['w a.[]'] },
+  ], { taggedArrays: true });
+  assert.deepEqual(await rejected('nullable-element-update', programs, 'kind'), ['m_bad narrowing']);
+});
+
+test('tagged array rules agree with Node and reject a wrong element translation', LIMIT, async () => {
+  const source = `
+export function reads(a: [bigint | null]): bigint | null { return a[0]; }
+export function writes(a: [bigint | null], x: bigint | null): bigint | null { a[0] = x; return a[0]; }
+export function allocation(): bigint | null { const a: (bigint | null)[] = [null]; return a[0]!; }
+export function literals(a: ["x" | "y"]): string { return a[0]; }
+`;
+  const names = ['reads', 'writes', 'allocation', 'literals'];
+  const javascript = stripTypeScriptTypes(source).replace(/\bexport /g, '');
+  const [reads, writes, allocation, literals] = new Function(`${javascript}\nreturn [${names.join(', ')}];`)() as
+    ((...args: unknown[]) => unknown)[];
+  assert.equal(reads!([null]), null);
+  assert.equal(reads!([5n]), 5n);
+  const written = [5n];
+  assert.equal(writes!(written, null), null);
+  assert.deepEqual(written, [null]);
+  assert.equal(allocation!(), null);
+  assert.equal(literals!(['x']), 'x');
+  const programs = await lower(source, [
+    { symbol: 'reads', requires: ['a[0] === null'], ensures: ['result === null'], effects: ['r a.[]'] },
+    { symbol: 'writes', requires: ['x === null'], ensures: ['result === null'], effects: ['w a.[]'] },
+    { symbol: 'allocation', ensures: ['result === null'] },
+    { symbol: 'literals', requires: ['a[0] === "x"'], ensures: ['result === "x"'], effects: ['r a.[]'] },
+  ], { taggedArrays: true });
+  assert.deepEqual(await rejected('tagged-array-node', programs), []);
+  const wrong = {
+    reads: [/^(  t\d+_t := )js_slot\([^\n]+\.js_el_tag_bigint$/m, '0'],
+    writes: [/^(  js_slot\([^\n]+\.js_el_tag_bigint := )v\d+_x_t$/m, '0'],
+    allocation: [/^(  js_slot\([^\n]+\.js_el_tag_bigint := )1$/m, '0'],
+    literals: [/^(  t\d+ := )js_slot\([^\n]+\.js_el_string$/m, 'js_str_empty()'],
+  } as const;
+  const edit = (method: string, fn: FunctionIr) => {
+    const [pattern, replacement] = wrong[fn.name as keyof typeof wrong];
+    const changed = method.replace(pattern, (_, prefix: string) => prefix + replacement);
+    assert.notEqual(changed, method, fn.name);
+    return changed;
+  };
+  assert.deepEqual((await rejected('tagged-array-changed', programs, 'kind', edit)).sort(),
+    names.map((name) => `m_${name} postcondition`).sort());
+});

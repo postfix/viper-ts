@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "targets": [{
+    "file": "src.ts",
+    "symbol": "f",
+    "inputs": [{
+      "arguments": [{"type": "record", "ref": "o0"}, {"type": "record", "ref": "o1"}],
+      "objects": [
+        {"id": "o0", "elements": [{"type": "record", "ref": "o2"}]},
+        {"id": "o1", "fields": {}},
+        {"id": "o2", "fields": {}}
+      ]
+    }]
+  }]
+}

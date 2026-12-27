@@ -40,6 +40,21 @@ test('an input gives each array its elements, of the element type and a tuple\'s
     [{ name: 'r', type: 'record', fields: [] }])!, 'needs the fields of o0');
 });
 
+test('tagged array inputs require the declared nullish values and literal domain for every shared element', () => {
+  const parameter = { name: 'a', type: 'array' as const, element: 'string' as const, literals: ['0078'], nullable: ['null'] as const };
+  const input = (value: Value): Input => ({
+    arguments: [ref('o0'), ref('o0')],
+    objects: [{ id: 'o0', elements: [{ type: 'null' }, value] }],
+  });
+  const accepted = { type: 'string', value: '0078' } as const;
+  const same = [parameter, { ...parameter, name: 'b', length: 2 }];
+  assert.equal(checkInput(input(accepted), same), null);
+  assert.match(checkInput({ arguments: [{ type: 'null' }], objects: [] }, [parameter])!, /needs a array/);
+  assert.match(checkInput(input({ type: 'string', value: '0079' }), same)!, /strings of its type for element 1 of o0/);
+  assert.match(checkInput(input({ type: 'undefined' }), same)!, /string for element 1 of o0/);
+  assert.match(checkInput(input(accepted), [parameter, { ...parameter, name: 'b', literals: ['0078', '0079'] }])!, /another representation/);
+});
+
 test('an element of an input counts as its value and 100', () => {
   assert.equal(inputText({ arguments: [ref('o0')], objects: [array('o0', 10, 1)] }), 100 + 100 + 102 + 101);
 });
@@ -214,4 +229,35 @@ test('two tuples that can be one array are counted once against the size limit',
     if (objects!.length === 1 && !isTooLarge({ arguments: [], objects })) return;
   }
   assert.fail('no candidate with one array for both');
+});
+
+test('tagged array candidates use each declared domain and share only equal domains', LIMIT, async () => {
+  const [fn] = await lower('export function f(a: [string], b: [string], c: [string]): boolean { return true; }', [{ symbol: 'f' }]);
+  const parameters = [
+    { name: 'a', type: 'array' as const, element: 'string' as const, literals: ['0078'], nullable: ['null'] as const, length: 1 },
+    { name: 'b', type: 'array' as const, element: 'string' as const, literals: ['0079'], length: 1 },
+    { name: 'c', type: 'array' as const, element: 'string' as const, literals: ['0078'], nullable: ['null'] as const, length: 1 },
+  ];
+  parameters.forEach(({ literals, nullable }, i) => {
+    Object.assign(fn!.parameters[i]!, { literals, nullable });
+  });
+  const all = [...candidates(fn!)];
+  assert.ok(all.length > 0);
+  assert.ok(all.every((input) => checkInput(input, parameters) === null));
+  assert.ok(all.some(({ arguments: [a, , c] }) => a?.type === 'record' && c?.type === 'record' && a.ref === c.ref));
+  assert.ok(all.some(({ objects }) => objects.some(({ elements }) => elements?.[0]?.type === 'null')));
+});
+
+test('a model fills a literal-domain array only with admitted values and refuses incompatible reference views', () => {
+  const first = { name: 'a', type: 'string:0078[]', length: 'len_a' } as const;
+  const same = { name: 'b', type: 'string:0078[]', length: 'len_b' } as const;
+  const model = { a: '$Ref!val!0', b: '$Ref!val!0', len_a: '1', len_b: '1' };
+  assert.deepEqual(readCounterexample(model, [first, same]), {
+    arguments: [ref('o0'), ref('o0')], objects: [{ id: 'o0', elements: [{ type: 'string', value: '0078' }] }],
+  });
+  assert.equal(readCounterexample(model, [first, { ...same, type: 'string:0079[]' }]), null);
+  assert.equal(readCounterexample(model, [{ ...first, tupleLength: 2 }, same]), null);
+  assert.equal(readCounterexample(model, [
+    { ...first, type: 'bigint|null[]' }, { ...same, type: 'bigint|undefined[]' },
+  ]), null);
 });

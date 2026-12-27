@@ -1,8 +1,8 @@
 // Finds an input that satisfies the preconditions (design "Witness search" and "Witness file").
-import { baseOf, elementOf, isArray, type Nullish, type ScalarType, type ValueType } from "../values.ts";
+import { baseOf, domainType, elementOf, isArray, MAX_RECORD_PARAMETERS, type Nullish, type ScalarType, type ValueType } from "../values.ts";
 import { setImmediate } from "node:timers/promises";
 import { readPrecondition, type ProgramRun } from "../decision.ts";
-import { argumentsOf, clauseValue, concrete, JS_NULL, JS_UNDEFINED, OutOfWork, Work, WORK_BUDGET, type Concrete, type Operand } from "../evaluate.ts";
+import { argumentsOf, clauseValue, concrete, JS_NULL, JS_UNDEFINED, OutOfWork, Work, WORK_BUDGET, type Concrete, type Operand, type RecordObject } from "../evaluate.ts";
 import { JsonInputError, loadSchema, parseProjectJson } from "../json.ts";
 import type { Parameter } from "../frontend/subset.ts";
 import type { Clause, Expression, FunctionIr, Statement, Type } from "../lower/ir.ts";
@@ -49,7 +49,7 @@ export async function readWitnesses(bytes: Uint8Array, targets: readonly { file:
 // The values of one target: null, or why it ends with INVALID_WITNESS_FILE.
 export function checkWitnesses(inputs: readonly Input[], parameters: readonly Parameter[]): string | null {
   for (const [i, input] of inputs.entries()) {
-    const problem = checkInput(input, parameters) ?? (isTooLarge(input) ? "is longer than 128 KiB" : null);
+    const problem = isTooLarge(input) ? "is longer than 128 KiB" : checkInput(input, parameters);
     if (problem !== null) return `witness file: inputs[${i}] ${problem}`;
   }
   return null;
@@ -76,6 +76,9 @@ function literals(expression: Expression, found: (bigint | number | string)[]): 
       return;
     case "array-length":
       literals(expression.operand, found);
+      return;
+    case "element-field":
+      literals(expression.object, found);
       return;
     case "element":
       literals(expression.index, found);
@@ -221,6 +224,10 @@ const unwrapped = (e: Expression): Expression => (e.kind === "wrap" || e.kind ==
 function slotOf(e: Expression): string | undefined {
   const read = unwrapped(e);
   if (read.kind === "variable") return read.variable.kind === "parameter" ? `${read.variable.index}` : undefined;
+  if (read.kind === "element-field") {
+    const object = slotOf(read.object);
+    return object === undefined ? undefined : `${object}.${read.field}`;
+  }
   if (read.kind === "array-length" || read.kind === "element") {
     const array = unwrapped(read.kind === "element" ? read.array : read.operand);
     if (array.kind !== "variable" || array.variable.kind !== "parameter") return undefined;
@@ -324,6 +331,7 @@ function reads(e: Expression, slots: Set<string>): boolean {
     case "literal": return true;
     case "variable":
     case "field":
+    case "element-field":
     case "array-length":
     case "element": {
       const slot = e.type === "record" || (typeof e.type === "string" && isArray(e.type)) ? undefined : slotOf(e);
@@ -370,13 +378,17 @@ function judgeable(requires: readonly Clause[]): Map<string, Clause[]> {
 
 // What evaluate() reads for the one parameter or field of a slot, with this value.
 function onlyValue(slot: string, value: Value, arrays: ReadonlySet<number>): Operand[] {
-  const [, index, field, element] = /^(\d+)(?:\.(.*)|\[(\d+)\])?$/s.exec(slot)!;
+  const [, index, field, element, elementField] = /^(\d+)(?:\.(.*)|\[(\d+)\](?:\.(.+))?)?$/s.exec(slot)!;
   const values: Operand[] = [];
   if (arrays.has(Number(index))) {
     // The part reads the length or this one element alone.
-    const list: Concrete[] = [];
+    const list: (Concrete | RecordObject)[] = [];
     if (element === undefined) list.length = lengthOf(value);
-    else list[Number(element)] = concrete(value);
+    else if (elementField === undefined) list[Number(element)] = concrete(value);
+    else {
+      const fields = new Map<string, Concrete>([[elementField, concrete(value)]]);
+      list[Number(element)] = { entry: fields, current: fields };
+    }
     values[Number(index)] = { entry: list, current: list };
     return values;
   }
@@ -445,6 +457,7 @@ function* judged(fn: FunctionIr, limit: number): Generator<undefined, Slot[]> {
   // One list for the arrays of every length and one for each length of a tuple.
   const lengths = lengthValues(fn);
   const tuples = new Map<number, Value[]>();
+  const recordArrays = fn.parameters.filter(({ type }) => type === "record[]").length;
   for (const [i, { type, fields, literals, nullable, length }] of fn.parameters.entries()) {
     if (type === "record") {
       for (const name of fields!) {
@@ -453,15 +466,25 @@ function* judged(fn: FunctionIr, limit: number): Generator<undefined, Slot[]> {
       }
     } else if (!isArray(type)) yield* add(`${i}`, listOf(type, literals, nullable));
     else {
-      let all = lengths;
+      const limit = type === "record[]" ? Math.floor(MAX_ELEMENTS / Math.max(1, fields?.length ?? 0) / recordArrays) : MAX_ELEMENTS;
+      let all = type === "record[]" ? lengths.filter((item) => lengthOf(item) <= limit) : lengths;
       if (length !== undefined) {
         all = tuples.get(length) ?? [lengthValue(length)];
         tuples.set(length, all);
       }
       // A slot for each element that the array can have.
       const most = lengthOf((yield* add(`${i}.length`, all)).at(-1)!);
-      const element = listOf(elementOf(type));
-      for (let k = 0; k < most; k++) yield* add(`${i}[${k}]`, element);
+      if (elementOf(type) === "record") {
+        for (let k = 0; k < most; k++) {
+          for (const name of fields!) {
+            const field = declared.get(name)!;
+            yield* add(`${i}[${k}].${name}`, listOf(field.type, field.literals, field.nullable));
+          }
+        }
+      } else {
+        const element = listOf(elementOf(type), literals, nullable);
+        for (let k = 0; k < most; k++) yield* add(`${i}[${k}]`, element);
+      }
     }
   }
   return result;
@@ -473,8 +496,10 @@ const prepared = new WeakMap<FunctionIr, Slot[]>();
 // array are one: then no candidate could be used, and none is built. Two tuples can be one array when they have
 // one type and one length.
 const tooLong = ({ parameters }: FunctionIr) =>
-  [...new Map(parameters.map(({ type, length }) => [`${type} ${length}`, length ?? 0])).values()]
-    .reduce((sum, length) => sum + length, 0) > MAX_ELEMENTS;
+  [...new Map(parameters.map(({ type, length, literals, nullable }) => [`${domainType(type, literals, nullable)} ${length}`, length ?? 0])).values()]
+    .reduce((sum, length) => sum + length, 0) > MAX_ELEMENTS ||
+  parameters.reduce((sum, { type, length, fields }) => sum +
+    (type === "record[]" ? (length ?? 0) * Math.max(1, fields?.length ?? 0) : 0), 0) > MAX_ELEMENTS;
 
 // judged() with a turn of the event loop at each yield: a signal is handled from the event loop. candidates()
 // then takes these lists. Without this call it makes the same ones in one go.
@@ -564,11 +589,15 @@ export function* aliasCases(shapes: readonly Shape[]): Generator<readonly number
 // record parameter, or the length or one element of an array parameter. An input that was already given is left out.
 function* objectCandidates(fn: FunctionIr): Generator<Input> {
   if (tooLong(fn)) return;
+  if (fn.parameters.some(({ type }) => isArray(type) && elementOf(type) === "record")) {
+    yield* recordArrayCandidates(fn);
+    return;
+  }
   const slots = slotsOf(fn);
   const lists = slots.map(({ list }) => list);
   // What the objects of each reference parameter are: two parameters can be one object only of one representation.
   const shapes = fn.parameters.filter(({ type }) => type === "record" || isArray(type))
-    .map(({ type, length }): Shape => ({ type: String(type), ...(length !== undefined && { length }) }));
+    .map(({ type, length, literals, nullable }): Shape => ({ type: domainType(type, literals, nullable), ...(length !== undefined && { length }) }));
   const given = new Set<string>();
 
   // The input of one choice of values and one alias case, or nothing when it was given before or when the two
@@ -622,22 +651,150 @@ function* objectCandidates(fn: FunctionIr): Generator<Input> {
     };
   }
 
+  for (const at of candidatePositions(slots)) for (const cases of aliasCases(shapes)) yield* input(at, cases);
+}
+
+function* candidatePositions(slots: Slot[]): Generator<readonly number[]> {
   // First different values: each slot takes the value that counts the earlier slots of its type.
   // Of its own list, which can have lost values, the first one that no earlier slot of the type took.
   const seen = new Map<Value[], { count: number; taken: Set<Value> }>();
   const different = slots.map(({ all }, i) => {
     let earlier = seen.get(all);
     if (!earlier) seen.set(all, (earlier = { count: 0, taken: new Set() }));
-    const list = lists[i]!;
+    const list = slots[i]!.list;
     const free = list.findIndex((value) => !earlier.taken.has(value));
     const at = free >= 0 ? free : earlier.count % list.length;
     earlier.count += 1;
     earlier.taken.add(list[at]!);
     return at;
   });
-  for (const cases of aliasCases(shapes)) yield* input(different, cases);
-  for (const at of choices(lists.map((list) => list.length))) {
-    for (const cases of aliasCases(shapes)) yield* input(at, cases);
+  yield different;
+  yield* choices(slots.map(({ list }) => list.length));
+}
+
+// Record arrays add a second layer of references. Top-level argument objects keep their ordinary alias cases;
+// each modeled element then either gets a new record object or aliases a direct record or an earlier element.
+function* recordArrayCandidates(fn: FunctionIr): Generator<Input> {
+  const slots = slotsOf(fn);
+  const lists = slots.map(({ list }) => list);
+  const slotAt = new Map(slots.map(({ slot }, i) => [slot, i]));
+  const shapes = fn.parameters.filter(({ type }) => type === "record" || isArray(type))
+    .map(({ type, length, literals, nullable }): Shape => ({ type: domainType(type, literals, nullable), ...(length !== undefined && { length }) }));
+  const given = new Set<string>();
+
+  function* input(at: readonly number[], cases: readonly number[]): Generator<Input> {
+    type Built = { fields: Map<string, Value> } | { length: number; elements: (Value | { type: "record"; ref: string })[] };
+    const objects: Built[] = [];
+    const used: number[] = [];
+    let fits = true;
+    const take = (name: string): Value => {
+      const index = slotAt.get(name);
+      if (index === undefined) throw new Error(`missing candidate slot ${name}`);
+      used.push(at[index]!);
+      return lists[index]![at[index]!]!;
+    };
+    let reference = 0;
+    const arrayParameters: { parameter: number; object: number; length: number; fields: readonly string[] }[] = [];
+    const args = fn.parameters.map(({ type, fields, length }, i): Input["arguments"][number] => {
+      if (type !== "record" && !isArray(type)) return take(`${i}`);
+      const object = cases[reference++]!;
+      if (type === "record") {
+        const record = (objects[object] ??= { fields: new Map() }) as { fields: Map<string, Value> };
+        for (const name of fields!) if (!record.fields.has(name)) record.fields.set(name, take(`${i}.${name}`));
+      } else {
+        const count = lengthOf(take(`${i}.length`));
+        const array = (objects[object] ??= { length: count, elements: [] }) as { length: number; elements: (Value | { type: "record"; ref: string })[] };
+        if (array.length !== count || (length !== undefined && count !== length)) fits = false;
+        if (type === "record[]") arrayParameters.push({ parameter: i, object, length: count, fields: fields ?? [] });
+        else if (array.elements.length === 0) {
+          for (let index = 0; index < count; index++) array.elements.push(take(`${i}[${index}]`));
+        }
+      }
+      return { type: "record", ref: `o${object}` };
+    });
+    if (!fits || objects.length > MAX_RECORD_PARAMETERS) return;
+
+    const unique = new Map(arrayParameters.map(({ object, length }) => [object, length]));
+    if ([...unique.values()].reduce((sum, length) => sum + length, 0) > MAX_ELEMENTS) return;
+    const positions: { array: number; index: number; fields: string[]; source: Map<string, number> }[] = [];
+    const byPosition = new Map<string, typeof positions[number]>();
+    for (const { object, length, fields, parameter } of arrayParameters) {
+      const array = objects[object] as { length: number; elements: (Value | { type: "record"; ref: string })[] };
+      for (let index = 0; index < length; index++) {
+        const key = `${object}:${index}`;
+        let position = byPosition.get(key);
+        if (!position) {
+          position = { array: object, index, fields: [], source: new Map() };
+          byPosition.set(key, position);
+          positions.push(position);
+        }
+        for (const name of fields) {
+          if (!position.source.has(name)) {
+            const slot = slotAt.get(`${parameter}[${index}].${name}`);
+            if (slot !== undefined) position.source.set(name, slot);
+            position.fields.push(name);
+          }
+        }
+      }
+      array.elements.length = length;
+    }
+
+    const directRecords = objects.flatMap((object, i) => (object && "fields" in object ? [i] : []));
+    const refs: number[] = [];
+    function* elementCases(index: number, children: number): Generator<Input> {
+      if (index === positions.length) {
+        const made = objects.map((object): Built => object && "fields" in object
+          ? { fields: new Map(object.fields) }
+          : { length: object!.length, elements: [...object.elements] });
+        const childObjects = Array.from({ length: children }, () => ({ fields: new Map<string, Value>() }));
+        const allObjects = [...made, ...childObjects];
+        const childUsed: number[] = [];
+        for (const [i, target] of refs.entries()) {
+          const position = positions[i]!;
+          const object = allObjects[target]!;
+          if (!("fields" in object)) throw new Error("record array element aliases an array object");
+          for (const name of position.fields) {
+            if (object.fields.has(name)) continue;
+            const slot = position.source.get(name)!;
+            childUsed.push(at[slot]!);
+            object.fields.set(name, lists[slot]![at[slot]!]!);
+          }
+          const array = allObjects[position.array]!;
+          if (!("elements" in array)) throw new Error("record array position belongs to a record object");
+          array.elements[position.index] = { type: "record", ref: `o${target}` };
+        }
+        const objectsOut = allObjects.map((object, n) => "fields" in object
+          ? { id: `o${n}`, fields: Object.fromEntries(object.fields) }
+          : { id: `o${n}`, elements: object.elements });
+        const key = `${cases.join()};${refs.join()};${used.join()};${childUsed.join()}`;
+        if (given.has(key)) return;
+        given.add(key);
+        yield { arguments: args, objects: objectsOut };
+        return;
+      }
+      // New records come first, preserving the all-distinct candidate before aliases.
+      const newId = objects.length + children;
+      if (newId < MAX_RECORD_PARAMETERS) {
+        refs[index] = newId;
+        yield* elementCases(index + 1, children + 1);
+      }
+      const aliases = [...directRecords, ...Array.from({ length: children }, (_, i) => objects.length + i)];
+      for (const target of aliases) {
+        refs[index] = target;
+        yield* elementCases(index + 1, children);
+      }
+    }
+    // The first choice has pairwise distinct element objects. Then each position may alias a direct record
+    // argument or any earlier element object, including one from a different array.
+    yield* elementCases(0, 0);
+  }
+
+  let attempts = 0;
+  for (const at of candidatePositions(slots)) {
+    for (const cases of aliasCases(shapes)) {
+      if (++attempts > MAX_CANDIDATES * 4) return;
+      yield* input(at, cases);
+    }
   }
 }
 
@@ -692,6 +849,7 @@ export async function findInput(
   model: readonly ModelParameter[],
   runPrecondition: () => Promise<ProgramRun>,
   limit = WORK_BUDGET,
+  inputDomain?: readonly Parameter[],
 ): Promise<InputSearch> {
   let tried = 0;
   let candidatesCut = false;
@@ -736,7 +894,10 @@ export async function findInput(
   const precondition = await runPrecondition();
   const read = readPrecondition(precondition);
   if (read.kind === "not_shown") {
-    const suggested = read.counterexamples.flatMap((counterexample) => readCounterexample(counterexample, model) ?? []);
+    const suggested = read.counterexamples.flatMap((counterexample) => {
+      const input = readCounterexample(counterexample, model);
+      return input !== null && !isTooLarge(input) && (!inputDomain || checkInput(input, inputDomain) === null) ? [input] : [];
+    });
     const input = await first(suggested, () => problems.push("Silicon's input needs more evaluation work than the limit of one target"));
     if (input) return { ...found("silicon", input), precondition };
   }

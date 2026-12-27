@@ -3,7 +3,7 @@
 // the state `entry`.
 import type { SourcePosition } from '../evidence/receipt.ts';
 import type { ValueType } from '../frontend/subset.ts';
-import type { ArrayKind, Nullable, Nullish, ScalarType } from '../values.ts';
+import type { ArrayKind, ElementType, Nullable, Nullish, ScalarType } from '../values.ts';
 import type { Callee } from './lower.ts';
 
 export type { ValueType };
@@ -31,7 +31,7 @@ export interface Variable {
   index: number;
   name: string;
   type: Type;
-  /** Of a record parameter: the modeled fields that its type declares. */
+  /** The modeled fields of a record parameter or of the elements of an array parameter. */
   fields?: string[];
   /** A parameter of a literal union: the only strings that it has at entry, sorted, in the form of a file. */
   literals?: readonly string[];
@@ -60,7 +60,7 @@ export type Expression = Node & { type: Type } & (
   /** `.length` of an array. */
   | { kind: 'array-length'; type: 'number'; operand: Expression; state: State }
   // `a[e]`, with or without `!`, which the lowering drops (M6 design D10).
-  | { kind: 'element'; type: ValueType; array: Expression; index: Expression; state: State }
+  | { kind: 'element'; type: ElementType; array: Expression; index: Expression; state: State }
   /** A tagged value used as its base type: an obligation proves that it holds a value. */
   | { kind: 'narrow'; type: ValueType; operand: Expression }
   | { kind: 'variable'; variable: Variable }
@@ -70,6 +70,7 @@ export type Expression = Node & { type: Type } & (
   | { kind: 'binary'; operator: BinaryOperator; left: Expression; right: Expression }
   | { kind: 'conditional'; condition: Expression; whenTrue: Expression; whenFalse: Expression }
   | { kind: 'field'; object: Variable; field: string; type: ScalarType; state: State }
+  | { kind: 'element-field'; object: ElementRead; field: string; type: ScalarType; state: State }
   /** A new object. The fields are in source order. */
   | { kind: 'allocate'; fields: { name: string; value: Expression }[]; type: 'record' }
   | { kind: 'array-literal'; elements: Expression[]; type: ArrayKind }
@@ -77,12 +78,15 @@ export type Expression = Node & { type: Type } & (
   | { kind: 'call'; callee: number; arguments: Expression[] }
 );
 
+export type ElementRead = Extract<Expression, { kind: 'element' }>;
+
 export type Statement = Node & (
   | { kind: 'assign'; variable: Variable; value: Expression }
   | { kind: 'if'; condition: Expression; thenBody: Statement[]; elseBody: Statement[] }
   | { kind: 'return'; value: Expression }
   /** `a.f = e`. `targetSpan` is that of `a.f`. */
   | { kind: 'write'; object: Variable; field: string; value: Expression; targetSpan: SourcePosition }
+  | { kind: 'write-element-field'; object: ElementRead; field: string; value: Expression; targetSpan: SourcePosition }
   /**
    * `a[i] = e`. `targetSpan` is that of `a[i]`. `update` says that `value` reads that element by these two
    * expressions, which JavaScript evaluates once.
@@ -142,6 +146,8 @@ export interface FunctionIr extends Node {
   effects: Effect[];
   /** Those on the elements of arrays, which count in the same IDs. Without them the property is left out. */
   elementEffects?: ElementEffect[];
+  /** Field effects on the entry objects of record-array parameters. */
+  elementFieldEffects?: (ElementEffect & { field: string })[];
   /** The functions that the body calls, in the order of their first call. */
   callees: Callee[];
   /** The target, or a function that it calls, uses `Math`: replay then tries more numbers. */

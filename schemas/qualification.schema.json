@@ -11,13 +11,13 @@
     "capabilities": {
       "type": "array",
       "minItems": 20,
-      "maxItems": 20,
+      "maxItems": 22,
       "items": {
         "type": "object",
         "additionalProperties": false,
         "required": ["id", "gate"],
         "properties": {
-          "id": { "enum": ["scalar.bool", "scalar.bigint", "scalar.number", "scalar.string", "scalar.tagged", "heap.record", "control.loop", "call.closed", "function.inferred-result", "scalar.math", "module.constant", "function.value", "scalar.number-bits", "scalar.number-shift", "scalar.bigint-bits", "scalar.number-remainder", "scalar.bigint-power", "scalar.builtins", "heap.array", "contract.quantifier"] },
+          "id": { "enum": ["scalar.bool", "scalar.bigint", "scalar.number", "scalar.string", "scalar.tagged", "heap.record", "control.loop", "call.closed", "function.inferred-result", "scalar.math", "module.constant", "function.value", "scalar.number-bits", "scalar.number-shift", "scalar.bigint-bits", "scalar.number-remainder", "scalar.bigint-power", "scalar.builtins", "heap.array", "heap.array.tagged", "heap.array.record", "contract.quantifier"] },
           "gate": { "enum": ["open", "closed"] }
         }
       }

@@ -1738,9 +1738,17 @@
         "write-element",
         "write-element-boolean",
         "write-element-number",
-        "write-element-string"
+        "write-element-string",
+        "tagged-array-domain",
+        "read-element-tagged",
+        "write-element-tagged",
+        "record-array-domain",
+        "read-element-record",
+        "write-element-record"
       ],
       "cases": [
+        "reject-record-array-nested",
+        "reject-tagged-array-overlap",
         "reject-heap-readonly-write"
       ],
       "tests": [
@@ -1851,7 +1859,9 @@
         "initial-element",
         "initial-element-boolean",
         "initial-element-number",
-        "initial-element-string"
+        "initial-element-string",
+        "initial-element-tagged",
+        "initial-element-record"
       ],
       "cases": [
         "reject-heap-returned",

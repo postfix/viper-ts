@@ -4,7 +4,7 @@
 // the Viper program or what Silicon and Z3 answered.
 import { setImmediate } from "node:timers/promises";
 import {
-  argumentsOf, CLAUSE_WORK, clauseEnvironment, evaluate, isDivisionByZero, isNegativeExponent, OutOfWork, Work,
+  inputValues, CLAUSE_WORK, clauseEnvironment, evaluate, isDivisionByZero, isNegativeExponent, OutOfWork, Work,
   type ArrayObject, type Concrete, type Environment, type Operand, type RecordObject, JS_NULL, JS_UNDEFINED } from "../evaluate.ts";
 import { stableStringify } from "../json.ts";
 import type { Clause, Expression, FunctionIr, Statement, Variable } from "../lower/ir.ts";
@@ -76,6 +76,7 @@ function prepared(root: Expression): Prepared {
       case "length":
       case "array-length":
       case "narrow": return { ...node, operand: inner(node.operand) };
+      case "element-field": return { ...node, object: inner(node.object) as typeof node.object };
       case "element": return { ...node, array: inner(node.array), index: inner(node.index) };
       case "binary": return { ...node, left: inner(node.left), right: inner(node.right) };
       case "conditional":
@@ -158,11 +159,13 @@ export function traceFunction(fn: FunctionIr, input: Input, work: Work): Trace {
       return found.value;
     };
 
+    let heldElement: { expression: Expression; object: RecordObject } | undefined;
     const value = (expression: Expression, at: number): Operand => {
       const { expression: tree, height, sites } = prepared(expression);
       if (at + height > MAX_LEVELS) throw new Stop("work");
       return evaluate(tree, {
         variable,
+        ...(heldElement && { element: (read: Expression) => read.span === heldElement!.expression.span ? heldElement!.object : undefined }),
         noValue: (why) => { throw new Stop(why); },
         // A new object has no state at entry.
         allocate: (fields) => ({ entry: new Map(), current: fields }),
@@ -176,12 +179,23 @@ export function traceFunction(fn: FunctionIr, input: Input, work: Work): Trace {
       if (top && !first) {
         // The objects as they are at the call, which is what "old" would mean there too. One object stays one.
         const present = new Map<RecordObject | ArrayObject, RecordObject | ArrayObject>();
-        const seen = given.map((one) => {
+        const viewOf = (one: Operand | undefined, recordArray = false): Operand | undefined => {
           if (typeof one !== "object") return one;
-          const view = present.get(one) ?? { entry: one.current, current: one.current } as RecordObject | ArrayObject;
+          const known = present.get(one);
+          if (known) return known;
+          const current = one.current;
+          let view: RecordObject | ArrayObject;
+          if (recordArray && Array.isArray(current)) {
+            work.charge(Object.keys(current).length);
+            const elements = current.map((element) => viewOf(element)) as ArrayObject["current"];
+            view = { entry: elements, current: elements };
+          } else {
+            view = { entry: current, current } as RecordObject | ArrayObject;
+          }
           present.set(one, view);
           return view;
-        });
+        };
+        const seen = given.map((one, i) => viewOf(one, called.parameters[i]?.type === "record[]")!);
         const broken = falseClause(called.requires, clauseEnvironment(seen));
         if (broken) {
           const state = called.parameters.flatMap(({ name }, i) => {
@@ -228,9 +242,12 @@ export function traceFunction(fn: FunctionIr, input: Input, work: Work): Trace {
           set(statement.variable, given);
           return undefined;
         }
-        case "write": {
-          const object = variable(statement.object) as RecordObject;
+        case "write":
+        case "write-element-field": {
+          const object = (statement.kind === "write" ? variable(statement.object) : value(statement.object, at)) as RecordObject;
+          if (statement.kind === "write-element-field") heldElement = { expression: statement.object, object };
           const given = value(statement.value, at) as Concrete;
+          heldElement = undefined;
           (object.current as Map<string, Concrete>).set(statement.field, given);
           return undefined;
         }
@@ -241,10 +258,10 @@ export function traceFunction(fn: FunctionIr, input: Input, work: Work): Trace {
             set(HELD_ARRAY, array);
             set(HELD_INDEX, index);
           }
-          const given = value(statement.update ? updateValue(statement) : statement.value, at) as Concrete;
+          const given = value(statement.update ? updateValue(statement) : statement.value, at) as Concrete | RecordObject;
           // Outside the array JavaScript makes a property, which no clause of the subset can read back.
           if (!(Number.isInteger(index) && index >= 0 && index < array.current.length)) throw new Stop("no-value");
-          (array.current as Concrete[])[index] = given;
+          (array.current as (Concrete | RecordObject)[])[index] = given;
           return undefined;
         }
         case "evaluate":
@@ -277,9 +294,8 @@ export function traceFunction(fn: FunctionIr, input: Input, work: Work): Trace {
 
   try {
     // With the input's objects as "final heap", entry and current are two maps: the body changes only the latter.
-    const args = argumentsOf(input, input.objects, work);
-    const objects = new Map(input.arguments.flatMap((argument, i) =>
-      (argument.type === "record" ? [[argument.ref, args[i] as RecordObject | ArrayObject] as const] : [])));
+    const { args, objects } = inputValues(input, input.objects, work);
+    const ids = new Map([...objects].map(([id, object]) => [object, id]));
     const result = execute(fn, args, 0, true);
     const heap = input.objects.map(({ id }): HeapObject => {
       const { current } = objects.get(id)!;
@@ -288,7 +304,13 @@ export function traceFunction(fn: FunctionIr, input: Input, work: Work): Trace {
       }
       // Only the indexes that have a value, as the harness gives them.
       const list = current as ArrayObject["current"];
-      return { id, length: list.length, elements: Object.fromEntries(Object.entries(list).map(([index, held]) => [index, encode(held!)])) };
+      const elements = Object.fromEntries(Object.entries(list).map(([index, held]) => {
+        if (typeof held !== "object") return [index, encode(held!)];
+        const ref = ids.get(held);
+        if (ref === undefined) throw new Stop("no-value");
+        return [index, { type: "record" as const, ref }];
+      }));
+      return { id, length: list.length, elements };
     });
     return { end: "returned", value: encode(result), heap, ...(first && { first }) };
   } catch (error) {

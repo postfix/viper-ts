@@ -62,7 +62,9 @@ export interface Rule {
 // The cases whose claim holds because a loop never ends, each with that loop (M4 design "Assumptions").
 const ENDLESS: Record<string, string> = { "true-loop-endless": "src.ts:2 in f", "true-call-endless": "src.ts:2 in endless" };
 
-const REPRODUCED = ["true-abs", "false-abs-positive", "true-number-abs", "false-number-abs-nan", "true-heap-update", "false-heap-update"];
+const REPRODUCED = ["true-abs", "false-abs-positive", "true-number-abs", "false-number-abs-nan", "true-heap-update", "false-heap-update",
+  "false-tagged-array-read-contract", "false-tagged-array-write-old",
+  "false-record-array-initialize", "false-record-array-read-field", "false-record-array-write-slot"];
 
 // The mark of section 11 of the spec that an expected result stands for. A refused case is
 // marked with the name of its rejection, which is the reason code. A tool error has no mark.
@@ -393,7 +395,7 @@ export async function compareWithTrace(c: CorpusCase, workspace: Workspace, foll
       const check = await project.analyze(() =>
         checkFunction(found.node.getSourceFile(), found.node, found.checker, contract, found, entries,
           // The corpus runs with every gate open.
-          { inferResult: true, constants: true, functionValues: true, arrays: true }));
+          { inferResult: true, constants: true, functionValues: true, arrays: true, taggedArrays: true, recordArrays: true }));
       if (check.reasonCode !== null) throw new Error(`${contract.symbol}: ${check.rejections[0]?.message}`);
       const named = await project.analyze(() => namedConstants(found, contract, parsed, check.loops, true));
       const { constants: clauseConstants } = checkClauses(contract, { moduleNames: named, parameters: check.parameters,
@@ -458,9 +460,14 @@ export async function compareWithTrace(c: CorpusCase, workspace: Workspace, foll
 }
 
 function differs(run: (...args: unknown[]) => unknown, input: Input, trace: Trace): string | undefined {
-  const objects = new Map(input.objects.map(({ id, fields, elements }): [string, Record<string, unknown>] =>
-    [id, elements ? elements.map(read) as unknown as Record<string, unknown>
-      : Object.fromEntries(Object.entries(fields).map(([name, value]) => [name, read(value)]))]));
+  const records = new Map(input.objects.flatMap(({ id, fields }) => fields
+    ? [[id, Object.fromEntries(Object.entries(fields).map(([name, value]) => [name, read(value)]))] as const] : []));
+  const objects = new Map<string, Record<string, unknown>>(records);
+  for (const { id, elements } of input.objects) {
+    if (!elements) continue;
+    objects.set(id, elements.map((value) => value.type === "record" ? records.get(value.ref) : read(value)) as unknown as Record<string, unknown>);
+  }
+  const ids = new Map([...records].map(([id, record]) => [record, id]));
   const args = input.arguments.map((a) => (a.type === "record" ? objects.get(a.ref) : read(a)));
   let result: unknown;
   try {
@@ -479,7 +486,10 @@ function differs(run: (...args: unknown[]) => unknown, input: Input, trace: Trac
     const object = objects.get(id)!;
     if (!elements) return { id, fields: Object.fromEntries(Object.keys(fields).map((name) => [name, written(object[name])])) };
     const { length } = object as unknown as unknown[];
-    return { id, length, elements: Object.fromEntries(Object.entries(object).map(([index, value]) => [index, written(value)])) };
+    return { id, length, elements: Object.fromEntries(Object.entries(object).map(([index, value]) => {
+      const ref = ids.get(value as Record<string, unknown>);
+      return [index, ref === undefined ? written(value) : { type: "record", ref }];
+    })) };
   });
   const traced = input.objects.map(({ id }) => trace.heap.find((object) => object.id === id));
   if (!isDeepStrictEqual(heap, traced)) return `the final heap of Node is ${show(heap)}, that of the trace ${show(traced)}`;

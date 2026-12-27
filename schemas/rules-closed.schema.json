@@ -63,6 +63,8 @@
               "scalar.number-shift", "scalar.bigint-bits", "scalar.number-remainder", "scalar.bigint-power",
               "scalar.builtins",
               "heap.array",
+              "heap.array.tagged",
+              "heap.array.record",
               "contract.quantifier"
             ]
           },
@@ -146,7 +148,8 @@
         "bigint[]",
         "boolean[]",
         "number[]",
-        "string[]"
+        "string[]",
+        "record[]"
       ]
     }
   }

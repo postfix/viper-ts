@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import type { RunnerInput, RunnerRun } from "./backend/runner.ts";
 import { BundleError, MAX_FILE_BYTES, MAX_RECEIPT_BYTES, MAX_RECEIPT_MARKS, readBundle, type Bundle } from "./evidence/bundle.ts";
-import { checkInput, fromFile, type FileInput } from "./evidence/input.ts";
+import { checkInput, fromFile, isTooLarge, type FileInput } from "./evidence/input.ts";
 import type { replayTarget } from "./evidence/replay.ts";
 import { isLeftOutNote, isSearchNote, RECEIPT_VERSION, type Backend, type Diagnostic, type ReasonCode, type TargetResult, type Toolchain } from "./evidence/receipt.ts";
 import type { CallsSink } from "./analysis.ts";
@@ -150,7 +150,10 @@ async function sameRuns(a: Buffer, b: Buffer): Promise<boolean> {
 // the first run that broke something as the violation, so that run is the one of the receipt's witness, with
 // what it did and what it broke, and without a violation no run broke anything.
 function runsFit(runs: ReplayFileRun[], { claim, replay }: TargetResult): boolean {
-  if (!claim || !runs.every(({ input }) => checkInput(fromFile(input), claim.inputDomain) === null)) return false;
+  if (!claim || !runs.every(({ input }) => {
+    const witness = fromFile(input);
+    return !isTooLarge(witness) && checkInput(witness, claim.inputDomain) === null;
+  })) return false;
   const first = runs.find((run) => run.violates !== null);
   if (replay?.status !== "violation_found") return first === undefined;
   const { witness, concreteOutcome, clauseId, effect } = replay;

@@ -570,7 +570,10 @@ test("no input is added after the first that does not fit", LIMIT, async () => {
 test("one input of Silicon at the limit runs, and a longer one is skipped", LIMIT, async () => {
   for (const [size, runs] of [[ONE, true], [ONE + 1, false]] as const) {
     const stand = container(() => returned(1n));
-    const got = await replay({ run: stand.run, fn: free, counterexamples: [{ v0_x: sized(size)[0]!.value }, { v0_x: "7" }] });
+    const got = await replay({
+      run: stand.run, fn: free, inputDomain: [{ name: "x", type: "bigint" }],
+      counterexamples: [{ v0_x: sized(size)[0]!.value }, { v0_x: "7" }],
+    });
     assert.equal(SKIPPED.test(got.problem ?? ""), !runs);
     assert.deepEqual(stand.calls[0]!.inputs.slice(0, runs ? 2 : 1), runs ? [sized(size), [big(7n)]] : [[big(7n)]]);
   }

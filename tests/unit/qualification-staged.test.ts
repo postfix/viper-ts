@@ -6,7 +6,7 @@ import { entriesOf, inputs, read, references } from './helpers/qualification.ts'
 
 const capabilities = new Set([
   'function.value', 'scalar.number-bits', 'scalar.number-shift', 'scalar.bigint-bits',
-  'scalar.number-remainder', 'scalar.bigint-power', 'scalar.builtins', 'heap.array', 'contract.quantifier',
+  'scalar.number-remainder', 'scalar.bigint-power', 'scalar.builtins', 'heap.array', 'heap.array.tagged', 'heap.array.record', 'contract.quantifier',
 ]);
 const candidate = [...inputs().rules, ...JSON.parse(read('semantics/rules-closed.json').toString()).rules as Rule[]]
   .filter((rule) => capabilities.has(rule.capability));
@@ -77,6 +77,16 @@ test('new direct references name existing tests and each rule has its neighbor l
     }
     for (const reference of [...differential, ...adversarial]) {
       assert.ok(testNameExists(read(reference.file).toString(), ruleIds, reference.test), `${rule.id}: ${reference.file} has no test ${reference.test}`);
+    }
+    if (rule.capability === 'heap.array.tagged') {
+      assert.deepEqual(unsupportedNeighbor,
+        [{ file: 'tests/unit/arrays.test.ts', test: 'literal-union arrays retain their domain and refuse incompatible array views' }], rule.id);
+      continue;
+    }
+    if (rule.capability === 'heap.array.record') {
+      assert.deepEqual(unsupportedNeighbor,
+        [{ file: 'tests/unit/record-array-property.test.ts', test: 'record arrays with overlapping values require one modeled field representation' }], rule.id);
+      continue;
     }
     assert.deepEqual(unsupportedNeighbor, rule.capability === 'contract.quantifier'
       ? [{ file: 'tests/unit/quantifiers.test.ts', test: 'a quantifier stands only where a clause reads as it is proved' }]

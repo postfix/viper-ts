@@ -25,6 +25,7 @@ function mustBeSkipped(e: Expression): boolean {
     case 'binary': return throws(e) || mustBeSkipped(e.left) || mustBeSkipped(e.right);
     case 'conditional': return mustBeSkipped(e.condition) || mustBeSkipped(e.whenTrue) || mustBeSkipped(e.whenFalse);
     case 'field':
+    case 'element-field':
     // It has its checks.
     case 'element':
     // It has a check.
@@ -109,6 +110,12 @@ export function inTemporaries(body: Statement[]): { body: Statement[]; temporari
       case 'field':
         operation = e;
         break;
+      case 'element-field': {
+        const object = value(e.object, out);
+        if (object.kind !== 'variable') throw new TypeError('a field of an element without an object temporary');
+        operation = { ...e, kind: 'field', object: object.variable };
+        break;
+      }
       // The array, then the index, then the checks and the read. An index that is a constant stays as it is
       // written, which says where the element is.
       case 'element': {
@@ -160,6 +167,12 @@ export function inTemporaries(body: Statement[]): { body: Statement[]; temporari
       } else if (s.kind === 'evaluate') {
         // The dropped result goes into a temporary: the operation itself is the statement.
         value(s.value, out);
+      } else if (s.kind === 'write-element-field') {
+        const object = value(s.object, out);
+        if (object.kind !== 'variable') throw new TypeError('a field of an element without an object temporary');
+        computed.set(s.object, object);
+        out.push({ ...s, kind: 'write', object: object.variable, value: value(s.value, out) });
+        computed.clear();
       } else if (s.kind === 'write-element') {
         // The array, then the index, then the value. An update reads the element by the same two expressions,
         // which are computed only here.
@@ -175,6 +188,10 @@ export function inTemporaries(body: Statement[]): { body: Statement[]; temporari
         // Also of a write, whose object is a variable: no expression assigns one, so it is the same
         // object before and after the value.
         const computed = value(s.value, out);
+        if (s.kind === 'assign' && s.value.kind === 'array-literal' && computed.kind === 'variable') {
+          if (s.variable.literals) computed.variable.literals = s.variable.literals;
+          if (s.variable.nullable) computed.variable.nullable = s.variable.nullable;
+        }
         out.push({ ...s, value: computed });
       }
     }

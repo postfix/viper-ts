@@ -45,7 +45,19 @@ const alone: Record<string, Case> = {
   onOneWay: { source: one('const c = [x]; return x > 0n && c[0]! > 0n ? c[0]! : x;', 'x: bigint') },
 };
 
-for (const [name, cases] of Object.entries({ alone, writes, loops, literals })) {
+const tagged: Record<string, Case> = {
+  taggedRead: { source: '(a: [bigint | null]): bigint { return a[0]!; }',
+    requires: ['a[0] !== null'], effects: ['r a.[]'] },
+  taggedWrite: { source: '(a: [number | undefined]): number | undefined { a[0] = undefined; return a[0]; }',
+    ensures: ['result === undefined'], effects: ['w a.[]'] },
+  literalRead: { source: '(a: ["x" | "y"]): string { return a[0]; }',
+    ensures: ['result === "x" || result === "y"'], effects: ['r a.[]'] },
+  taggedLocal: { source: '(): boolean { const a: (number | undefined)[] = [undefined]; return a[0] === undefined; }' },
+  mixedLayout: { source: '(a: ["x"], b: ["y" | null]): boolean { return a[0] === "x" && b[0] === null; }',
+    effects: ['r a.[]', 'r b.[]'] },
+};
+
+for (const [name, cases] of Object.entries({ alone, writes, loops, literals, tagged })) {
   test(`the receipt of the cases ${name} is accepted`, { timeout: 900_000 }, async () => {
     const dir = mkdtempSync(join(workspace.dir, `${name}-`));
     const project = join(dir, 'project');
@@ -77,6 +89,22 @@ for (const [name, cases] of Object.entries({ alone, writes, loops, literals })) 
     const told = JSON.stringify({ ...output, receipt: undefined }, null, 1);
     assert.notEqual(output.status, 'TOOL_ERROR', told);
     assert.deepEqual(output.targets.filter(({ status }) => status !== 'PROVED' && status !== 'NOT_PROVED' && status !== 'INCONCLUSIVE'), [], told);
-    assert.equal(validateReceipt((await readBundle(out)).receipt), null);
+    const { receipt } = await readBundle(out);
+    assert.equal(validateReceipt(receipt), null);
+    if (name === 'tagged') {
+      const invalid = structuredClone(receipt);
+      const claim = invalid.targets.find(({ target }) => target.symbol === 'literalRead')!.claim!;
+      const array = claim.inputDomain[0]!;
+      assert.equal(array.type, 'array');
+      assert.equal(array.element, 'string');
+      claim.inputDomain[0] = { ...array, literals: ['0079', '0078'] };
+      assert.match(validateReceipt(invalid)!, /array element domain is not sorted/);
+      claim.inputDomain[0] = { ...array, literals: ['0078'.repeat(1001)] };
+      assert.match(validateReceipt(invalid)!, /4000/);
+      claim.inputDomain = Array.from({ length: 17 }, (_, i) => ({ ...array, name: `a${i}` }));
+      assert.match(validateReceipt(invalid)!, /more than 16 array parameters/);
+      claim.inputDomain = [array, { ...array, name: 'b', literals: ['0078'] }];
+      assert.match(validateReceipt(invalid)!, /overlapping array element domains/);
+    }
   });
 }

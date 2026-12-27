@@ -106,6 +106,17 @@ test('the length of an array needs no effect', LIMIT, async (t) => {
 test('a written element of another type cannot follow from the entry', () => {
   const before = { id: 'o0', elements: [big(5)] };
   const after = (value: Value) => ({ id: 'o0', length: 1, elements: { 0: value } });
-  assert.equal(followsFrom(before, after(big(1)), 'bigint', new Set(['0'])), true);
-  assert.equal(followsFrom(before, after({ type: 'boolean', value: true }), 'bigint', new Set(['0'])), false);
+  assert.equal(followsFrom(before, after(big(1)), { element: 'bigint' }, new Set(['0'])), true);
+  assert.equal(followsFrom(before, after({ type: 'boolean', value: true }), { element: 'bigint' }, new Set(['0'])), false);
+});
+
+test('a tagged array can change an element only through a recorded write within its domain', () => {
+  const before = { id: 'o0', elements: [{ type: 'string', value: '0078' } as const] };
+  const after = (value: Value) => ({ id: 'o0', length: 1, elements: { 0: value } });
+  const domain = { element: 'string', nullable: ['null'], literals: ['0078'] } as const;
+  const written = new Set(['0']);
+  assert.equal(followsFrom(before, after({ type: 'null' }), domain, written), true);
+  assert.equal(followsFrom(before, after({ type: 'null' }), domain, new Set()), false);
+  assert.equal(followsFrom(before, after({ type: 'undefined' }), domain, written), false);
+  assert.equal(followsFrom(before, after({ type: 'string', value: '0079' }), domain, written), false);
 });

@@ -6,7 +6,7 @@ import {
   type ArrayTypeNode, type ParenthesizedTypeNode, type PropertySignatureDeclaration, type TupleTypeNode, type TypeOperatorNode, type TypeAliasDeclaration, type TypeElement,
   type TypeLiteralNode, type TypeNode, type TypeReferenceNode,
 } from 'typescript/ast';
-import { stringText, type Nullish, type ValueType } from '../values.ts';
+import { domainType, stringText, type Nullish, type ValueType } from '../values.ts';
 import { MAX_STRING_LITERAL, stringLiteralValue } from './string-literal.ts';
 import type { ProjectTarget } from './project.ts';
 
@@ -296,8 +296,6 @@ async function readMembers(
 }
 
 // Two declarations of a field agree only with one type and one domain.
-export const domainType = (type: string, literals?: readonly string[], nullable?: readonly Nullish[]) =>
-  `${type}${literals ? `:${literals.join()}` : ''}${nullable ? `|${nullable.join()}` : ''}`;
 const typeOf = (member: Member) => (member.kind === 'value' ? domainType(member.type, member.literals, member.nullable) : member.kind);
 
 // The types of a field that every function could use before there were strings and `null`. Each other value
@@ -365,7 +363,13 @@ export function modeledFields<At>(
   };
 }
 
-export interface ArrayType { element: ValueType; /** Of a tuple. */ length?: number }
+export interface ArrayType {
+  element: ValueType;
+  literals?: readonly string[];
+  nullable?: readonly Nullish[];
+  /** Of a tuple. */
+  length?: number;
+}
 
 /**
  * What a followed array or tuple type gives (M6 design "Types"), or why it is refused. `isLibrary` says whether
@@ -387,7 +391,7 @@ export async function readArrayType(
     elements = [node.kind === SyntaxKind.ArrayType ? (node as ArrayTypeNode).elementType : (node as TypeReferenceNode).typeArguments![0]!];
   }
   const TUPLE = 'a tuple needs one or more members of one type, none optional, a rest member or named';
-  let element: ValueType | undefined;
+  let element: Extract<Followed, { kind: 'value' }> | undefined;
   for (const part of elements) {
     if (part.kind === SyntaxKind.OptionalType || part.kind === SyntaxKind.RestType || part.kind === SyntaxKind.NamedTupleMember) {
       return { cause: TUPLE };
@@ -397,9 +401,59 @@ export async function readArrayType(
     if (found?.kind === 'members') return { cause: 'an array of records is not supported' };
     if (found?.kind === 'array') return { cause: 'an array of arrays is not supported' };
     if (found?.kind !== 'value') return { cause: found?.cause ?? 'the elements must be bigint, boolean, number or string' };
-    if (found.nullable || found.literals) return { cause: 'an array of a nullable type or of a literal union is not supported' };
-    if (element !== undefined && element !== found.type) return { cause: TUPLE };
-    element = found.type;
+    if (element !== undefined && domainType(element.type, element.literals, element.nullable) !==
+        domainType(found.type, found.literals, found.nullable)) return { cause: TUPLE };
+    element = found;
+  }
+  if (element === undefined) return { cause: TUPLE };
+  const { type, literals, nullable } = element;
+  return { element: type, ...(literals && { literals }), ...(nullable && { nullable }), ...(length !== undefined && { length }) };
+}
+
+export interface RecordArrayType { element: RecordType; /** Of a tuple. */ length?: number }
+
+/**
+ * What a followed array or tuple of records gives (M6 design "Arrays of records"). Kept separate from
+ * readArrayType so callers that have not entered the records group continue to refuse these types.
+ */
+export async function readRecordArrayType(
+  end: Extract<Followed, { kind: 'array' }>, checker: Checker, known: Known, readable: ProjectTarget['readable'],
+  isLibrary: (path: string) => Promise<boolean>, read: ReadTypes = new Map(),
+): Promise<RecordArrayType | Refused> {
+  if (!(await Promise.all(end.paths.map(isLibrary))).every(Boolean)) return { cause: 'Array and ReadonlyArray count only as those of the library' };
+  let { node } = end;
+  if (node.kind === SyntaxKind.TypeOperator) node = (node as TypeOperatorNode).type;
+  let elements: readonly TypeNode[];
+  let length: number | undefined;
+  if (node.kind === SyntaxKind.TupleType) {
+    elements = [...(node as TupleTypeNode).elements];
+    length = elements.length;
+  } else {
+    elements = [node.kind === SyntaxKind.ArrayType ? (node as ArrayTypeNode).elementType : (node as TypeReferenceNode).typeArguments![0]!];
+  }
+  const TUPLE = 'a tuple needs one or more members of one record type, none optional, a rest member or named';
+  let element: RecordType | undefined;
+  for (const part of elements) {
+    if (part.kind === SyntaxKind.OptionalType || part.kind === SyntaxKind.RestType || part.kind === SyntaxKind.NamedTupleMember) {
+      return { cause: TUPLE };
+    }
+    const found = await followType(part, checker, known, readable);
+    if (found?.kind === 'unreadable') return { path: found.path, unreadable: true };
+    if (!found) return { cause: 'array elements must be record types' };
+    if (found.kind === 'array') return { cause: 'an array of arrays is not supported' };
+    if (found.kind === 'refused') return { cause: found.cause ?? 'array elements must be record types' };
+    if (found.kind !== 'members') return { cause: 'array elements must be record types' };
+    const record = await recordOf(found, checker, known, readable, read);
+    if (!('members' in record)) return 'cause' in record ? record : { cause: 'array elements must be record types' };
+    if (element !== undefined && !sameRecordRepresentation(element, record)) return { cause: TUPLE };
+    element = record;
   }
   return element === undefined ? { cause: TUPLE } : { element, ...(length !== undefined && { length }) };
+}
+
+function sameRecordRepresentation(a: RecordType, b: RecordType): boolean {
+  return a === b || (a.members.size === b.members.size && [...a.members].every(([name, member]) => {
+    const other = b.members.get(name);
+    return other !== undefined && typeOf(member) === typeOf(other);
+  }));
 }

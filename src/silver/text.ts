@@ -3,6 +3,7 @@
 // out, not negated or in a branch, behind which everything would be proved, and an assignment that is left out.
 // It takes nothing from emit.ts but the names of the variables, and does not see a line at the wrong place or
 // with a wrong value.
+import type { ElementType } from "../values.ts";
 import { readFileSync } from 'node:fs';
 import type { FunctionIr, Statement } from '../lower/ir.ts';
 import { initialiser, viperName } from './emit.ts';
@@ -22,10 +23,10 @@ function assumedProblem(text: string, fn: FunctionIr): string | undefined {
     const found = /^(function|method) (\w+)/.exec(declaration);
     if (!found) continue;
     if (declaration.trimEnd() === REMAINDER_AXIOM) continue;
-    const init = found[1] === 'method' ? /^js_init_array_(bigint|boolean|number|string)_([0-9]|[12][0-9]|3[0-2])$/.exec(found[2]!) : null;
+    const init = found[1] === 'method' ? /^js_init_array_((?:bigint|boolean|number|string|record)(?:_tagged)?)_([0-9]|[12][0-9]|3[0-2])$/.exec(found[2]!) : null;
     // The initialiser of an array stands only as the emitter writes it, without a body.
     if (init) {
-      if (declaration.trimEnd() !== initialiser(init[1]!, Number(init[2])).trimEnd()) return `${found[2]} is not the initialiser`;
+      if (declaration.trimEnd() !== initialiser(init[1]!.replace("_tagged", "?") as ElementType, Number(init[2])).trimEnd()) return `${found[2]} is not the initialiser`;
       continue;
     }
     if (/^\{/m.test(declaration)) continue;
@@ -64,6 +65,18 @@ export function textProblem(text: string, fn: FunctionIr): string | undefined {
     }
   }
   fn.body.forEach(count);
+  let expectedStops = 0;
+  const counted = new WeakSet<object>();
+  const countStops = (node: unknown): void => {
+    if (typeof node !== 'object' || node === null || counted.has(node)) return;
+    counted.add(node);
+    const call = node as { kind?: string; callee?: number };
+    if (call.kind === 'call') {
+      expectedStops += fn.callees[call.callee!]!.fn.elementFieldEffects?.filter(({ mode }) => mode === 'write').length ?? 0;
+    }
+    for (const child of Object.values(node)) countStops(child);
+  };
+  countStops(fn.body);
 
   // The target's method is the last one: those in front of it are the callees, which have no body.
   const all = text.split('\n');
@@ -73,11 +86,27 @@ export function textProblem(text: string, fn: FunctionIr): string | undefined {
   const begun = new Set<number>();
   const ended = new Set<number>();
   let opening: number | undefined;
+  const stops = new Set<number>();
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!;
     const assigned = /^(\w+) := /.exec(line)?.[1];
     if (assigned !== undefined && written.has(assigned)) written.set(assigned, written.get(assigned)! + 1);
 
+    if (/^js_(?:stop|j)\d+ := /.test(line)) return 'a nondeterministic record call variable is assigned';
+    const stop = /^var js_stop(\d+): Bool$/.exec(line);
+    if (stop) {
+      const id = Number(stop[1]);
+      const j = `js_j${id}`;
+      const prefix = `if (js_stop${id} && 0 <= ${j} && ${j} < js_length(`;
+      if (stops.has(id) || lines[i + 1] !== `var ${j}: Int` || !lines[i + 2]?.startsWith(prefix) ||
+        !/^\w+\)\) \{$/.test(lines[i + 2]!.slice(prefix.length)) || !lines[i + 3]?.startsWith('assert (') ||
+        lines[i + 4] !== 'while (true)' || lines[i + 5] !== 'invariant true' || lines[i + 6] !== '{}' || lines[i + 7] !== '}') {
+        return 'a record call check has no independent stopping branch';
+      }
+      stops.add(id);
+      i += 7;
+      continue;
+    }
     const label = /^label l_loop(\d+)$/.exec(line);
     if (label) {
       const loop = Number(label[1]);
@@ -113,6 +142,7 @@ export function textProblem(text: string, fn: FunctionIr): string | undefined {
       }
     } else if (line.endsWith('{')) blocks.push(null);
   }
+  if (stops.size !== expectedStops) return 'a record call has a missing or extra stopping branch';
   if (ended.size !== conditions.size) return 'a loop is missing';
   for (const [name, assignments] of wanted) {
     if (written.get(name) !== assignments) return `${name} is assigned ${written.get(name) ?? 0} times and not ${assignments}`;

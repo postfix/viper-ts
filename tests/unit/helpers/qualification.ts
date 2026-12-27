@@ -54,6 +54,8 @@ const PRELUDES: Partial<Record<string, string[]>> = {
   "scalar.math": ["number.vpr", "math.vpr"], "scalar.number-bits": ["number.vpr", "bits.vpr"],
   "scalar.number-shift": ["number.vpr", "bits.vpr"], "scalar.number-remainder": ["number.vpr", "remainder.vpr"],
   "heap.array": ["number.vpr", "string.vpr", "length.vpr", "math.vpr", "array.vpr", "index.vpr", "element.vpr"],
+  "heap.array.tagged": ["number.vpr", "string.vpr", "length.vpr", "math.vpr", "array.vpr", "index.vpr", "element.vpr", "element-tagged.vpr", "tagged.vpr"],
+  "heap.array.record": ["number.vpr", "string.vpr", "length.vpr", "math.vpr", "array.vpr", "index.vpr", "element.vpr", "element-tagged.vpr", "element-record.vpr", "tagged.vpr"],
   "contract.quantifier": ["quantifier.vpr"],
 };
 // For these capabilities only a rule with a helper calls something of a file.
@@ -107,6 +109,8 @@ const FOLDERS: Record<string, string[]> = {
   "conditional-array": ["expressions/array", "expressions/conditional"],
   "declare-array": ["expressions/array", "statements/const", "statements/let"],
   "assign-array": ["expressions/array", "expressions/assignment"],
+  "tagged-array-domain": ["expressions/array", "expressions/property-accessors"],
+  "record-array-domain": ["expressions/array", "expressions/property-accessors"],
   "read-element": ["expressions/array", "expressions/property-accessors"],
   "write-element": ["expressions/array", "expressions/assignment", "expressions/property-accessors"],
   "allocate-array": ["expressions/array"], "initial-element": ["expressions/array"],
@@ -263,6 +267,20 @@ export function references(rule: Rule) {
     if (!exercised.has(rule.id)) return { differential: [], adversarial: [], unsupportedNeighbor: neighbor };
     const changed = at("backend/arrays.test.ts", "array rules match Node and Silicon rejects each wrong emitted translation");
     return { differential: [changed], adversarial: [changed], unsupportedNeighbor: neighbor };
+  }
+  if (rule.capability === "heap.array.tagged") {
+    const proof = at("backend/arrays.test.ts", "tagged array rules agree with Node and reject a wrong element translation");
+    return {
+      differential: [proof], adversarial: [proof],
+      unsupportedNeighbor: [at("unit/arrays.test.ts", "literal-union arrays retain their domain and refuse incompatible array views")],
+    };
+  }
+  if (rule.capability === "heap.array.record") {
+    const proof = at("backend/record-arrays.test.ts", "record-array reads, writes and literals agree with Node and reject changed references");
+    return {
+      differential: [proof], adversarial: [proof],
+      unsupportedNeighbor: [at("unit/record-array-property.test.ts", "record arrays with overlapping values require one modeled field representation")],
+    };
   }
   if (rule.capability === "contract.quantifier") {
     return {

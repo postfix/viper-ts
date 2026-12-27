@@ -12,12 +12,12 @@ import type { ModelParameter } from '../evidence/model.ts';
 import type { Clause, Effect, ElementEffect, Expression, FunctionIr, Statement, Type, ValueType, Variable } from '../lower/ir.ts';
 import { comparesLengths, integralConstant, isLength, lengthConstants } from '../lower/lengths.ts';
 import { indexTermsOf, quantifiersOf } from '../lower/quantifiers.ts';
-import { allocatedTypes, elementTypesOf, isElementLine, loopLines, type ElementLine, type Loop, type LoopLine } from '../lower/loops.ts';
+import { allocatedTypes, elementTypesOf, isElementLine, loopLines, madeInMethod, type ElementLine, type Loop, type LoopLine } from '../lower/loops.ts';
 import { ruleFor, type Rule } from '../lower/lower.ts';
 import { countersOf, type Compared, type CounterValue, type Counters } from '../lower/counters.ts';
 import { inTemporaries, throws } from '../lower/temporaries.ts';
 import { SEMANTICS_FILES, type Mapped, type Origin, type Reason } from './map.ts';
-import { baseOf, isArray, elementOf, type ArrayKind, isTagged, numberBits, stringOf, type Nullish, type ScalarType } from '../values.ts';
+import { baseOf, isArray, elementTypeOf, type ArrayKind, type ElementType, isTagged, numberBits, stringOf, type Nullish, type ScalarType } from '../values.ts';
 const staticType = (type: string, nullable?: readonly Nullish[]) => (nullable ? `${type}?` : type) as ScalarType;
 import { listObligations, type Listed, type QuantifiedPermissionSite, type Site } from './obligations.ts';
 
@@ -85,6 +85,8 @@ const QUANTIFIER_PRELUDE = readFileSync(new URL('../../semantics/quantifier.vpr'
 const MAX_ARRAY_LENGTH = 4294967295n;
 // The reads of an element in a clause, which need the index to be inside the array.
 const ELEMENT = readFileSync(new URL('../../semantics/element.vpr', import.meta.url), 'utf8');
+const RECORD_ELEMENT = readFileSync(new URL('../../semantics/element-record.vpr', import.meta.url), 'utf8');
+const TAGGED_ELEMENT = readFileSync(new URL('../../semantics/element-tagged.vpr', import.meta.url), 'utf8');
 // One file on a line, so that a new one is one new line.
 const HELPER_TEXTS = [
   semantics,
@@ -96,6 +98,8 @@ const HELPER_TEXTS = [
   REMAINDER.slice(0, AXIOM_AT),
   BUILTINS,
   ELEMENT,
+  TAGGED_ELEMENT,
+  RECORD_ELEMENT,
   QUANTIFIER_PRELUDE,
 ];
 const HELPERS = new Map([...HELPER_TEXTS.join('').matchAll(/^function (\w+)\([^]*?^}\n/gm)].map((found) => [found[1]!, found[0]]));
@@ -120,13 +124,36 @@ const tagOf = (value: unknown) => String(TAGS[value === null ? 'null' : 'undefin
 /** The name of the value at entry of a modeled field of a parameter, both by their numbers. */
 export const entryName = (parameter: number, field: number) => `s${parameter}_${field}`;
 
+// Model variables are a bounded projection. Longer arrays can still be proved, searched and replayed.
+function recordSlots(fn: FunctionIr, parameter: Variable) {
+  const { index } = layout(fn);
+  const fields = parameter.fields ?? [];
+  const count = Math.min(parameter.length ?? 8, 8, Math.floor(256 / (fields.length + 1)));
+  return Array.from({ length: count }, (_, k) => {
+    const reference = `e_ref${parameter.index}_${k}`;
+    return {
+      index: k, reference,
+      fields: fields.map((name) => {
+        const n = index.get(name)!;
+        const { type, nullable } = fn.fields[n]!;
+        return { name, type: staticType(type, nullable), entry: `${reference}_${n}` };
+      }),
+    };
+  });
+}
+
 /** The names under which a counterexample has the arguments, and their entry values. */
 export function modelParameters(fn: FunctionIr): ModelParameter[] {
   const { index, effects } = layout(fn);
   const allowed = new Set(effects.map(({ parameter, field }) => `${parameter} ${field}`));
   return fn.parameters.map((parameter): ModelParameter => {
     const name = viperName(parameter);
-    if (isArray(parameter.type)) return { name, type: parameter.type, length: lengthName(parameter.index) };
+    if (isArray(parameter.type)) {
+      const array = { name, length: lengthName(parameter.index),
+        ...(parameter.length !== undefined && { tupleLength: parameter.length }) };
+      if (parameter.type === 'record[]') return { ...array, type: parameter.type, slots: recordSlots(fn, parameter) };
+      return { ...array, type: parameter.type };
+    }
     if (parameter.type !== 'record') return { name, type: parameter.type as ScalarType };
     const fields = (parameter.fields ?? []).map((field) => {
       const n = index.get(field)!;
@@ -223,6 +250,7 @@ function operandsOf(e: Operation, field: string): (Expression | string)[] {
     case 'length':
     case 'array-length': return [e.operand];
     case 'element': return [e.array, e.index];
+    case 'element-field': return [e.object, field];
     case 'binary': return [e.left, e.right];
     case 'conditional': return [e.condition, e.whenTrue, e.whenFalse];
     case 'field': return [{ kind: 'variable', type: 'record', variable: e.object, span: e.span }, field];
@@ -255,6 +283,31 @@ function layout(fn: FunctionIr): Layout {
   return found;
 }
 
+const recordSetForm = new WeakMap<FunctionIr, boolean>();
+
+export function usesRecordSets(fn: FunctionIr): boolean {
+  let set = recordSetForm.get(fn);
+  if (set === undefined) {
+    set = [...fn.parameters, ...fn.locals].some(({ type }) => type === 'record[]') ||
+      fn.callees.some(({ fn: callee }) => usesRecordSets(callee));
+    recordSetForm.set(fn, set);
+  }
+  return set;
+}
+
+const recordObjects = (field: string) => `js_objs_${field}`;
+const grownRecords = (field: string) => `js_grown_${field}`;
+const readableRecords = (field: string) => `js_readable_${field}`;
+const allocationRecords = 'js_new_records';
+const entryRecords = 'js_recs';
+const recordElement = (array: string, index: string) => `js_slot(${array}, ${index}).js_el_record`;
+const recordArrayDomain = (array: string, condition: (object: string) => string) =>
+  `forall k: Int :: {js_slot(${array}, k)} 0 <= k && k < js_length(${array}) ==> ${condition(recordElement(array, 'k'))}`;
+const recordArrayMembership = (array: string, set: string) =>
+  recordArrayDomain(array, (object) => `${object} in ${set}`);
+const nonNullElements = (array: string) =>
+  recordArrayDomain(array, (object) => `${object} != null`);
+
 const fieldIndex = (fn: FunctionIr, name: string) => layout(fn).index.get(name)!;
 
 // "the root of `effect` is none of `others`", in front of a line that holds only then.
@@ -270,6 +323,7 @@ function unlessSame(fn: FunctionIr, effect: Effect, others: Effect[]): string {
 const lengthName = (parameter: number) => `e_len${parameter}`;
 
 type Element = Extract<Expression, { kind: 'element' }>;
+type ElementField = Extract<Expression, { kind: 'element-field' }>;
 
 // The index of an element as the source gives it: undefined for one that is not a constant, null for a constant
 // that is no index of an array.
@@ -294,11 +348,17 @@ function total(e: unknown): boolean {
   return Object.values(e).every(total);
 }
 
-const elementField = (type: ValueType) => `js_el_${type}`;
-const locations = (type: ValueType) => `js_locs_${type}`;
+const elementKey = (type: ElementType) => type.replace('?', '_tagged');
+const elementField = (type: ElementType) => `js_el_${elementKey(type)}`;
+const elementTag = (type: ElementType) => type !== 'record' && isTagged(type) ? `js_el_tag_${baseOf(type)}` : undefined;
+const elementFields = (type: ElementType): string[] => {
+  const tag = elementTag(type);
+  return tag ? [elementField(type), tag] : [elementField(type)];
+};
+const locations = (type: ElementType) => `js_locs_${elementKey(type)}`;
 // The same set in a method that allocates arrays of the type, which grows; and the set as it was before a loop.
-const grownSet = (type: ValueType) => `js_set_${type}`;
-const setBefore = (loop: number, type: ValueType) => `js_old${loop}_${type}`;
+const grownSet = (type: ElementType) => `js_set_${elementKey(type)}`;
+const setBefore = (loop: number, type: ElementType) => `js_old${loop}_${elementKey(type)}`;
 
 // That the location `l` is no element of the array. A test of `js_slot_a(l)` alone would say nothing about a
 // location of the entry whose array Silicon cannot tell from a new one; that it is no element of the new one
@@ -307,24 +367,23 @@ const noElementOf = (array: string) =>
   ` && !(l == js_slot(${array}, js_slot_k(l)) && 0 <= js_slot_k(l) && js_slot_k(l) < js_length(${array}))`;
 
 /** What a method keeps of the locations that it was given: all but the elements of the arrays that it writes. */
-function keptSinceEntry(fn: FunctionIr, type: ValueType): string {
+function keptSinceEntry(fn: FunctionIr, type: ElementType, field: string): string {
   const written = (fn.elementEffects ?? []).filter(({ parameter, mode }) =>
     mode === 'write' && arraysOf(fn, type).includes(fn.parameters[parameter]!));
   const unless = written.map(({ parameter }) => noElementOf(viperName(fn.parameters[parameter]!))).join('');
-  const field = elementField(type);
   return `forall l: Ref :: {l.${field}} l in ${locations(type)}${unless} ==> l.${field} == old(l.${field})`;
 }
 
 /** The method without a body that gives a new array its length and one permission for each element. */
-export const initialiser = (type: string, length: number) => `method js_init_array_${type}_${length}(c: Ref)\n`
+export const initialiser = (type: ElementType, length: number) => `method js_init_array_${elementKey(type)}_${length}(c: Ref)\n`
   + `  ensures js_length(c) == ${length}\n`
-  + Array.from({ length }, (_, k) => `  ensures acc(js_slot(c, ${k}).js_el_${type})\n`).join('');
-const typeOfElements = (array: Type) => elementOf(array as ArrayKind);
-const everyLocation = (type: ValueType, set = locations(type)) =>
-  `forall l: Ref :: {l.${elementField(type)}} l in ${set} ==> acc(l.${elementField(type)})`;
+  + Array.from({ length }, (_, k) => elementFields(type).map((field) => `  ensures acc(js_slot(c, ${k}).${field})\n`).join('')).join('');
+const typeOfElements = (array: Type) => elementTypeOf(array as ArrayKind);
+const everyLocation = (type: ElementType, set = locations(type)) => elementFields(type).map((field) =>
+  `forall l: Ref :: {l.${field}} l in ${set} ==> acc(l.${field})`);
 
 // The array parameters with elements of the type.
-const arraysOf = (fn: FunctionIr, type: ValueType) =>
+const arraysOf = (fn: FunctionIr, type: ElementType) =>
   fn.parameters.filter((parameter) => isArray(parameter.type) && typeOfElements(parameter.type) === type);
 
 // The name of the field that holds the tag of the field `name`, of a field that can be `null` or `undefined`.
@@ -366,6 +425,7 @@ function withArguments(e: Expression, args: Expression[]): Expression {
     case 'array-length':
     case 'narrow': return { ...e, operand: put(e.operand) };
     case 'element': return { ...e, array: put(e.array), index: put(e.index) };
+    case 'element-field': return { ...e, object: { ...e.object, array: put(e.object.array), index: put(e.object.index) } };
     case 'binary': return { ...e, left: put(e.left), right: put(e.right) };
     case 'conditional':
       return { ...e, condition: put(e.condition), whenTrue: put(e.whenTrue), whenFalse: put(e.whenFalse) };
@@ -410,14 +470,20 @@ class Writer {
   fn: FunctionIr;
   private readonly fields: string;
   private readonly boundNames = new Map<Variable, string>();
+  private readonly boundSlots = new Map<Element, string>();
+  private readonly boundRecords = new Map<ElementField, string>();
+  private inBodyContract = false;
+  private nextCheckedSlot = 0;
+  private nextRecordCallCheck = 0;
   private quantifierDepth = 0;
   // The fields of the program are those of the target, also in the header of a callee.
   private readonly target: FunctionIr;
+  get recordSets(): boolean { return usesRecordSets(this.target); }
   // While true, what is written has no obligation: a callee's header, and the text of its clause at a call.
   private silent = false;
 
   // The element types of which the method that is proved makes arrays, and the initialisers that it calls.
-  grown: ReadonlySet<ValueType> = new Set();
+  grown: ReadonlySet<ElementType> = new Set();
   private readonly initialisers = new Set<string>();
 
   private readonly limit: number;
@@ -436,7 +502,10 @@ class Writer {
     this.target = fn;
     this.fields = fn.fields.map(({ name, type, nullable }) => (nullable ? `field ${tagField(this.fieldName(name))}: Int\n` : '')
       + `field ${this.fieldName(name)}: ${this.type(type)}\n`).join('')
-      + elementTypesOf(fn).map((type) => `field ${elementField(type)}: ${this.type(type)}\n`).join('');
+      + elementTypesOf(fn).map((type) => {
+        const tag = elementTag(type);
+        return (tag ? `field ${tag}: Int\n` : '') + `field ${elementField(type)}: ${this.type(type)}\n`;
+      }).join('');
   }
 
   // What is written from here on is there for this reason.
@@ -540,6 +609,16 @@ class Writer {
     return this.domain(viperName(variable), variable.literals, variable.nullable, tag);
   }
 
+  // The literal domain holds of every index inside the array.
+  elementDomainOf(variable: Variable, array = viperName(variable)): string {
+    const slot = `js_slot(${array}, k)`;
+    const type = typeOfElements(variable.type);
+    const cell = `${slot}.${elementField(type)}`;
+    const tag = elementTag(type);
+    const condition = this.domain(cell, variable.literals, variable.nullable, tag && `${slot}.${tag}`);
+    return `(forall k: Int :: {${slot}} 0 <= k && k < js_length(${array}) ==> ${condition})`;
+  }
+
   // The names of the Viper variables of a variable: of a tagged one, the tag and then the payload.
   names(variable: Variable): string[] {
     return isTagged(variable.type) ? [tagName(variable), viperName(variable)] : [viperName(variable)];
@@ -579,6 +658,14 @@ class Writer {
       // In the body a field is read only by its own assignment, behind its check.
       if (clauseId === undefined) throw new TypeError('a field read without a check');
       this.field(e, tag);
+    } else if (e.kind === 'element-field') {
+      this.clauseElementField(e, clauseId, tag);
+    } else if (e.kind === 'element') {
+      const slot = this.boundSlots.get(e);
+      if (slot === undefined) throw new TypeError('a tagged element has no checked slot');
+      if (e.state === 'entry') this.write('old(');
+      this.write(`${slot}.${tag ? elementTag(e.type) : elementField(e.type)}`);
+      if (e.state === 'entry') this.write(')');
     } else throw new TypeError(`${e.kind} is no tagged value`);
   }
 
@@ -603,18 +690,63 @@ class Writer {
     return negative && STARTS_AT_LEFT_OPERAND.has(operator) ? start + 1 : start;
   }
 
+  // Bind a direct tagged element once so that both of its fields use the same checked location.
+  private withElementSlots(operands: readonly Expression[], clauseId: string | undefined, write: () => number): number {
+    const elements = [...new Set(operands.flatMap((e) =>
+      e.kind === 'element-field' ? [e.object]
+        : e.kind === 'element' && (isTagged(e.type) || e.type === 'record') ? [e] : []))];
+    if (elements.length === 0) return write();
+    if (clauseId === undefined) throw new TypeError('a tagged element of a clause has no clause');
+    this.usesArrays = true;
+    const start = this.text.length;
+    this.write('(');
+    for (const e of elements) {
+      if (e.array.kind !== 'variable') throw new TypeError('an array is read through a variable');
+      const name = `js_checked_slot_${this.nextCheckedSlot++}`;
+      const bound = e.index.kind === 'variable' ? this.boundNames.get(e.index.variable) : undefined;
+      const array = viperName(e.array.variable);
+      this.write(`let ${name} == (`);
+      const read = this.text.length;
+      if (bound !== undefined) this.write(`js_slot(${array}, ${bound})`);
+      else {
+        this.helpers.add('js_ix_slot_checked');
+        this.write(`js_ix_slot_checked(${array}, `);
+        this.clauseKey(e.index, clauseId);
+        this.write(')');
+        this.record({ kind: 'contract_index', clauseId, sourceSpan: e.span, start: read, end: this.text.length });
+      }
+      this.write(') in ');
+      this.boundSlots.set(e, name);
+    }
+    const fields = [...new Set(operands.filter((e): e is ElementField => e.kind === 'element-field'))];
+    for (const field of fields) {
+      const name = `js_checked_record_${this.nextCheckedSlot++}`;
+      this.write(`let ${name} == (`);
+      this.checkedRecord(field, clauseId);
+      this.write(') in ');
+      this.boundRecords.set(field, name);
+    }
+    write();
+    for (const field of fields) this.boundRecords.delete(field);
+    for (const e of elements) this.boundSlots.delete(e);
+    this.write(')');
+    return start + 1;
+  }
+
   // A tagged value used as its base type, with an obligation as a division has one.
   private narrow(e: Extract<Expression, { kind: 'narrow' }>, clauseId?: string): number {
-    const helper = `js_narrow_${{ Int: 'int', Bool: 'bool', JSNumber: 'number', JSString: 'string' }[this.type(e.type) as 'Int']}`;
-    this.helpers.add(helper);
-    const start = this.text.length;
-    this.write(`${helper}(`);
-    this.part(e.operand, true, e.type, clauseId);
-    this.write(', ');
-    this.part(e.operand, false, e.type, clauseId);
-    this.write(')');
-    this.mark({ kind: 'narrowing', ...(clauseId !== undefined && { clauseId }), sourceSpan: e.span }, start, e);
-    return start;
+    return this.withElementSlots([e.operand], clauseId, () => {
+      const helper = `js_narrow_${{ Int: 'int', Bool: 'bool', JSNumber: 'number', JSString: 'string' }[this.type(e.type) as 'Int']}`;
+      this.helpers.add(helper);
+      const start = this.text.length;
+      this.write(`${helper}(`);
+      this.part(e.operand, true, e.type, clauseId);
+      this.write(', ');
+      this.part(e.operand, false, e.type, clauseId);
+      this.write(')');
+      this.mark({ kind: 'narrowing', ...(clauseId !== undefined && { clauseId }), sourceSpan: e.span }, start, e);
+      return start;
+    });
   }
 
   // Equal tags, and of two values also equal payloads. Written as `? :`: Silicon reports a part of a
@@ -681,6 +813,7 @@ class Writer {
     if (e.kind === 'wrap') throw new TypeError('a tagged value stands only in an equality or a statement');
     if (e.kind === 'narrow') return this.narrow(e, clauseId);
     if (e.kind === 'element') return this.clauseElement(e, clauseId);
+    if (e.kind === 'element-field') return this.clauseElementField(e, clauseId);
     if (e.kind === 'quantifier') return this.quantifier(e, clauseId);
     if (e.kind === 'binary' && ['===', '!==', '<', '<=', '>', '>='].includes(e.operator)
       && (e.left.kind === 'variable' && e.left.variable.kind === 'bound'
@@ -697,7 +830,10 @@ class Writer {
     if (comparesLengths(e)) return this.lengthComparison(e as Equality, clauseId);
     this.usesLength ||= e.kind === 'length';
     this.usesArrays ||= e.kind === 'array-length';
-    if (isTaggedEquality(e)) return this.equality(e as Equality, clauseId);
+    if (isTaggedEquality(e)) {
+      const equality = e as Equality;
+      return this.withElementSlots([equality.left, equality.right], clauseId, () => this.equality(equality, clauseId));
+    }
     if (e.kind === 'unary' && e.operator.startsWith('Number.') && isTagged(e.operand.type)) return this.taggedPredicate(e, clauseId);
     if (e.kind === 'field') {
       // In the body a field is read only by its own assignment, behind its check.
@@ -745,13 +881,15 @@ class Writer {
     this.usesBuiltins = true;
     this.helpers.add(helper!);
     this.helpers.add(`${helper}_tagged`);
-    const start = this.text.length;
-    this.write(`${helper}_tagged(`);
-    this.part(e.operand, true, e.operand.type, clauseId);
-    this.write(', ');
-    this.part(e.operand, false, e.operand.type, clauseId);
-    this.write(')');
-    return start;
+    return this.withElementSlots([e.operand], clauseId, () => {
+      const start = this.text.length;
+      this.write(`${helper}_tagged(`);
+      this.part(e.operand, true, e.operand.type, clauseId);
+      this.write(', ');
+      this.part(e.operand, false, e.operand.type, clauseId);
+      this.write(')');
+      return start;
+    });
   }
 
   private indexTerm(e: Expression, clauseId?: string): void {
@@ -844,6 +982,16 @@ class Writer {
       if (e.state === 'entry') this.write(')');
       return start;
     }
+    if (e.type === 'record') {
+      const read = () => {
+        const start = this.text.length;
+        if (e.state === 'entry') this.write('old(');
+        this.write(`${this.boundSlots.get(e)!}.${elementField(e.type)}`);
+        if (e.state === 'entry') this.write(')');
+        return start;
+      };
+      return this.boundSlots.has(e) ? read() : this.withElementSlots([e], clauseId, read);
+    }
     const helper = `js_ix_get_${e.type}`;
     this.helpers.add(helper);
     this.usesArrays = true;
@@ -853,20 +1001,55 @@ class Writer {
     if (e.state === 'entry') this.write('old(');
     const read = this.text.length;
     this.write(`${helper}(${viperName(e.array.variable)}, `);
-    const constant = constantIndex(e.index);
+    this.clauseKey(e.index, clauseId);
+    this.write(')');
+    this.record({ kind: 'contract_index', clauseId, sourceSpan: e.span, start: read, end: this.text.length });
+    if (e.state === 'entry') this.write(')');
+    return start;
+  }
+
+  private checkedRecord(e: ElementField, clauseId: string, entry = e.state === 'entry'): void {
+    this.helpers.add('js_record_readable');
+    const field = this.fieldName(e.field);
+    const readable = readableRecords(field);
+    const allowed = this.inBodyContract
+      ? `${readable} union (${allocationRecords} setminus ${recordObjects(field)})`
+      : readable;
+    if (entry) this.write('old(');
+    const start = this.text.length;
+    this.write('js_record_readable(');
+    const slot = this.boundSlots.get(e.object);
+    if (slot) this.write(`${slot}.${elementField(e.object.type)}`);
+    else this.clauseElement(e.state === 'entry' ? { ...e.object, state: 'current' } : e.object, clauseId);
+    this.write(`, ${allowed})`);
+    this.record({ kind: 'contract_read_effect', clauseId, sourceSpan: e.span, start, end: this.text.length });
+    if (entry) this.write(')');
+  }
+
+  private clauseElementField(e: ElementField, clauseId?: string, tag = false): number {
+    if (clauseId === undefined) throw new TypeError('a field read without a check');
+    const start = this.text.length;
+    const field = this.fieldName(e.field);
+    if (e.state === 'entry') this.write('old(');
+    const record = this.boundRecords.get(e);
+    if (record) this.write(record);
+    else this.checkedRecord(e, clauseId, false);
+    this.write(`.${tag ? tagField(field) : field}`);
+    if (e.state === 'entry') this.write(')');
+    return start;
+  }
+
+  private clauseKey(index: Expression, clauseId: string): void {
+    const constant = constantIndex(index);
     if (constant === undefined) {
       this.helpers.add('js_ix_key');
       this.write('js_ix_key(');
-      this.expression(e.index, clauseId);
+      this.expression(index, clauseId);
       this.write(')');
     } else {
       // A constant says where the element is. -1 is in no array.
       this.write(String(constant ?? -1));
     }
-    this.write(')');
-    this.record({ kind: 'contract_index', clauseId, sourceSpan: e.span, start: read, end: this.text.length });
-    if (e.state === 'entry') this.write(')');
-    return start;
   }
 
   // `a.f`, or `old(a.f)` for the value at entry. Returns where it starts.
@@ -891,11 +1074,27 @@ class Writer {
   // record parameters, which means that this method made it.
   accessCondition(object: Variable, field: string, access: 'read' | 'write'): { roots: string[]; made: string } {
     const name = viperName(object);
+    if (usesRecordSets(this.target)) {
+      const readable = `${name} in ${readableRecords(this.fieldName(field))}`;
+      const roots = access === 'read' ? [readable] : this.recordWriters(field, name);
+      return { roots, made: `${name} in ${allocationRecords} && !(${name} in ${recordObjects(this.fieldName(field))})` };
+    }
     const roots = layout(this.fn).byField.get(field)!
       .filter((effect) => access === 'read' || effect.mode === 'write')
       .map(({ parameter }) => `${name} == ${viperName(this.fn.parameters[parameter]!)}`);
     const parameters = layout(this.fn).records.map((parameter) => `${name} != ${viperName(parameter)}`);
     return { roots, made: parameters.length === 0 ? 'true' : parameters.join(' && ') };
+  }
+
+  recordWriters(field: string, object: string): string[] {
+    const roots = layout(this.fn).byField.get(field)!.filter(({ mode }) => mode === 'write')
+      .map(({ parameter }) => `${object} == ${viperName(this.fn.parameters[parameter]!)}`);
+    for (const effect of this.fn.elementFieldEffects ?? []) {
+      if (effect.field !== field || effect.mode !== 'write') continue;
+      const array = viperName(this.fn.parameters[effect.parameter]!);
+      roots.push(`(exists k: Int :: {js_slot(${array}, k)} 0 <= k && k < js_length(${array}) && old(${recordElement(array, 'k')}) == ${object})`);
+    }
+    return roots;
   }
 
   // The check of an access, directly before it, and of an effect of a callee before its call.
@@ -922,7 +1121,10 @@ class Writer {
   element(target: Variable, { array, index, span }: Extract<Expression, { kind: 'element' }>, indent: string): void {
     const location = this.location(array, index, 'read', span, indent);
     this.from(span, 'assignment', 'source');
-    this.write(`${viperName(target)} := ${location}`);
+    const type = typeOfElements(array.type);
+    const tag = elementTag(type);
+    if (tag) this.write(`${tagName(target)} := ${location}.${tag}\n${indent}`);
+    this.write(`${viperName(target)} := ${location}.${elementField(type)}`);
   }
 
   /** `a[e] = v`, with the checks of a read and the effect in the mode `write`. */
@@ -931,8 +1133,24 @@ class Writer {
   ): void {
     const location = this.location(array, index, 'write', targetSpan, indent);
     this.from(span, 'assignment', 'source');
-    this.write(`${location} := `);
-    this.expression(value);
+    const type = typeOfElements(array.type);
+    if (type === 'record') {
+      if (array.kind !== 'variable' || value.kind !== 'variable') throw new TypeError('a record array write needs named operands');
+      const root = viperName(array.variable);
+      const belongs = `${viperName(value.variable)} in ${entryRecords}`;
+      const incoming = this.fn.parameters.filter(({ type }) => type === 'record[]');
+      if (incoming.length > 0) {
+        const fresh = incoming.map((parameter) => `${root} != ${viperName(parameter)}`).join(' && ');
+        this.accessCheck([belongs], fresh, { kind: 'record_escape', sourceSpan: targetSpan }, indent);
+      }
+    }
+    const tag = elementTag(type);
+    const cell = `${location}.${elementField(type)}`;
+    if (tag) this.tagged(cell, `${location}.${tag}`, value, type, indent);
+    else {
+      this.write(`${cell} := `);
+      this.expression(value);
+    }
   }
 
   // The field of the element `array[index]`, behind the check of the effect, the facts about the key and the
@@ -967,7 +1185,7 @@ class Writer {
       // One obligation: Silicon would give the error of a conjunction at the part that fails.
       bounds(`!(!js_num_eq(${at}, js_of_index(${key})) || 0 > ${key} || ${key} >= ${length})`);
     }
-    return `js_slot(${name}, ${key}).${elementField(type)}`;
+    return `js_slot(${name}, ${key})`;
   }
 
   /**
@@ -1000,8 +1218,51 @@ class Writer {
       const { roots, made } = this.elementAccess(argument.variable, effect.mode);
       this.accessCheck(roots, made, { kind: 'call_effect', callee: { index, id: effect.id }, sourceSpan: argument.span }, indent);
     }
-    for (const [i, { type, literals, nullable }] of callee.parameters.entries()) {
+    for (const effect of callee.elementFieldEffects ?? []) {
+      const argument = args[effect.parameter]!;
+      const array = this.atom(argument);
+      const field = this.fieldName(effect.field);
+      const obligation = { kind: 'call_effect' as const, callee: { index, id: effect.id }, sourceSpan: argument.span };
+      this.from(span, 'call-check');
+      if (effect.mode === 'read') {
+        const readable = `${readableRecords(field)} union (${allocationRecords} setminus ${recordObjects(field)})`;
+        this.accessCheck([], recordArrayMembership(array, `(${readable})`), obligation, indent);
+        continue;
+      }
+      const check = this.nextRecordCallCheck++;
+      const stop = `js_stop${check}`;
+      const key = `js_j${check}`;
+      const object = recordElement(array, key);
+      const inner = `${indent}  `;
+      this.write(`var ${stop}: Bool\n${indent}var ${key}: Int\n${indent}`);
+      this.write(`if (${stop} && 0 <= ${key} && ${key} < js_length(${array})) {\n${inner}`);
+      const roots = this.recordWriters(effect.field, object);
+      const made = `${object} in ${allocationRecords} && !(${object} in ${recordObjects(field)})`;
+      this.accessCheck(roots, made, obligation, inner);
+      this.write(`while (true)\n${inner}  invariant true\n${inner}{}\n${indent}}\n${indent}`);
+    }
+    const writesCallerArrays = this.recordSets && (callee.elementEffects ?? []).some(({ parameter, mode }) => {
+      if (mode !== 'write' || callee.parameters[parameter]?.type !== 'record[]') return false;
+      const argument = args[parameter]!;
+      return argument.kind !== 'variable' || !madeInMethod(this.fn).has(argument.variable);
+    });
+    if (writesCallerArrays) {
+      for (const [i, parameter] of callee.parameters.entries()) {
+        if (parameter.type !== 'record' && parameter.type !== 'record[]') continue;
+        const argument = args[i]!;
+        const object = this.atom(argument);
+        const belongs = parameter.type === 'record[]' ? recordArrayMembership(object, entryRecords) : `${object} in ${entryRecords}`;
+        this.from(span, 'call-check');
+        this.accessCheck([], belongs, { kind: 'record_escape', sourceSpan: argument.span }, indent);
+      }
+    }
+    for (const [i, parameter] of callee.parameters.entries()) {
+      const { type, literals, nullable } = parameter;
       if (!literals && !nullable) continue;
+      if (isArray(type)) {
+        inDomain(this.elementDomainOf(parameter, this.atom(args[i]!)), `domain[${i}]`);
+        continue;
+      }
       const [tag, value] = isTagged(type) ? this.pair(args[i]!, type) : [undefined, this.atom(args[i]!)];
       inDomain(this.domain(value, literals, nullable, tag), `domain[${i}]`);
     }
@@ -1022,9 +1283,12 @@ class Writer {
       const at = this.text.length;
       let facts: number | undefined;
       const start = this.quietly(() => {
+        this.inBodyContract = true;
         this.clauseFacts(put, clause.id);
         if (this.text.length > at) facts = at;
-        return this.expression(put, clause.id);
+        const atExpression = this.expression(put, clause.id);
+        this.inBodyContract = false;
+        return atExpression;
       });
       this.mark({ kind: 'call_requires', callee: { index, id: clause.id }, sourceSpan: span }, start, put, facts);
       if (quantifiersOf(put).length > 0) {
@@ -1049,6 +1313,15 @@ class Writer {
       this.usesArrays = true;
       if (i > 0 || args.length > 0) this.write(', ');
       this.write(arraysOf(callee, type).length > 0 ? this.set(type) : 'Set[Ref]()');
+    }
+    if (this.recordSets) {
+      const extras = callee.fields.flatMap(({ name }) => {
+        const field = this.fieldName(name);
+        return [grownRecords(field), `${readableRecords(field)} union (${allocationRecords} setminus ${recordObjects(field)})`];
+      });
+      extras.push(writesCallerArrays ? entryRecords : `${entryRecords} union ${allocationRecords}`);
+      if (args.length > 0 || elementTypesOf(callee).length > 0) this.write(', ');
+      this.write(extras.join(', '));
     }
     this.write(')');
     this.record({ kind: 'call_transfer', callee: { index }, sourceSpan: span, start, end: this.text.length });
@@ -1098,15 +1371,17 @@ class Writer {
   private elementAccess(array: Variable, mode: 'read' | 'write'): { roots: string[]; made: string } {
     const name = viperName(array);
     const type = typeOfElements(array.type);
-    const roots = (this.fn.elementEffects ?? []).filter((effect) => mode === 'read' || effect.mode === 'write')
-      .map(({ parameter }) => this.fn.parameters[parameter]!)
+    const allowed = mode === 'read'
+      ? [...(this.fn.elementEffects ?? []), ...(this.fn.elementFieldEffects ?? [])]
+      : (this.fn.elementEffects ?? []).filter((effect) => effect.mode === 'write');
+    const roots = allowed.map(({ parameter }) => this.fn.parameters[parameter]!)
       .filter((root) => typeOfElements(root.type) === type).map((root) => `${name} == ${viperName(root)}`);
     const others = arraysOf(this.fn, type).map((parameter) => `${name} != ${viperName(parameter)}`);
     return { roots, made: others.length === 0 ? 'true' : others.join(' && ') };
   }
 
   /** The set of locations of the type in the body of the method. */
-  private set(type: ValueType): string {
+  private set(type: ElementType): string {
     return this.grown.has(type) ? grownSet(type) : locations(type);
   }
 
@@ -1119,17 +1394,20 @@ class Writer {
         return;
       }
       if (line.kind === 'element-permission') {
-        this.line('loop_permission', span, everyLocation(line.type, this.set(line.type)), 0, indent);
+        for (const permission of everyLocation(line.type, this.set(line.type))) {
+          this.line('loop_permission', span, permission, 0, indent);
+        }
         return;
       }
-      const field = elementField(line.type);
-      if (line.kind === 'element-kept') {
-        this.line('loop_frame', span, keptSinceEntry(this.target, line.type), 0, indent);
-        return;
+      for (const field of elementFields(line.type)) {
+        if (line.kind === 'element-kept') {
+          this.line('loop_frame', span, keptSinceEntry(this.target, line.type, field), 0, indent);
+        } else {
+          const unwritten = line.written.map((variable) => noElementOf(viperName(variable))).join('');
+          this.line('loop_frame', span,
+            `forall l: Ref :: {l.${field}} l in ${line.since ? setBefore(index, line.type) : this.set(line.type)}${unwritten} ==> l.${field} == old[l_loop${index}](l.${field})`, 0, indent);
+        }
       }
-      const unwritten = line.written.map((variable) => noElementOf(viperName(variable))).join('');
-      this.line('loop_frame', span,
-        `forall l: Ref :: {l.${field}} l in ${line.since ? setBefore(index, line.type) : this.set(line.type)}${unwritten} ==> l.${field} == old[l_loop${index}](l.${field})`, 0, indent);
       return;
     }
     const name = viperName(line.variable);
@@ -1148,6 +1426,8 @@ class Writer {
       this.line('loop_frame', span,
         `forall k: Int :: {js_slot(${name}, k)} 0 <= k && k < ${length} ==> js_slot(${name}, k) in ${this.set(typeOfElements(line.variable.type))}`,
         0, indent);
+    } else if (line.kind === 'array-domain') {
+      this.line('declared_type', span, this.elementDomainOf(line.variable), 1, indent);
     } else {
       const { roots, made } = this.elementAccess(line.variable, 'write' in line && line.write ? 'write' : 'read');
       const condition = roots.length === 0 ? made : [...roots, `(${made})`].join(' || ');
@@ -1155,7 +1435,7 @@ class Writer {
     }
   }
 
-  private automatic(line: LoopLine, loop: Loop, indent: string): void {
+  private automatic(line: Exclude<LoopLine, { kind: 'record-set' | 'record-member' | 'record-element-read' }>, loop: Loop, indent: string): void {
     if (isElementLine(line)) {
       this.arrayLine(line, loop, indent);
       return;
@@ -1209,7 +1489,58 @@ class Writer {
       this.write(`${setBefore(loop.index, type)} := ${this.set(type)}\n${indent}`);
     }
     this.write(`label l_loop${loop.index}\n${indent}while (true)`);
-    for (const line of loopLines(this.fn, loop)) this.automatic(line, loop, indent);
+    if (this.recordSets) this.line('loop_frame', loop.span,
+      `old[l_loop${loop.index}](${allocationRecords}) subset ${allocationRecords}`, 0, indent);
+    for (const line of loopLines(this.fn, loop, this.recordSets)) {
+      if (line.kind === 'record-set') {
+        const field = this.fieldName(line.field);
+        const objects = recordObjects(field);
+        const grown = grownRecords(field);
+        this.line('loop_frame', loop.span, `${objects} subset ${grown}`, 0, indent);
+        if (!line.written) this.line('loop_frame', loop.span, `old[l_loop${loop.index}](${grown}) subset ${grown}`, 0, indent);
+        const writers = line.written ? this.recordWriters(line.field, 'o') : [];
+        const unchanged = writers.length > 0 ? ` && !(${writers.join(' || ')})` : '';
+        const frame = line.written ? objects : `old[l_loop${loop.index}](${grown})`;
+        for (const cell of this.parts(line.field)) {
+          this.line('loop_permission', loop.span,
+            `forall o: Ref :: {o.${cell}} o in ${grown} ==> acc(o.${cell})`, 0, indent);
+          this.line('loop_frame', loop.span,
+            `forall o: Ref :: {o.${cell}} o in ${frame}${unchanged} ==> o.${cell} == old[l_loop${loop.index}](o.${cell})`, 0, indent);
+        }
+        const domain = recordFieldDomain(this, line.field, grown);
+        if (domain) this.line('declared_type', loop.span, domain, 0, indent);
+      } else if (line.kind === 'record-element-read') {
+        const { roots, made } = this.elementAccess(line.array, 'read');
+        this.line('loop_frame', loop.span, `(${[...roots, `(${made})`].join(' || ')})`, 1, indent);
+      } else if (line.kind === 'record-member') {
+        const name = viperName(line.variable);
+        this.line('loop_frame', loop.span, `${name} != null`, 0, indent);
+        this.line('loop_frame', loop.span, `${name} in (${entryRecords} union ${allocationRecords})`, 0, indent);
+        for (const field of line.variable.fields ?? []) {
+          this.line('loop_frame', loop.span, `${name} in ${grownRecords(this.fieldName(field))}`, 0, indent);
+        }
+      } else {
+        this.automatic(line, loop, indent);
+        if (this.recordSets && line.kind === 'array-within' && line.variable.type === 'record[]' && line.variable.kind !== 'parameter') {
+          const name = viperName(line.variable);
+          this.line('loop_frame', loop.span, recordArrayMembership(name, `(${entryRecords} union ${allocationRecords})`), 0, indent);
+          this.line('loop_frame', loop.span, nonNullElements(name), 0, indent);
+          for (const field of line.variable.fields ?? []) {
+            this.line('loop_frame', loop.span, recordArrayMembership(name, grownRecords(this.fieldName(field))), 0, indent);
+          }
+        }
+        if (this.recordSets && line.kind === 'element-permission' && line.type === 'record') {
+          for (const root of this.fn.parameters.filter(({ type }) => type === 'record[]')) {
+            const name = viperName(root);
+            this.line('loop_frame', loop.span, recordArrayMembership(name, entryRecords), 0, indent);
+            this.line('loop_frame', loop.span, nonNullElements(name), 0, indent);
+            for (const field of root.fields ?? []) {
+              this.line('loop_frame', loop.span, recordArrayMembership(name, recordObjects(this.fieldName(field))), 0, indent);
+            }
+          }
+        }
+      }
+    }
     // A counter has its key, or it is below 0, where no access is allowed (M6 design "Indexes").
     for (const variable of this.counters?.changedBy(loop) ?? []) {
       this.usesNumber = true;
@@ -1218,6 +1549,7 @@ class Writer {
       this.line('loop_index', loop.span, this.counters!.neverNegative(variable) ? `js_ix_rep(${name})` : `(js_ix_rep(${name}) || ${below})`,
         this.counters!.neverNegative(variable) ? 0 : 1, indent);
     }
+    this.inBodyContract = true;
     for (const clause of loop.invariants) {
       this.from(clause.span, 'invariant', 'contract', clause.id);
       this.write(`\n${inner}invariant `);
@@ -1238,6 +1570,7 @@ class Writer {
       }
       this.clause(clause, at);
     }
+    this.inBodyContract = false;
     this.from(loop.span, 'loop-structure');
     this.write(`\n${indent}{\n`);
     this.statements(loop.test, inner);
@@ -1256,6 +1589,13 @@ class Writer {
     const set = new Set(fields.map((field) => field.name));
     const modeled = this.fn.fields.filter((field) => set.has(field.name));
     this.write(`${name} := ${newRef(modeled.flatMap((field) => this.parts(field.name)))}`);
+    if (this.recordSets) {
+      this.write(`\n${indent}${allocationRecords} := ${allocationRecords} union Set(${name})`);
+      for (const { name: field } of modeled) {
+        const grown = grownRecords(this.fieldName(field));
+        this.write(`\n${indent}${grown} := ${grown} union Set(${name})`);
+      }
+    }
     // The writes that fill a new object have no check.
     for (const field of fields) {
       this.write(`\n${indent}`);
@@ -1267,12 +1607,12 @@ class Writer {
   allocateArray(target: Variable, { elements, type, span }: Extract<Expression, { kind: 'array-literal' }>, indent: string): void {
     this.usesArrays = true;
     const name = viperName(target);
-    const element = elementOf(type);
+    const element = elementTypeOf(type);
     this.usesNumber ||= element === 'number';
     this.usesString ||= element === 'string';
     const count = elements.length;
     this.initialisers.add(initialiser(element, count));
-    this.write(`${name} := ${newRef([])}\n${indent}js_init_array_${element}_${count}(${name})\n${indent}`);
+    this.write(`${name} := ${newRef([])}\n${indent}js_init_array_${elementKey(element)}_${count}(${name})\n${indent}`);
     this.fact(span, () => this.write(`js_ix_literal(${count})`));
     const slots = elements.map((_, k) => `js_slot(${name}, ${k})`);
     // True of a new object. Silicon shows it from the permissions at this place, not at a later frame line.
@@ -1286,8 +1626,20 @@ class Writer {
       }
     }
     for (const [k, value] of elements.entries()) {
-      this.write(`\n${indent}${slots[k]}.${elementField(element)} := `);
-      this.expression(value);
+      const cell = `${slots[k]}.${elementField(element)}`;
+      const tag = elementTag(element);
+      this.write(`\n${indent}`);
+      if (tag) this.tagged(cell, `${slots[k]}.${tag}`, value, element, indent);
+      else {
+        this.write(`${cell} := `);
+        this.expression(value);
+      }
+      if (target.literals || target.nullable) {
+        this.write(`\n${indent}assert `);
+        const start = this.text.length;
+        this.write(this.domain(cell, target.literals, target.nullable, tag && `${slots[k]}.${tag}`));
+        this.record({ kind: 'declared_type', sourceSpan: value.span, start: start + 1, end: this.text.length - 1 });
+      }
     }
     if (count > 0) this.write(`\n${indent}${grownSet(element)} := ${grownSet(element)} union Set(${slots.join(', ')})`);
   }
@@ -1310,7 +1662,7 @@ class Writer {
       this.record({ ...found, start: facts, end: this.text.length });
       return;
     }
-    const form = e.kind === 'element' || e.kind === 'variable' || e.kind === 'allocate' || e.kind === 'array-literal' || e.kind === 'call' || e.kind === 'wrap' || e.kind === 'narrow' ? ''
+    const form = e.kind === 'element' || e.kind === 'element-field' || e.kind === 'variable' || e.kind === 'allocate' || e.kind === 'array-literal' || e.kind === 'call' || e.kind === 'wrap' || e.kind === 'narrow' ? ''
 : e.kind === 'quantifier' || isTaggedEquality(e) || comparesLengths(e) ? '()' : formOf(e).viper;
     const inner = form.startsWith('(') && form.endsWith(')') ? 1 : 0;
     this.record({ ...found, start, end: this.text.length - inner });
@@ -1466,8 +1818,8 @@ class Writer {
         this.write(`\n${indent}goto l_end`);
       } else if (s.kind === 'loop') {
         this.loop(s, indent);
-      } else if (s.kind === 'evaluate') {
-        throw new TypeError('a dropped call is in no temporary');
+      } else if (s.kind === 'evaluate' || s.kind === 'write-element-field') {
+        throw new TypeError(`${s.kind} must be lowered to temporaries before emission`);
       } else {
         this.write('if (');
         this.expression(s.condition);
@@ -1529,9 +1881,14 @@ class Writer {
       this.from(span, 'declaration');
       this.write(`${indent}var ${name}: ${this.type(type)}\n`);
     }
-    for (const { index } of this.fn.parameters.filter(({ type }) => isArray(type))) {
+    for (const parameter of this.fn.parameters.filter(({ type }) => isArray(type))) {
       this.from(this.fn.span, 'declaration');
-      this.write(`${indent}var ${lengthName(index)}: Int\n`);
+      this.write(`${indent}var ${lengthName(parameter.index)}: Int\n`);
+      if (parameter.type !== 'record[]') continue;
+      for (const { reference, fields } of recordSlots(this.fn, parameter)) {
+        this.write(`${indent}var ${reference}: Ref\n`);
+        for (const { entry, type } of fields) this.write(`${indent}var ${entry}: ${this.type(type)}\n`);
+      }
     }
   }
 
@@ -1542,7 +1899,15 @@ class Writer {
     }
     for (const parameter of this.fn.parameters.filter(({ type }) => isArray(type))) {
       this.from(this.fn.span, 'entry-value');
-      this.write(`${indent}${lengthName(parameter.index)} := js_length(${viperName(parameter)})\n`);
+      const array = viperName(parameter);
+      this.write(`${indent}${lengthName(parameter.index)} := js_length(${array})\n`);
+      if (parameter.type !== 'record[]') continue;
+      for (const { index, reference, fields } of recordSlots(this.fn, parameter)) {
+        this.write(`${indent}if (${index} < js_length(${array})) {\n`);
+        this.write(`${indent}  ${reference} := ${recordElement(array, String(index))}\n`);
+        for (const { name, entry } of fields) this.write(`${indent}  ${entry} := ${reference}.${this.fieldName(name)}\n`);
+        this.write(`${indent}}\n`);
+      }
     }
   }
 
@@ -1605,9 +1970,11 @@ class Writer {
         : POWER.includes(text) ? 'semantics/power.vpr'
         : BUILTINS.includes(text) ? 'semantics/builtins.vpr'
         : ELEMENT.includes(text) ? 'semantics/element.vpr'
+        : TAGGED_ELEMENT.includes(text) ? 'semantics/element-tagged.vpr'
+        : RECORD_ELEMENT.includes(text) ? 'semantics/element-record.vpr'
         : text === QUANTIFIER_PRELUDE ? 'semantics/quantifier.vpr' : 'semantics/bigint.vpr');
     }
-    const declared = [...this.target.fields.flatMap(({ name }) => this.parts(name)), ...elementTypesOf(this.target)];
+    const declared = [...this.target.fields.flatMap(({ name }) => this.parts(name)), ...elementTypesOf(this.target).flatMap(elementFields)];
     for (const _ of declared) lines.push({ span: this.target.span, origin: 'generated', reason: 'field-declaration' });
     for (const text of [...this.initialisers].sort()) {
       for (let i = text.split('\n').length - 1; i > 0; i--) lines.push({ span: this.target.span, origin: 'generated', reason: 'field-declaration' });
@@ -1668,10 +2035,96 @@ function positions(text: string): (start: number, end: number) => ViperPosition 
   };
 }
 
+function recordSetParameters(out: Writer): string[] {
+  if (!out.recordSets) return [];
+  return [
+    ...out.fn.fields.flatMap(({ name }) => {
+      const field = out.fieldName(name);
+      return [`${recordObjects(field)}: Set[Ref]`, `${readableRecords(field)}: Set[Ref]`];
+    }),
+    `${entryRecords}: Set[Ref]`,
+  ];
+}
+
+function recordFieldDomain(out: Writer, name: string, objects: string): string | undefined {
+  const { literals, nullable } = out.fn.fields[fieldIndex(out.fn, name)]!;
+  if (!literals && !nullable) return undefined;
+  const [first, payload] = out.parts(name);
+  const cell = `o.${payload ?? first}`;
+  const tag = payload === undefined ? undefined : `o.${first}`;
+  return `forall o: Ref :: {${cell}} o in ${objects} ==> ${out.domain(cell, literals, nullable, tag)}`;
+}
+
+function requireRecordSets(out: Writer): void {
+  if (!out.recordSets) return;
+  const { fn } = out;
+  for (const parameter of fn.parameters) {
+    const root = viperName(parameter);
+    if (parameter.type === 'record') out.write(`\n  requires ${root} in ${entryRecords}`);
+    if (parameter.type === 'record[]') {
+      out.write(`\n  requires ${recordArrayMembership(root, entryRecords)}`);
+      out.write(`\n  requires ${nonNullElements(root)}`);
+    }
+  }
+  for (const { name } of fn.fields) {
+    const field = out.fieldName(name);
+    const objects = recordObjects(field);
+    const readable = readableRecords(field);
+    for (const cell of out.parts(name)) {
+      out.write(`\n  requires forall o: Ref :: {o.${cell}} o in ${objects} ==> acc(o.${cell})`);
+    }
+    const domain = recordFieldDomain(out, name, objects);
+    if (domain) out.write(`\n  requires ${domain}`);
+    for (const parameter of fn.parameters.filter(({ fields }) => fields?.includes(name))) {
+      const root = viperName(parameter);
+      if (parameter.type === 'record') out.write(`\n  requires ${root} in ${objects}`);
+      else if (parameter.type === 'record[]') out.write(`\n  requires ${recordArrayMembership(root, objects)}`);
+    }
+    for (const { parameter } of layout(fn).byField.get(name)!) {
+      out.write(`\n  requires ${viperName(fn.parameters[parameter]!)} in ${readable}`);
+    }
+    for (const effect of fn.elementFieldEffects ?? []) {
+      if (effect.field !== name) continue;
+      const root = viperName(fn.parameters[effect.parameter]!);
+      out.write(`\n  requires ${recordArrayMembership(root, readable)}`);
+    }
+  }
+}
+
+function returnRecordSets(out: Writer): void {
+  for (const root of out.fn.parameters.filter(({ type }) => type === 'record[]')) {
+    const name = viperName(root);
+    out.write(`\n  ensures ${recordArrayMembership(name, entryRecords)}`);
+    out.write(`\n  ensures ${nonNullElements(name)}`);
+    for (const field of root.fields ?? []) {
+      out.write(`\n  ensures ${recordArrayMembership(name, recordObjects(out.fieldName(field)))}`);
+    }
+  }
+  for (const { name } of out.fn.fields) {
+    const objects = recordObjects(out.fieldName(name));
+    const writers = out.recordWriters(name, 'o');
+    const unchanged = writers.length > 0 ? ` && !(${writers.join(' || ')})` : '';
+    for (const cell of out.parts(name)) {
+      elementLine(out, 'record_return', 'permission-return',
+        `forall o: Ref :: {o.${cell}} o in ${objects} ==> acc(o.${cell})`);
+      elementLine(out, 'record_frame', 'frame',
+        `forall o: Ref :: {o.${cell}} o in ${objects}${unchanged} ==> o.${cell} == old(o.${cell})`);
+    }
+    const domain = recordFieldDomain(out, name, objects);
+    if (domain) {
+      out.from(out.fn.span, 'ensures', 'source');
+      out.write('\n  ensures ');
+      const start = out.text.length;
+      out.write(domain);
+      out.record({ kind: 'declared_type', sourceSpan: out.fn.span, start, end: out.text.length });
+    }
+  }
+}
+
 const header = (out: Writer, name: string) =>
   `method ${name}(${[...out.fn.parameters.flatMap((p) => out.declarations(p)),
     // A ghost parameter: the locations of the elements, which the caller has the permissions of.
-    ...elementTypesOf(out.fn).map((type) => `${locations(type)}: Set[Ref]`)].join(', ')})`;
+    ...elementTypesOf(out.fn).map((type) => `${locations(type)}: Set[Ref]`), ...recordSetParameters(out)].join(', ')})`;
 
 // What the method assumes: the records, one permission for each location, then the user's preconditions.
 // `bounded` says that the method is proved: it then states how long each string input can be. A header that
@@ -1681,7 +2134,7 @@ function requires(out: Writer, bounded: boolean): void {
     out.from(out.fn.span, 'non-null');
     out.write(`\n  requires ${viperName(parameter)} != null`);
   }
-  for (const { effect, text } of permissions(out)) {
+  for (const { effect, text } of out.recordSets ? [] : permissions(out)) {
     out.from(effect.span, 'permission', 'contract', effect.id);
     out.write(`\n  requires ${text}`);
   }
@@ -1698,16 +2151,17 @@ function requires(out: Writer, bounded: boolean): void {
   }
   for (const type of elementTypesOf(out.fn)) {
     out.from(out.fn.span, 'permission');
-    out.write(`\n  requires ${everyLocation(type)}`);
+    for (const permission of everyLocation(type)) out.write(`\n  requires ${permission}`);
     for (const parameter of arraysOf(out.fn, type)) {
       const array = viperName(parameter);
       out.write(`\n  requires forall k: Int :: {js_slot(${array}, k)} 0 <= k && k < js_length(${array}) ==> js_slot(${array}, k) in ${locations(type)}`);
     }
   }
+  requireRecordSets(out);
   for (const parameter of out.fn.parameters) {
     if (!parameter.literals && !parameter.nullable) continue;
     out.from(out.fn.span, 'requires');
-    out.write(`\n  requires ${out.domainOf(parameter)}`);
+    out.write(`\n  requires ${isArray(parameter.type) ? out.elementDomainOf(parameter) : out.domainOf(parameter)}`);
   }
   for (const effect of layout(out.fn).effects) {
     const { literals, nullable } = out.fn.fields[fieldIndex(out.fn, effect.field)]!;
@@ -1758,7 +2212,7 @@ function ensures(out: Writer, kind: 'frame' | 'permission_return', effect: Effec
 }
 
 // An `ensures` line that no effect and no clause has.
-function elementLine(out: Writer, kind: 'element_frame' | 'element_return', reason: 'frame' | 'permission-return', text: string): void {
+function elementLine(out: Writer, kind: 'element_frame' | 'element_return' | 'record_frame' | 'record_return', reason: 'frame' | 'permission-return', text: string): void {
   out.from(out.fn.span, reason);
   out.write('\n  ensures ');
   const start = out.text.length;
@@ -1769,6 +2223,11 @@ function elementLine(out: Writer, kind: 'element_frame' | 'element_return', reas
 // The permissions that the caller gets back, and the fields that only readers name, which keep their values.
 function returned(out: Writer): void {
   const { fn } = out;
+  if (out.recordSets) {
+    returnedElements(out);
+    returnRecordSets(out);
+    return;
+  }
   // One obligation for each effect, at the line of the payload. Silicon cannot lose the tag alone: every
   // method takes and gives both. An error at its line has no obligation, so it ends the check without a proof.
   for (const { effect, text, tag } of permissions(out)) {
@@ -1796,21 +2255,25 @@ function returned(out: Writer): void {
 // keep their values.
 function returnedElements(out: Writer): void {
   const { fn } = out;
-  const effects = fn.elementEffects ?? [];
+  const fieldReads = (fn.elementFieldEffects ?? []).map(({ id, parameter, span }) => ({ id, parameter, mode: 'read' as const, span }));
+  const effects = [...(fn.elementEffects ?? []), ...fieldReads];
+  if (fieldReads.length) effects.sort((a, b) => Number(a.id.slice(8, -1)) - Number(b.id.slice(8, -1)));
   const rootOf = ({ parameter }: ElementEffect) => fn.parameters[parameter]!;
   for (const type of elementTypesOf(fn)) {
     // The one obligation of the line is that of the first effect on elements of this type.
     const first = effects.find((effect) => typeOfElements(rootOf(effect).type) === type);
-    if (first) ensures(out, 'permission_return', first, everyLocation(type));
-    else {
-      elementLine(out, 'element_return', 'permission-return', everyLocation(type));
-    }
+    const [payload, tag] = everyLocation(type);
+    if (first) ensures(out, 'permission_return', first, payload!);
+    else elementLine(out, 'element_return', 'permission-return', payload!);
+    if (tag) out.write(`\n  ensures ${tag}`);
   }
   // A caller passes the set with the locations of all its arrays, so the method says that each of them stays but
   // those of the arrays that it writes.
   for (const type of elementTypesOf(fn)) {
     if (arraysOf(fn, type).length === 0) continue;
-    elementLine(out, 'element_frame', 'frame', keptSinceEntry(fn, type));
+    const [payload, tag] = elementFields(type);
+    elementLine(out, 'element_frame', 'frame', keptSinceEntry(fn, type, payload!));
+    if (tag) out.write(`\n  ensures ${keptSinceEntry(fn, type, tag)}`);
   }
   for (const effect of effects.filter(({ mode }) => mode === 'read')) {
     const array = viperName(rootOf(effect));
@@ -1848,6 +2311,10 @@ function signature(out: Writer, name: string, bounded = false): void {
     const { literals, nullable } = out.fn.fields[fieldIndex(out.fn, effect.field)]!;
     if ((literals || nullable) && effect.mode === 'write') declared(out.domain(out.cell(effect), literals, nullable, out.tagCell(effect)));
   }
+  for (const { parameter, mode } of out.fn.elementEffects ?? []) {
+    const root = out.fn.parameters[parameter]!;
+    if (mode === 'write' && (root.literals || root.nullable)) declared(out.elementDomainOf(root));
+  }
   for (const clause of out.fn.ensures) {
     out.from(clause.span, 'ensures', 'contract', clause.id);
     out.write('\n  ensures ');
@@ -1878,7 +2345,18 @@ export function emitProgram(
     out.from(fn.span, local.kind === 'temporary' ? 'temporary' : 'declaration');
     for (const declaration of out.declarations(local)) out.write(`  var ${declaration}\n`);
   }
+  if (out.recordSets) {
+    out.write(`  var ${allocationRecords}: Set[Ref]\n`);
+    for (const { name } of fn.fields) out.write(`  var ${grownRecords(out.fieldName(name))}: Set[Ref]\n`);
+  }
   out.assignEntries('  ');
+  if (out.recordSets) {
+    out.write(`  ${allocationRecords} := Set[Ref]()\n`);
+    for (const { name } of fn.fields) {
+      const field = out.fieldName(name);
+      out.write(`  ${grownRecords(field)} := ${recordObjects(field)}\n`);
+    }
+  }
   out.growingSets(body, '  ');
   if (fn.parameters.some(({ type }) => isArray(type))) out.counters = countersOf(fn, body);
   out.statements(body, '  ');

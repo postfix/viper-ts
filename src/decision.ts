@@ -221,6 +221,7 @@ export interface Facts {
   divisions: readonly Division[];
   // The lines of elements that no effect and no clause has, see elementLinesOf in analysis.ts.
   elementLines?: readonly string[];
+  recordLines?: number;
   // The sides of concatenations that a proof has to show to be strings, see convertedOf in analysis.ts.
   converted?: readonly SourcePosition[];
   // The rules that the function and its clauses use, and the rules in semantics/rules.json.
@@ -244,7 +245,7 @@ const asMultiset = (values: readonly unknown[]) => values.map((value) => stableS
 const sameMultiset = (a: readonly unknown[], b: readonly unknown[]) => isDeepStrictEqual(asMultiset(a), asMultiset(b));
 
 // Those of each access to a field or an element, one for each in the body.
-const ACCESSES: readonly string[] = ["read_effect", "write_effect", "index_bounds"];
+const ACCESSES: readonly string[] = ["read_effect", "write_effect", "index_bounds", "record_escape"];
 const OF_LOOPS_AND_CALLS: readonly string[] = ["invariant_entry", "invariant_kept", "call_effect", "call_requires", "call_transfer"];
 
 // What the loops and calls of a target must agree on: the source, the lowered body, the finished text and the
@@ -418,7 +419,7 @@ export function decide(facts: Facts): Decision {
   const refused = obligations.filter(({ kind, state }) => state === "REJECTED" && kind !== "precondition_admission");
   if (refused.length > 0) {
     const ofClause = ({ kind, clauseId }: Obligation) =>
-      kind === "contract_division" || kind === "contract_exponent" || kind === "contract_index" || kind === "contract_range" || kind === "well_formed" || (kind === "narrowing" && clauseId !== undefined);
+      kind === "contract_division" || kind === "contract_exponent" || kind === "contract_index" || kind === "contract_read_effect" || kind === "contract_range" || kind === "well_formed" || (kind === "narrowing" && clauseId !== undefined);
     if (refused.every(ofClause)) return end("CONTRACT_NOT_WELL_DEFINED");
     // A fact of the translation that Silicon did not find can be why another obligation fails, so it is always said.
     const ours = refused.filter(({ kind }) => kind === "translation_check").map(({ sourceSpan }) => ({
@@ -448,7 +449,7 @@ export function decide(facts: Facts): Decision {
   if (JSON.stringify(postconditions.sort()) !== JSON.stringify([...facts.postconditions].sort())) {
     return disagree("The obligations are not one for each ensures clause");
   }
-  if (!effectObligationsFit(obligations, facts.effects, facts.inputDomain ?? [])) return disagree("The obligations are not those of the effects");
+  if (!effectObligationsFit(obligations, facts.effects, facts.inputDomain ?? [], facts.recordLines !== undefined)) return disagree("The obligations are not those of the effects");
   const found = obligations.filter(({ kind }) => ACCESSES.includes(kind));
   if (!isDeepStrictEqual(sorted(found), sorted(facts.needed.filter(({ kind }) => ACCESSES.includes(kind))))) {
     return disagree("The obligations are not one for each field read and field write of the body, and each element read");
@@ -457,7 +458,7 @@ export function decide(facts: Facts): Decision {
   const closure = closureProblem(facts, obligations);
   if (closure !== undefined) return disagree(closure);
   const divided = obligations.filter(({ kind }) => kind === "source_division" || kind === "contract_division" ||
-    kind === "source_exponent" || kind === "contract_exponent" || kind === "contract_index" || kind === "contract_range" || kind === "narrowing");
+    kind === "source_exponent" || kind === "contract_exponent" || kind === "contract_index" || kind === "contract_read_effect" || kind === "contract_range" || kind === "narrowing");
   if (!isDeepStrictEqual(sorted(divided), sorted(facts.divisions))) {
     return disagree("The obligations are not one for each division and remainder of the body and the clauses");
   }
@@ -465,6 +466,10 @@ export function decide(facts: Facts): Decision {
   if (!sameMultiset(obligations.filter(({ kind }) => kind === "element_frame" || kind === "element_return").map(({ kind }) => kind),
     facts.elementLines ?? [])) {
     return disagree("The obligations are not those of the elements of the arrays");
+  }
+  if (["record_frame", "record_return"].some((kind) =>
+    obligations.filter((one) => one.kind === kind).length !== (facts.recordLines ?? 0))) {
+    return disagree("The obligations are not those of the record field sets");
   }
   if (!isDeepStrictEqual(sorted(obligations.filter(({ kind }) => ADDED_KINDS.has(kind))), sorted(facts.added ?? []))) {
     return disagree("The obligations are not those of the clauses, the admission and the closure of the program");

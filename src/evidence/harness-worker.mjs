@@ -81,20 +81,6 @@ function define(object, name, value) {
   defineProperty(object, name, { value, writable: true, enumerable: true, configurable: true });
 }
 
-// One ordinary object for each object of the input, by its ID, and one ordinary array for each array.
-function makeObjects(objects) {
-  return new Map(objects.map(({ id, fields, elements }) => {
-    if (elements) {
-      const array = [];
-      for (let i = 0; i < elements.length; i++) define(array, i, decode(elements[i]));
-      return [id, array];
-    }
-    const object = {};
-    for (const name of ownKeys(fields)) define(object, name, decode(fields[name]));
-    return [id, object];
-  }));
-}
-
 // A proxy that notes what is done with the object and then does it on the object. A target of the subset only
 // reads and writes fields, elements and `length`, so everything else is "other".
 function watch(id, object, note) {
@@ -121,13 +107,16 @@ function watch(id, object, note) {
 
 // The fields of each object after the call, read through their descriptors, so that no getter runs. Of an array:
 // its length, and the values at the indexes below it that are own keys.
-const heapOf = (objects) => [...objects].map(([id, object]) => {
+const heapOf = (objects, ids) => [...objects].map(([id, object]) => {
   if (isArray(object)) {
     const { length } = object;
     const elements = {};
     for (const key of ownKeys(object)) {
       const index = typeof key === "string" ? key >>> 0 : length;
-      if (index < length && `${index}` === key) define(elements, key, encode(getOwnPropertyDescriptor(object, key).value));
+      if (index >= length || `${index}` !== key) continue;
+      const value = getOwnPropertyDescriptor(object, key).value;
+      const ref = ids.get(value);
+      define(elements, key, ref === undefined ? encode(value) : { type: "record", ref });
     }
     return { id, length, elements };
   }
@@ -146,11 +135,19 @@ function call(name, args) {
 
 // One run of an input with objects, on new objects. `seen` gives what the function gets for each of them.
 function runOnObjects(name, input, seen) {
-  const objects = makeObjects(input.objects);
+  const objects = new Map(input.objects.map(({ id, elements }) => [id, elements ? [] : {}]));
   const given = new Map([...objects].map(([id, object]) => [id, seen(id, object)]));
+  const ids = new Map([...given].map(([id, object]) => [object, id]));
+  const resolve = (value) => value.type === "record" ? given.get(value.ref) : decode(value);
+  // Fill the raw objects after creating every alias, before the target can make a recorded access.
+  for (const { id, fields, elements } of input.objects) {
+    const object = objects.get(id);
+    if (elements) for (let i = 0; i < elements.length; i++) define(object, i, resolve(elements[i]));
+    else for (const name of ownKeys(fields)) define(object, name, decode(fields[name]));
+  }
   // Outside call(): an input that cannot be read is not an error that the target threw.
-  const args = input.arguments.map((value) => (value.type === "record" ? given.get(value.ref) : decode(value)));
-  return { ...call(name, args), heap: heapOf(objects) };
+  const args = input.arguments.map(resolve);
+  return { ...call(name, args), heap: heapOf(objects, ids) };
 }
 
 // Two runs: one with plain objects, which gives the result and the final heap, and one with proxies, which gives

@@ -25,6 +25,7 @@ function expression(e: Expression): string {
     case 'binary': return `(${e.operator} ${expression(e.left)} ${expression(e.right)}):${e.type}`;
     case 'conditional':
       return `(? ${expression(e.condition)} ${expression(e.whenTrue)} ${expression(e.whenFalse)}):${e.type}`;
+    case 'element-field': return `${expression(e.object)}.${e.field}:${e.state}:${e.type}`;
     case 'field': return `${object(e.object)}.${e.field}:${e.state}:${e.type}`;
     case 'allocate': return `{${e.fields.map(({ name, value }) => `${name}: ${expression(value)}`).join(', ')}}`;
     case 'call': return `call${e.callee}(${e.arguments.map(expression).join(', ')}):${e.type}`;
@@ -36,6 +37,7 @@ const statements = (list: Statement[]): unknown[] => list.map((s) =>
   s.kind === 'assign' ? `${expression({ kind: 'variable', variable: s.variable, type: s.variable.type, span: s.span })} = ${expression(s.value)}`
     : s.kind === 'return' ? `return ${expression(s.value)}`
     : s.kind === 'write' ? `${object(s.object)}.${s.field} = ${expression(s.value)}`
+    : s.kind === 'write-element-field' ? `${expression(s.object)}.${s.field} = ${expression(s.value)}`
     : s.kind === 'write-element' ? `${expression(s.array)}[${expression(s.index)}] = ${expression(s.value)}`
       : s.kind === 'if' ? { if: expression(s.condition), then: statements(s.thenBody), else: statements(s.elseBody) }
       : s.kind === 'evaluate' ? `evaluate ${expression(s.value)}`

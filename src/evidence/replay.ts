@@ -13,17 +13,18 @@ import {
 import { statementOf, type FunctionNode } from "../frontend/functions.ts";
 import { serverFS, type FileSystemCallbacks } from "typescript/fs";
 import { clientOptions, type CompilerStart } from "../confine.ts";
-import { argumentsOf, clauseValue, falseAt, isDivisionByZero, isNegativeExponent, OutOfWork, resultOf, Work } from "../evaluate.ts";
+import { inputValues, clauseValue, falseAt, isDivisionByZero, isNegativeExponent, OutOfWork, resultOf, type RecordObject, Work } from "../evaluate.ts";
 import { PADDING } from "../frontend/precheck.ts";
 import { watched, type ProjectTarget } from "../frontend/project.ts";
 import { sha256 } from "../hash.ts";
-import { canonicalInput, elementTypesOf, followsFrom, heapText, inputText, isTooLarge, toFile, type FileInput, type Input, type Reference } from "./input.ts";
+import { canonicalInput, checkInput, elementDomainsOf, followsFrom, heapText, inputText, isTooLarge, toFile, type FileInput, type Input, type Reference } from "./input.ts";
 import { portableMessage } from "../terminal.ts";
+import type { Parameter } from "../frontend/subset.ts";
 import type { FunctionIr, Statement } from "../lower/ir.ts";
 import type { Effects, Outcome, ReplayModules, ReplayRequest, ReplayResult } from "./container.ts";
 import { traceFunction } from "./trace.ts";
 import { readCounterexample, type ModelParameter } from "./model.ts";
-import type { Access, Replay, Value } from "./receipt.ts";
+import { allowedAccess, type Access, type Replay, type Value } from "./receipt.ts";
 import { candidates, prepareCandidates, satisfiesInTurns } from "./witness.ts";
 import { constantStatement } from "../frontend/constants.ts";
 
@@ -241,6 +242,7 @@ export interface ReplayOptions extends CheckOptions {
   // Silicon's counterexamples from the main proof, in error order, and the parameters' Viper names.
   counterexamples: readonly Record<string, string>[];
   model: readonly ModelParameter[];
+  inputDomain?: readonly Parameter[];
   // The input of the witness search, and those of the witness file.
   witness?: Input;
   userInputs: readonly Input[];
@@ -305,11 +307,13 @@ const UNJUDGED = "Some results were not judged: checking the postconditions need
 // An input that is too long by itself is skipped. `notes` says what is missing, and `unchecked` that the limit of
 // work ended a source of inputs.
 async function inputsOf(
-  { fn, recorded, counterexamples, model, witness, userInputs, workBudget }: ReplayOptions,
+  { fn, recorded, counterexamples, model, inputDomain, witness, userInputs, workBudget }: ReplayOptions,
 ): Promise<{ inputs: Input[]; notes: string[]; unchecked: boolean }> {
   const suggested = counterexamples.flatMap((counterexample) => {
     const input = readCounterexample(counterexample, model);
-    return input ? [input] : [];
+    if (input === null) return [];
+    // The replay loop reports oversized inputs without inspecting their domain.
+    return !inputDomain || isTooLarge(input) || checkInput(input, inputDomain) === null ? [input] : [];
   });
   // By the hash of each input, the work that checking it took.
   const seen = new Map<string, number>();
@@ -379,12 +383,15 @@ function completeEffects(fn: FunctionIr, input: Input, { heap, accesses, agree }
   // The harness prints the objects in the order of the input.
   if (heap.length !== objects.length || heapText(heap) > MAX_HEAP_TEXT) return false;
   const byName = new Map(fn.fields.map((field) => [field.name, field]));
-  const elements = elementTypesOf(input, fn.parameters.map(({ type }) => (isArray(type) ? { type, element: elementOf(type) } : { type })));
+  const elements = elementDomainsOf(input, fn.parameters.map(({ type, nullable, literals, fields }) => (isArray(type)
+    ? { type, element: elementOf(type), nullable, literals, fields: fields?.map((name) => byName.get(name)!) }
+    : { type })));
   return heap.every((after, n) => {
     const before = objects[n]!;
     if (after.id !== before.id) return false;
     if (before.elements) {
-      return "length" in after && followsFrom(before, after, elements.get(before.id)!, written.get(before.id)!);
+      const domain = elements.get(before.id);
+      return "length" in after && domain !== undefined && followsFrom(before, after, domain, written.get(before.id)!, entry);
     }
     const { fields } = after;
     if (!fields) return false;
@@ -403,13 +410,12 @@ function completeEffects(fn: FunctionIr, input: Input, { heap, accesses, agree }
 
 // The first access that no effect allows. Both modes include reading, and `length` of an array needs none.
 // Arguments that are one object share the effects on it, so a write through an alias of a writer is allowed.
-function undeclared(fn: FunctionIr, input: Input, accesses: NonNullable<Effects["accesses"]>): Access | undefined {
-  const arrays = new Set(input.objects.filter(({ elements }) => elements).map(({ id }) => id));
-  const allows = (effect: { parameter: number; mode: "read" | "write" }, { operation, object }: Access) =>
-    (input.arguments[effect.parameter] as Reference).ref === object && (operation === "read" || effect.mode === "write");
-  return (accesses as Access[]).find((access) => (arrays.has(access.object)
-    ? access.field !== "length" && !(fn.elementEffects ?? []).some((effect) => allows(effect, access))
-    : !fn.effects.some((effect) => effect.field === access.field && allows(effect, access))));
+function permitted(fn: FunctionIr, input: Input): (access: Access) => boolean {
+  return allowedAccess(input, [
+    ...fn.effects,
+    ...(fn.elementEffects ?? []).map((effect) => ({ ...effect, elements: true as const })),
+    ...(fn.elementFieldEffects ?? []).map((effect) => ({ ...effect, elements: true as const })),
+  ]);
 }
 
 // The work for the judging of one result. Each result has its own, so that what is said of it does not depend
@@ -444,18 +450,22 @@ async function judge(fn: FunctionIr, input: Input, outcome: Outcome, work: Work,
     return isDivisionByZero(outcome.threw) ? { violates: "division-by-zero" } : undefined;
   }
   const { returned } = outcome;
+  const allowed = permitted(fn, input);
   // Clause by clause, each after a turn of the event loop, as in the search. Past the limit of work the clauses
   // say nothing, but an access that the effects do not allow is still one.
   let pastLimit: true | undefined;
   if (fn.ensures.length > 0) {
     try {
-      const values = argumentsOf(input, outcome.heap ?? [], work);
+      const { args: values, objects } = inputValues(input, outcome.heap ?? [], work);
+      const ids = new Map([...objects].map(([id, object]) => [object, id]));
+      const fieldAllowed = (object: RecordObject, field: string) =>
+        allowed({ operation: "read", object: ids.get(object)!, field });
       const result = resultOf(returned as Value);
       for (const clause of fn.ensures) {
         await setImmediate();
-        if (clauseValue(clause, values, work, result) !== false) continue;
+        if (clauseValue(clause, values, work, result, fieldAllowed) !== false) continue;
         // With a budget of its own: finding why can take much more work than the clause did.
-        const at = explain ? falseAt(clause, values, new Work(), result) : undefined;
+        const at = explain ? falseAt(clause, values, new Work(), result, fieldAllowed) : undefined;
         return { violates: clause.id, ...(at && { falseAt: at }) };
       }
     } catch (error) {
@@ -463,7 +473,7 @@ async function judge(fn: FunctionIr, input: Input, outcome: Outcome, work: Work,
       pastLimit = true;
     }
   }
-  const effect = undeclared(fn, input, outcome.accesses ?? []);
+  const effect = (outcome.accesses as Access[] | undefined)?.find((access) => !allowed(access));
   const limited = pastLimit && { pastLimit };
   return effect ? { violates: "undeclared-access", effect, ...limited } : { violates: null, ...limited };
 }

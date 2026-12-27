@@ -15,14 +15,14 @@ import {
 import { declaratorOf, functionValue, isDefaultExport, isValue, WRITTEN_TYPE, type FunctionNode } from './functions.ts';
 import type { SourcePosition } from '../evidence/receipt.ts';
 import { ruleFor, ruleOn, rules, updateOf, type Update } from '../lower/lower.ts';
-import { elementOf, isArray, MAX_RECORD_FIELDS, MAX_RECORD_PARAMETERS, type ArrayKind, type ValueType, baseOf, isTagged, type Nullish, type ScalarType } from '../values.ts';
+import { arrayDomainsOverlap, arrayOf, domainType, elementLiteralsOf, elementNullablesOf, elementOf, elementTypeOf, type ElementType, isArray, MAX_ARRAYS, MAX_RECORD_FIELDS, MAX_RECORD_PARAMETERS, type ArrayKind, type ValueType, baseOf, isTagged, type Nullish, type ScalarType } from '../values.ts';
 import { bare, constantRules, MAX_BIGINT_LITERAL, type Constant, type ConstantUse } from './constants.ts';
 import { numberLiteralProblem } from './number-literal.ts';
 import { stringLiteralProblem } from './string-literal.ts';
 import type { ProjectTarget } from './project.ts';
 import type { InvariantEntry, TargetContract } from './contracts.ts';
 import {
-  domainType, followType, MAX_LITERALS, modeledFields, readArrayType, recordOf, sameRecordType, type Field, type Known, type Member,
+  followType, MAX_LITERALS, modeledFields, readArrayType, readRecordArrayType, recordOf, sameRecordType, type ArrayType, type Field, type Known, type Member, type RecordArrayType,
   type ReadTypes, type RecordType, type Refused,
 } from './records.ts';
 import type { Type } from '../lower/ir.ts';
@@ -31,11 +31,15 @@ import { replacements } from './replaced.ts';
 
 export type { Field, ValueType };
 /** The type of an expression: of a value, of an array, or of a record. */
-export type ExpressionType = ScalarType | ArrayKind | RecordType;
+export type RecordArrayBinding = RecordArrayType & RecordType;
+export type ExpressionType = ScalarType | ArrayKind | RecordType | RecordArrayBinding;
+
+export const isRecordArray = (type: ExpressionType | undefined): type is RecordArrayBinding =>
+  typeof type === 'object' && 'element' in type;
 /** The name of a type in the signatures of the rules. */
-export const kindOf = (type: ExpressionType) => (typeof type === 'string' ? type : 'record');
+export const kindOf = (type: ExpressionType) => (typeof type === 'string' ? type : isRecordArray(type) ? 'record[]' : 'record');
 // A kind in the words of a message.
-const words = (kind: Type) => (kind === 'nullish' ? 'null or undefined' : isArray(kind) ? `${kind.slice(0, -2)} array`
+const words = (kind: Type) => (kind === 'nullish' ? 'null or undefined' : isArray(kind) ? `${elementOf(kind)} array${elementLiteralsOf(kind) ? " with a literal element domain" : ""}`
   : kind.endsWith('?') ? `${kind.slice(0, -1)} that can be null or undefined` : kind);
 // The base type of a tagged kind, or the kind itself.
 const baseKindOf = (kind: Type): Type => (kind !== 'record' && kind !== 'nullish' && !isArray(kind) && isTagged(kind)
@@ -55,10 +59,11 @@ export type Parameter =
   | { name: string; type: ValueType; literals?: readonly string[]; nullable?: readonly Nullish[] }
   | { name: string; type: 'record'; fields: Field[] }
   // `length` is that of a tuple.
-  | { name: string; type: 'array'; element: ValueType; length?: number };
+  | ({ name: string; type: 'array' } & ArrayType)
+  | { name: string; type: 'array'; element: 'record'; fields: Field[]; length?: number; literals?: never; nullable?: never };
 
 /** What a declared type allows: the values of its base type, or of its literals, and its `nullable`. */
-export interface Declared { type: ScalarType | ArrayKind; literals?: readonly string[] | undefined; nullable?: readonly Nullish[] | undefined }
+export interface Declared { type: ScalarType | ArrayKind; recordFields?: readonly string[]; literals?: readonly string[] | undefined; nullable?: readonly Nullish[] | undefined }
 
 /** The static type of a parameter, result or variable with this base type. */
 const DIFFERENT_RECORDS = 'the two sides of ? : have different record types';
@@ -130,7 +135,6 @@ export const MAX_FUNCTION_LENGTH = 262_144;
 // M4 design "Limits of one target": the record variables whose permissions one loop can have to state.
 const MAX_LOOP_RECORDS = 256;
 // M6 design "Limits of one target": the array parameters and variables of one function.
-const MAX_ARRAYS = 16;
 const MAX_LITERAL_ELEMENTS = 32;
 export const MAX_ELEMENT_ACCESSES = 200;
 export const TOO_MANY_ACCESSES = `more than ${MAX_ELEMENT_ACCESSES} element accesses in the body and the clauses`;
@@ -213,9 +217,9 @@ export interface ExpressionContext {
   /** Arrays are read: a refused literal says where one may stand. */
   arraysOpen?: boolean;
   /** `a[e]` of an element of the type. */
-  element?(type: ValueType, node: ElementAccessExpression): void;
+  element?(type: ElementType, node: ElementAccessExpression): void;
   /** `a.f`, after the check of its form. */
-  property(node: PropertyAccessExpression): ExpressionType | undefined;
+  property(node: PropertyAccessExpression, object?: ExpressionType): ExpressionType | undefined;
   /** Both sides of `? :` need one record type: in a function body, not in a clause. */
   sameRecords: boolean;
   /** The two sides of `? :` have a field of this name with types that only a use of the field tells apart. */
@@ -298,6 +302,10 @@ interface Walk extends Pick<ExpressionContext, 'reject' | 'rejectType' | 'used' 
   declaresFunction: (name: string) => boolean;
   /** Whether the gate of arrays is open. */
   arraysOpen: boolean;
+  recordArraysOpen: boolean;
+  recordViews: Map<RecordType, Node>;
+  recordCalls: { element: RecordType; fields: Field[]; argument: Node }[];
+  arrayKinds: Set<ArrayKind>;
   /** The array parameters and variables so far. */
   arrays: number;
   /** The length of each written tuple type that typeOf read. */
@@ -354,6 +362,14 @@ function accessOfName(context: Pick<ExpressionContext, 'reject'>, node: Property
   return false;
 }
 
+function recordElementObject(node: Node): ElementAccessExpression | undefined {
+  node = unbracketed(node);
+  if (node.kind === SyntaxKind.NonNullExpression) node = unbracketed((node as NonNullExpression).expression);
+  if (node.kind !== SyntaxKind.ElementAccessExpression) return undefined;
+  const array = unbracketed((node as ElementAccessExpression).expression);
+  return array.kind === SyntaxKind.Identifier ? node as ElementAccessExpression : undefined;
+}
+
 /** The name in `a.f` of an accepted form. */
 export function objectName({ expression }: PropertyAccessExpression): Identifier {
   return unbracketed(expression) as Identifier;
@@ -395,16 +411,17 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
     const array = checkExpression(context, expression, depth + 1);
     const index = checkExpression(context, argumentExpression, depth + 1);
     if (array === undefined || index === undefined) return undefined;
-    if (typeof array !== 'string' || !isArray(array)) return refuse('ElementAccessExpression is not supported');
+    const records = isRecordArray(array) ? array : undefined;
+    if (!records && (typeof array !== 'string' || !isArray(array))) return refuse('ElementAccessExpression is not supported');
     if (kindOf(index) !== 'number') {
       context.rejectType(argumentExpression, 'the index of an array is a number');
       return undefined;
     }
-    const type = elementOf(array);
+    const type = records ? 'record' : elementTypeOf(array as ArrayKind);
     context.element(type, node as ElementAccessExpression);
     // A clause checks the bound where the element is read, so the read cannot stand under the tag of a value.
     context.checks.count += 1;
-    return type;
+    return type === 'record' ? records?.element : type;
   };
 
   const operation = (syntax: string | null | undefined, operands: Node[]) => {
@@ -423,7 +440,7 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
     const types = operands.map((operand) => checkExpression(context, operand, depth + 1));
     if (types.includes(undefined)) return undefined;
     const kinds = (types as ExpressionType[]).map(kindOf);
-    const tagged = taggedOperation(syntax, operands, kinds, context.checks.count > checked);
+    const tagged = taggedOperation(syntax, operands, kinds, context.checks.count - checked);
     if (tagged !== null) return tagged;
     // A tagged operand is used as its base type.
     const bases = kinds.map(baseKindOf);
@@ -447,6 +464,18 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
     context.used.add(found.rule.id, node);
     if ((syntax === '/' || syntax === '%' || syntax === '**') && found.signature.result === 'bigint') context.checks.count += 1;
     const { result } = found.signature;
+    const branch = kinds[1];
+    if (result === 'record[]') {
+      const a = types[1];
+      const b = types[2];
+      if (!isRecordArray(a) || !isRecordArray(b)) return undefined;
+      if (!sameRecordType(a.element, b.element, (name) => context.differs(name, node))) {
+        context.rejectType(node, DIFFERENT_RECORDS);
+        return undefined;
+      }
+      return a;
+    }
+    if (isArray(result) && branch !== undefined && isArray(branch)) return branch;
     if (result !== 'record') return result;
     // Only `? :` has a record as its result.
     const [, whenTrue, whenFalse] = types as RecordType[];
@@ -561,11 +590,17 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
         return 'number';
       }
     }
+    if (recordElementObject(expression)) {
+      only(context, access, [expression, name]);
+      const object = checkExpression(context, expression, depth + 1);
+      if (object === undefined) return undefined;
+      return context.property(access, object);
+    }
     return accessOfName(context, access) ? context.property(access) : undefined;
   }
   // `===`, `!==` and `? :` on a tagged value, `null` or `undefined`; null for every other operation.
   const taggedOperation = (
-    syntax: string | null, operands: Node[], kinds: Type[], checkedInside: boolean,
+    syntax: string | null, operands: Node[], kinds: Type[], checkedInside: number,
   ): ExpressionType | undefined | null => {
     const equality = syntax === '===' || syntax === '!==' || syntax === 'Object.is';
     const values = syntax === null ? kinds.slice(1) : kinds;
@@ -587,7 +622,9 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
     const [base] = [...bases] as ValueType[];
     // In a clause the check of a division or of a narrowing anywhere inside would stand under the tag of its
     // value, where the program cannot state it. That holds also for the condition of a tagged conditional.
-    if (!context.sameRecords && (checkedInside || (syntax === null && kinds[0] !== 'boolean'))) {
+    const directElements = equality ? operands.filter((operand, i) =>
+      isTagged(kinds[i]!) && unbracketed(operand).kind === SyntaxKind.ElementAccessExpression).length : 0;
+    if (!context.sameRecords && (checkedInside > directElements || (syntax === null && kinds[0] !== 'boolean'))) {
       context.reject(node, CHECK_BELOW_TAG);
       return undefined;
     }
@@ -720,11 +757,9 @@ function noPlainValue(walk: Walk, node: Node, type: RecordType, text: string, me
 }
 
 // The type of the field in an accepted `a.f` of a function body.
-function fieldOf(walk: Walk, node: PropertyAccessExpression, scope: Scope): ScalarType | undefined {
-  const object = resolve(walk, objectName(node), scope)?.type;
-  if (!object) return undefined;
+function fieldOfType(walk: Walk, node: PropertyAccessExpression, object: ExpressionType): ScalarType | undefined {
   const { text } = node.name as Identifier;
-  if (typeof object === 'string' && isArray(object)) {
+  if (isArray(kindOf(object))) {
     walk.reject(node.name, text === 'length' ? 'the length of an array cannot be assigned' : 'an array has only the property length');
     return undefined;
   }
@@ -732,15 +767,28 @@ function fieldOf(walk: Walk, node: PropertyAccessExpression, scope: Scope): Scal
     walk.rejectType(node.name, `${aOrNone(object)}${words(object)} has no fields`);
     return undefined;
   }
+  const record = object as RecordType;
   walk.modeled.add(text);
-  const member = object.members.get(text);
+  const member = record.members.get(text);
   if (member?.kind === 'value') {
     const type = staticType(member.type, member.nullable);
     walk.typed(type, node);
     return type;
   }
-  noPlainValue(walk, node.name, object, text, member?.kind);
+  noPlainValue(walk, node.name, record, text, member?.kind);
   return undefined;
+}
+
+function fieldOf(walk: Walk, node: PropertyAccessExpression, scope: Scope): ScalarType | undefined {
+  const object = resolve(walk, objectName(node), scope)?.type;
+  return object ? fieldOfType(walk, node, object) : undefined;
+}
+
+function fieldTarget(walk: Walk, node: PropertyAccessExpression, scope: Scope, depth: number): ScalarType | undefined {
+  only(walk, node, [node.expression, node.name]);
+  if (!recordElementObject(node.expression)) return accessOfName(walk, node) ? fieldOf(walk, node, scope) : undefined;
+  const object = typeOf(walk, node.expression, scope, depth + 1);
+  return object ? fieldOfType(walk, node, object) : undefined;
 }
 
 // Notes the rule of a statement, a field write or a call on a value of this type. A value whose type is not
@@ -770,13 +818,13 @@ function typeOf(walk: Walk, node: Node, scope: Scope, depth: number): Expression
     if (walk.globals.has(name.pos) && Object.hasOwn(GLOBAL_NUMBERS, name.text) && !lookup(scope, name.text)) return useGlobal(walk.used, name.text, name);
     return resolve(walk, name, scope)?.type;
   };
-  const property = (access: PropertyAccessExpression) => {
-    const type = fieldOf(walk, access, scope);
+  const property = (access: PropertyAccessExpression, object?: ExpressionType) => {
+    const type = object ? fieldOfType(walk, access, object) : fieldOf(walk, access, scope);
     if (type) useOn(walk, 'read-field', type, access);
     return type;
   };
   const call = (node: CallExpression, depth: number) => checkCall(walk, node, scope, depth);
-  const element = (type: ValueType, at: ElementAccessExpression) => useOn(walk, 'read-element', type, at);
+  const element = (type: ElementType, at: ElementAccessExpression) => walk.used.add(ruleOn('read-element', type), at);
   const { reject, rejectType, used, printsSeparatedLiterals } = walk;
   const checks = { count: 0 };
   const globalUndefined = (node: Identifier) => !walk.otherUndefineds.has(node.pos);
@@ -851,7 +899,7 @@ function checkCall(walk: Walk, node: CallExpression, scope: Scope, depth: number
   };
   // By parameter, the fields on which the callee has an effect.
   const touched = new Map<string, Set<string>>();
-  for (const { root, field, elements } of effects) if (!elements) touched.set(root, (touched.get(root) ?? new Set()).add(field!));
+  for (const { root, field } of effects) if (field !== undefined) touched.set(root, (touched.get(root) ?? new Set()).add(field));
   for (const [i, parameter] of parameters.entries()) {
     const type = types[i];
     const argument = args[i]!;
@@ -859,21 +907,31 @@ function checkCall(walk: Walk, node: CallExpression, scope: Scope, depth: number
       complete = false;
       continue;
     }
+    let record: RecordType;
+    let fields: Map<string, Field>;
     if (parameter.type === 'array') {
-      const wanted = `${parameter.element}[]` as const;
-      if (type !== wanted) refuse(argument, `expected ${words(wanted)}, not ${words(kindOf(type))}`);
-      continue;
+      const wanted = arrayOf(parameter.element, parameter.literals, parameter.nullable);
+      if (kindOf(type) !== wanted) {
+        refuse(argument, `expected ${words(wanted)}, not ${words(kindOf(type))}`);
+        continue;
+      }
+      if (parameter.element !== 'record' || !isRecordArray(type)) continue;
+      record = type.element;
+      walk.recordCalls.push({ element: record, fields: parameter.fields, argument });
+      fields = new Map(parameter.fields.map((field) => [field.name, field]));
+    } else {
+      const wanted = parameter.type === 'record' ? parameter.type : staticType(parameter.type, parameter.nullable);
+      if (kindOf(type) === 'record' ? wanted !== 'record' : wanted === 'record' || !fits(walk, argument, type, wanted)) {
+        refuse(argument, `expected ${wanted}, not ${kindOf(type)}`);
+        continue;
+      }
+      if (parameter.type !== 'record' || typeof type === 'string') continue;
+      record = type;
+      fields = new Map(parameter.fields.map((field) => [field.name, field]));
     }
-    const wanted = parameter.type === 'record' ? parameter.type : staticType(parameter.type, parameter.nullable);
-    if (kindOf(type) === 'record' ? wanted !== 'record' : wanted === 'record' || !fits(walk, argument, type, wanted)) {
-      refuse(argument, `expected ${wanted}, not ${kindOf(type)}`);
-      continue;
-    }
-    if (parameter.type !== 'record' || typeof type === 'string') continue;
-    const fields = new Map(parameter.fields.map((field) => [field.name, field]));
     for (const name of touched.get(parameter.name) ?? []) {
       const { type: wanted, literals, nullable } = fields.get(name)!;
-      const member = type.members.get(name);
+      const member = record.members.get(name);
       if (member?.kind !== 'value' || domainType(member.type, member.literals, member.nullable) !== domainType(wanted, literals, nullable)) {
         refuse(argument, `${text} uses the field ${name} as a ${wanted}, which the type of this argument does not declare`);
         continue;
@@ -921,7 +979,10 @@ function checkBrought(walk: Walk): void {
 // tagged values there.
 function fits(walk: Walk, node: Node, type: ExpressionType, expected: ExpressionType): boolean {
   const [from, to] = [kindOf(type), kindOf(expected)];
-  if (from === to) return true;
+  if (from === to) {
+    return !isRecordArray(type) || !isRecordArray(expected) ||
+      sameRecordType(type.element, expected.element, (name) => walk.differing.push({ name, node }));
+  }
   if (from !== 'record' && to !== 'record' && !isArray(from) && isTagged(from) && baseOf(from as ScalarType) === to) {
     walk.used.add('narrow', node);
     return true;
@@ -956,7 +1017,7 @@ export function arrayLiteralOf(node: Node): ArrayLiteralExpression | undefined {
 // known, and otherwise the one type of its values.
 function checkArrayLiteral(
   walk: Walk, node: ArrayLiteralExpression, scope: Scope, depth: number, of: ExpressionType | undefined,
-): ArrayKind | undefined {
+): ExpressionType | undefined {
   if (depth >= MAX_DEPTH) {
     walk.reject(node, `more than ${MAX_DEPTH} nested levels`);
     return undefined;
@@ -967,8 +1028,9 @@ function checkArrayLiteral(
     walk.reject(node, `an array literal of more than ${MAX_LITERAL_ELEMENTS} values`);
     return undefined;
   }
-  const wanted = typeof of === 'string' && isArray(of) ? elementOf(of) : undefined;
-  let element: ValueType | undefined = wanted;
+  const wanted = typeof of === 'string' && isArray(of) && of !== 'record[]' ? elementTypeOf(of) as Exclude<ElementType, 'record'> : undefined;
+  let element: Exclude<ElementType, 'record'> | undefined = wanted;
+  let record = isRecordArray(of) ? of.element : undefined;
   let complete = true;
   for (const member of node.elements) {
     if (member.kind === SyntaxKind.OmittedExpression || member.kind === SyntaxKind.SpreadElement) {
@@ -979,8 +1041,15 @@ function checkArrayLiteral(
     }
     const type = typeOf(walk, member, scope, depth + 1);
     if (type === undefined) complete = false;
-    else if (typeof type !== 'string' || isArray(type)) {
-      walk.rejectType(member, 'an array holds bigint, boolean, number or string values');
+    else if (typeof type !== 'string' && !isRecordArray(type) && walk.recordArraysOpen && !element &&
+      unbracketed(member).kind === SyntaxKind.Identifier) {
+      record ??= type;
+      if (!sameRecordType(type, record, (name) => walk.differing.push({ name, node: member }))) {
+        walk.rejectType(member, 'the records of an array must have one element type');
+      }
+      useOn(walk, 'initial-element', type, member);
+    } else if (record || typeof type !== 'string' || isArray(type)) {
+      walk.rejectType(member, 'an array literal needs one supported element type');
       complete = false;
     } else if (wanted) {
       useOn(walk, 'initial-element', wanted, member);
@@ -994,11 +1063,12 @@ function checkArrayLiteral(
       if (type !== element) walk.rejectType(member, `the values of an array have one type, not ${element} and ${type}`);
     }
   }
+  if (record) return { ...record, element: record };
   if (element === undefined) {
     if (complete) walk.rejectType(node, 'an array literal without a value needs a written type');
     return undefined;
   }
-  return `${element}[]`;
+  return typeof of === 'string' && isArray(of) ? of : arrayOf(baseOf(element) as ValueType);
 }
 
 // The record type of an object literal. `of` is the type of the variable that gets it, when that is known.
@@ -1096,6 +1166,22 @@ function checkValue(walk: Walk, node: Node, scope: Scope, depth: number, expecte
   mismatch(walk, node, typeOf(walk, node, scope, depth), expected);
 }
 
+// Two mutable views that might share nonempty storage must agree on its element domain.
+function checkArrayKind(walk: Walk, kind: ArrayKind, at: Node): void {
+  if (walk.arrayKinds.has(kind)) return;
+  const literals = elementLiteralsOf(kind);
+  const nullable = elementNullablesOf(kind);
+  if ([...walk.arrayKinds].some((other) => arrayDomainsOverlap(kind, other))) {
+    walk.rejectType(at, 'arrays with overlapping element domains must have the same element type');
+  }
+  walk.arrayKinds.add(kind);
+  if (kind === 'record[]') walk.used.add('record-array-domain', at);
+  if (literals || nullable) {
+    walk.used.add('tagged-array-domain', at);
+    walk.typed('nullish', at);
+  }
+}
+
 // The declarations of a statement or of the `init` of a `for`. `node` is what a rejection points at.
 async function checkDeclarations(walk: Walk, node: Node, list: VariableDeclarationList, scope: Scope, depth: number): Promise<void> {
   // `var` has none of these flags, and `await using` has two of them.
@@ -1111,7 +1197,7 @@ async function checkDeclarations(walk: Walk, node: Node, list: VariableDeclarati
     else walk.reject(declaration, 'a variable needs an initial value');
     mismatch(walk, declaration, value, written);
     // A variable can bring a record type of its own: a written one, or that of a literal.
-    if (written && typeof written !== 'string') walk.declared.push({ type: written, at: type! });
+    if (written && typeof written !== 'string') walk.declared.push({ type: isRecordArray(written) ? written.element : written, at: type! });
     else if (!type && value && typeof value !== 'string' && literalOf(initializer!)) {
       walk.declared.push({ type: value, at: initializer! });
     }
@@ -1120,16 +1206,25 @@ async function checkDeclarations(walk: Walk, node: Node, list: VariableDeclarati
     variable.declared = true;
     variable.type = type ? written : value;
     // An empty literal does not show which array it is.
-    if (typeof variable.type === 'string' && isArray(variable.type) && initializer && arrayLiteralOf(initializer)) {
-      walk.localDomains.set((name as Identifier).pos, { type: variable.type });
+    const local = variable.type && kindOf(variable.type);
+    const array = local && isArray(local) ? local : undefined;
+    if (isRecordArray(variable.type)) {
+      if (!walk.recordViews.has(variable.type.element)) walk.recordViews.set(variable.type.element, type ?? declaration);
+      const recordFields = [...variable.type.element.members].filter(([, member]) => member.kind === 'value').map(([field]) => field);
+      walk.localDomains.set((name as Identifier).pos, { type: 'record[]', recordFields });
+    } else if (array && initializer && arrayLiteralOf(initializer)) {
+      walk.localDomains.set((name as Identifier).pos, { type: array });
     }
-    if (typeof variable.type === 'string' && isArray(variable.type) && ++walk.arrays === MAX_ARRAYS + 1) {
-      walk.reject(declaration, `more than ${MAX_ARRAYS} array parameters and variables`);
+    if (array) {
+      checkArrayKind(walk, array, type ?? declaration);
+      if (++walk.arrays === MAX_ARRAYS + 1) {
+        walk.reject(declaration, `more than ${MAX_ARRAYS} array parameters and variables`);
+      }
     }
-    const literals = type && walk.domains.get(type);
-    const nullable = type && walk.nullables.get(type);
+    const literals = array ? elementLiteralsOf(array) : type && walk.domains.get(type);
+    const nullable = array ? elementNullablesOf(array) : type && walk.nullables.get(type);
     if (literals || nullable) {
-      walk.localDomains.set((name as Identifier).pos, { type: written as ScalarType, literals, nullable });
+      walk.localDomains.set((name as Identifier).pos, { type: array ?? written as ScalarType, literals, nullable });
     } else if (!type && value === 'nullish') {
       walk.rejectType(declaration, 'a variable needs a written type when its value is only null or undefined');
     } else if (written && typeof written === 'string' && typeof value === 'string' && isTagged(value)) {
@@ -1195,7 +1290,7 @@ function checkAssignment(walk: Walk, at: Node, expression: Node, scope: Scope, d
   if (left.kind === SyntaxKind.PropertyAccessExpression) {
     const access = left as PropertyAccessExpression;
     // A write is no level of nesting of its own; the check of the form does not recurse.
-    const field = accessOfName(walk, access) ? fieldOf(walk, access, scope) : undefined;
+    const field = fieldTarget(walk, access, scope, depth);
     useOn(walk, 'write-field', field, at);
     return checkValue(walk, right, scope, depth, field);
   }
@@ -1208,7 +1303,7 @@ function checkAssignment(walk: Walk, at: Node, expression: Node, scope: Scope, d
 
 // The element `a[e]` that a write or an update stores in, with its type (M6 design "Order of evaluation"). The
 // array is a name, which the lines of a loop can give.
-function checkElementTarget(walk: Walk, node: ElementAccessExpression, scope: Scope, depth: number): ValueType | undefined {
+function checkElementTarget(walk: Walk, node: ElementAccessExpression, scope: Scope, depth: number): ExpressionType | undefined {
   const { expression, argumentExpression, questionDotToken } = node;
   only(walk, node, [expression, argumentExpression]);
   if (questionDotToken) walk.reject(node, 'a?.[e] is not supported');
@@ -1219,7 +1314,8 @@ function checkElementTarget(walk: Walk, node: ElementAccessExpression, scope: Sc
   const array = typeOf(walk, expression, scope, depth);
   const index = typeOf(walk, argumentExpression, scope, depth);
   if (array === undefined || index === undefined) return undefined;
-  if (typeof array !== 'string' || !isArray(array)) {
+  const kind = kindOf(array);
+  if (!isArray(kind)) {
     walk.reject(node, 'ElementAccessExpression is not supported');
     return undefined;
   }
@@ -1227,7 +1323,8 @@ function checkElementTarget(walk: Walk, node: ElementAccessExpression, scope: Sc
     walk.rejectType(argumentExpression, 'the index of an array is a number');
     return undefined;
   }
-  return elementOf(array);
+  const type = elementTypeOf(kind);
+  return type === 'record' ? (array as RecordArrayBinding).element : type;
 }
 
 // `x++`, `x += e` and the like (doc/viper-ts-updates-design.md), which mean `x = x <operator> e`.
@@ -1246,15 +1343,17 @@ function checkUpdate(
   if (depth >= MAX_DEPTH) return walk.reject(at, `more than ${MAX_DEPTH} nested levels`);
   let type: ExpressionType | undefined;
   if (element) {
-    type = checkElementTarget(walk, element, scope, depth);
-    if (type && type !== 'bigint' && type !== 'number') {
+    const targetType = checkElementTarget(walk, element, scope, depth);
+    type = targetType;
+    const primitive = typeof targetType === 'string' && baseOf(targetType as ScalarType);
+    if (type && primitive !== 'bigint' && primitive !== 'number') {
       return walk.rejectType(expression, `${token} on an element needs a bigint or a number, not ${aOrNone(kindOf(type))}${words(kindOf(type))}`);
     }
     useOn(walk, 'write-element', type, at);
     if (type) useOn(walk, 'read-element', type, element);
   } else if (target.kind === SyntaxKind.PropertyAccessExpression) {
     const access = target as PropertyAccessExpression;
-    type = accessOfName(walk, access) ? fieldOf(walk, access, scope) : undefined;
+    type = fieldTarget(walk, access, scope, depth);
     useOn(walk, 'write-field', type, at);
     if (type) useOn(walk, 'read-field', type, access);
   } else {
@@ -1460,6 +1559,9 @@ export interface Extensions {
   functionValues?: boolean;
   /** Arrays (gate heap.array). */
   arrays?: boolean;
+  /** Arrays with constrained element domains (gate heap.array.tagged). */
+  taggedArrays?: boolean;
+  recordArrays?: boolean;
 }
 
 export const UNWRITTEN = 'the result type must be written';
@@ -1529,8 +1631,31 @@ export async function checkFunction(
         }
         const found = await readArrayType(end, checker, known, readable, target.isLibrary ?? (async () => false));
         if ('element' in found) {
+          if ((found.nullable || found.literals) && !extensions.taggedArrays) {
+            refuseType(node, { cause: `an array of a nullable type or of a literal union: ${closedMessage('heap.array.tagged')}` });
+            return undefined;
+          }
+          if (found.literals && found.literals.length > MAX_LITERALS) {
+            walk.reject(node, `a literal union of more than ${MAX_LITERALS} strings`);
+            return undefined;
+          }
+          if (found.literals) walk.domains.set(node, found.literals);
+          if (found.nullable) walk.nullables.set(node, found.nullable);
           if (found.length !== undefined) walk.lengths.set(node, found.length);
-          return `${found.element}[]`;
+          return arrayOf(found.element, found.literals, found.nullable);
+        }
+        if (found.cause === 'an array of records is not supported') {
+          if (!extensions.recordArrays) {
+            refuseType(node, { cause: `an array of records: ${closedMessage('heap.array.record')}` });
+            return undefined;
+          }
+          const records = await readRecordArrayType(end, checker, known, readable, target.isLibrary ?? (async () => false), readTypes);
+          if ('element' in records) {
+            if (records.length !== undefined) walk.lengths.set(node, records.length);
+            return { ...records.element, ...records };
+          }
+          refuseType(node, records);
+          return undefined;
         }
         refuseType(node, found);
         return undefined;
@@ -1551,6 +1676,10 @@ export async function checkFunction(
     nullables: new Map(),
     lengths: new Map(),
     arraysOpen: !!extensions.arrays,
+    recordArraysOpen: !!extensions.recordArrays,
+    recordViews: new Map(),
+    recordCalls: [],
+    arrayKinds: new Set(),
     arrays: 0,
     localDomains: new Map(),
     modeled: new Set(),
@@ -1613,6 +1742,7 @@ export async function checkFunction(
     // An array needs its elements' capability and that of number, which its length is.
     if (isArray(kind)) {
       place(elementOf(kind), at);
+      if (elementNullablesOf(kind)) place('nullish', at);
       place('number', at);
       return place(kind, at);
     }
@@ -1637,21 +1767,28 @@ export async function checkFunction(
       const length = walk.lengths.get(type!);
       signature.push({ name: text, type: written, ...(literals && { literals }), ...(nullable && { nullable }),
         ...(length !== undefined && { length }) });
-      if (typeof written === 'string' && isArray(written)) walk.arrays++;
+      const kind = kindOf(written);
+      if (isRecordArray(written) && !walk.recordViews.has(written.element)) walk.recordViews.set(written.element, type!);
+      if (isArray(kind)) {
+        checkArrayKind(walk, kind, type!);
+        walk.arrays++;
+      }
       placeType(written, type!);
       if (typeof written !== 'string') {
-        records.set(text, written);
-        walk.declared.push({ type: written, at: type! });
+        const record = isRecordArray(written) ? written.element : written;
+        records.set(text, record);
+        walk.declared.push({ type: record, at: type! });
       }
     }
   }
   if (walk.arrays > MAX_ARRAYS) return overLimit(`the function has more than ${MAX_ARRAYS} array parameters`);
-  if (signature.filter(({ type }) => typeof type !== 'string').length > MAX_RECORD_PARAMETERS) {
+  if (signature.filter(({ type }) => kindOf(type) === 'record').length > MAX_RECORD_PARAMETERS) {
     return overLimit(`the function has more than ${MAX_RECORD_PARAMETERS} record parameters`);
   }
   if (type) {
     const result = await walk.typeOf(type);
-    if (result && typeof result !== 'string') walk.rejectType(type, 'a record cannot be the result');
+    if (isRecordArray(result)) walk.rejectType(type, 'an array cannot be the result');
+    else if (result && typeof result !== 'string') walk.rejectType(type, 'a record cannot be the result');
     else if (result && isArray(result)) walk.rejectType(type, 'an array cannot be the result');
     else if (result) {
       walk.returnType = result;
@@ -1686,7 +1823,8 @@ export async function checkFunction(
 
   // An effect makes a field modeled when its root is a record parameter that declares it with a value type.
   for (const { root, field, elements } of contract.effects) {
-    const member = elements ? undefined : records.get(root)?.members.get(field!);
+    const parameter = signature.find(({ name }) => name === root);
+    const member = parameter && !!elements === isRecordArray(parameter.type) ? records.get(root)?.members.get(field!) : undefined;
     if (member?.kind !== 'value') continue;
     walk.modeled.add(field!);
     place(member.type, parameters.find((parameter) => (parameter.name as Identifier).text === root)!.type!);
@@ -1717,11 +1855,24 @@ export async function checkFunction(
     }
     return list;
   };
+  const shape = (fields: readonly Field[]) => JSON.stringify(fields.map(({ name, type, nullable, literals }) =>
+    [name, domainType(type, literals, nullable)]));
+  let recordShape: string | undefined;
+  for (const [element, at] of walk.recordViews) {
+    const found = shape(listOf(element).fields);
+    if (recordShape === undefined) recordShape = found;
+    else if (recordShape !== found) walk.rejectType(at, 'record array views must have the same modeled fields and field types');
+  }
+  for (const { element, fields, argument } of walk.recordCalls) {
+    if (shape(listOf(element).fields) !== shape(fields)) {
+      walk.rejectType(argument, 'record array arguments must have the same modeled fields and field types as the parameter');
+    }
+  }
   let count = 0;
   let length = 0;
   for (const { name, type } of signature) {
     if (typeof type === 'string') continue;
-    const list = listOf(type);
+    const list = listOf(isRecordArray(type) ? type.element : type);
     count += list.fields.length;
     length += list.fields.length * name.length + list.length;
   }
@@ -1750,7 +1901,10 @@ export async function checkFunction(
       if (!named.has(variable)) {
         named.add(variable);
         name.assigned = variable.assigned === true;
-        if (typeof name.type !== 'string') name.type = restricted(name.type);
+        if (isRecordArray(name.type)) {
+          const element = restricted(name.type.element);
+          name.type = { ...name.type, ...element, element };
+        } else if (typeof name.type !== 'string') name.type = restricted(name.type);
       }
       if (typeof name.type !== 'string' && (!name.parameter || name.assigned)) held++;
       return hidden ? { ...name, hidden: variable.at } : name;
@@ -1778,9 +1932,10 @@ export async function checkFunction(
     rejections,
     rules: [...rulesUsed].sort(),
     parameters: signature.map(({ name, type, literals, nullable, length }): Parameter => (typeof type === 'string'
-      ? isArray(type) ? { name, type: 'array', element: elementOf(type), ...(length !== undefined && { length }) }
+      ? isArray(type) ? { name, type: 'array', element: elementOf(type) as ValueType, ...(literals && { literals }), ...(nullable && { nullable }), ...(length !== undefined && { length }) }
         : { name, type: baseOf(type) as ValueType, ...(literals && { literals }), ...(nullable && { nullable }) }
-      : { name, type: 'record', fields: listOf(type).fields })),
+      : isRecordArray(type) ? { name, type: 'array', element: 'record', fields: listOf(type.element).fields, ...(length !== undefined && { length }) }
+        : { name, type: 'record', fields: listOf(type).fields })),
     returnType: walk.returnType ? baseOf(walk.returnType) as ValueType : null,
     ...(returnNullable && { returnNullable }),
     ...(await undefinedIsHidden(checker, fn) && { undefinedHidden: true as const }),

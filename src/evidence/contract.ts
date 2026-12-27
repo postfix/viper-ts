@@ -48,6 +48,7 @@ export function resolvedExpression(e: Expression, assigned: ReadonlySet<number> 
     case "binary": return `(${e.operator} ${of(e.left)} ${of(e.right)})`;
     case "conditional": return `(if ${of(e.condition)} ${of(e.whenTrue)} ${of(e.whenFalse)})`;
     // The object is named as anywhere else, in brackets: its name alone can stand for two.
+    case "element-field": return `${e.state === "entry" ? "entry:" : ""}(${of(e.object)}).${e.field}:${e.type}`;
     case "field": return `${e.state === "entry" ? "entry:" : ""}(${named(e.object)}).${e.field}:${e.type}`;
     case "allocate":
     case "array-literal":
