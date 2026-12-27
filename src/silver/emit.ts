@@ -415,6 +415,8 @@ class Writer {
   fn: FunctionIr;
   private readonly fields: string;
   private readonly boundNames = new Map<Variable, string>();
+  private readonly boundSlots = new Map<Element, string>();
+  private nextCheckedSlot = 0;
   private quantifierDepth = 0;
   // The fields of the program are those of the target, also in the header of a callee.
   private readonly target: FunctionIr;
@@ -597,6 +599,12 @@ class Writer {
       // In the body a field is read only by its own assignment, behind its check.
       if (clauseId === undefined) throw new TypeError('a field read without a check');
       this.field(e, tag);
+    } else if (e.kind === 'element') {
+      const slot = this.boundSlots.get(e);
+      if (slot === undefined) throw new TypeError('a tagged element has no checked slot');
+      if (e.state === 'entry') this.write('old(');
+      this.write(`${slot}.${tag ? elementTag(e.type) : elementField(e.type)}`);
+      if (e.state === 'entry') this.write(')');
     } else throw new TypeError(`${e.kind} is no tagged value`);
   }
 
@@ -621,18 +629,52 @@ class Writer {
     return negative && STARTS_AT_LEFT_OPERAND.has(operator) ? start + 1 : start;
   }
 
+  // Bind a direct tagged element once so that both of its fields use the same checked location.
+  private withElementSlots(operands: readonly Expression[], clauseId: string | undefined, write: () => number): number {
+    const elements = [...new Set(operands.filter((e): e is Element => e.kind === 'element' && isTagged(e.type)))];
+    if (elements.length === 0) return write();
+    if (clauseId === undefined) throw new TypeError('a tagged element of a clause has no clause');
+    this.usesArrays = true;
+    const start = this.text.length;
+    this.write('(');
+    for (const e of elements) {
+      if (e.array.kind !== 'variable') throw new TypeError('an array is read through a variable');
+      const name = `js_checked_slot_${this.nextCheckedSlot++}`;
+      const bound = e.index.kind === 'variable' ? this.boundNames.get(e.index.variable) : undefined;
+      const array = viperName(e.array.variable);
+      this.write(`let ${name} == (`);
+      const read = this.text.length;
+      if (bound !== undefined) this.write(`js_slot(${array}, ${bound})`);
+      else {
+        this.helpers.add('js_ix_slot_checked');
+        this.write(`js_ix_slot_checked(${array}, `);
+        this.clauseKey(e.index, clauseId);
+        this.write(')');
+        this.record({ kind: 'contract_index', clauseId, sourceSpan: e.span, start: read, end: this.text.length });
+      }
+      this.write(') in ');
+      this.boundSlots.set(e, name);
+    }
+    write();
+    for (const e of elements) this.boundSlots.delete(e);
+    this.write(')');
+    return start + 1;
+  }
+
   // A tagged value used as its base type, with an obligation as a division has one.
   private narrow(e: Extract<Expression, { kind: 'narrow' }>, clauseId?: string): number {
-    const helper = `js_narrow_${{ Int: 'int', Bool: 'bool', JSNumber: 'number', JSString: 'string' }[this.type(e.type) as 'Int']}`;
-    this.helpers.add(helper);
-    const start = this.text.length;
-    this.write(`${helper}(`);
-    this.part(e.operand, true, e.type, clauseId);
-    this.write(', ');
-    this.part(e.operand, false, e.type, clauseId);
-    this.write(')');
-    this.mark({ kind: 'narrowing', ...(clauseId !== undefined && { clauseId }), sourceSpan: e.span }, start, e);
-    return start;
+    return this.withElementSlots([e.operand], clauseId, () => {
+      const helper = `js_narrow_${{ Int: 'int', Bool: 'bool', JSNumber: 'number', JSString: 'string' }[this.type(e.type) as 'Int']}`;
+      this.helpers.add(helper);
+      const start = this.text.length;
+      this.write(`${helper}(`);
+      this.part(e.operand, true, e.type, clauseId);
+      this.write(', ');
+      this.part(e.operand, false, e.type, clauseId);
+      this.write(')');
+      this.mark({ kind: 'narrowing', ...(clauseId !== undefined && { clauseId }), sourceSpan: e.span }, start, e);
+      return start;
+    });
   }
 
   // Equal tags, and of two values also equal payloads. Written as `? :`: Silicon reports a part of a
@@ -715,7 +757,10 @@ class Writer {
     if (comparesLengths(e)) return this.lengthComparison(e as Equality, clauseId);
     this.usesLength ||= e.kind === 'length';
     this.usesArrays ||= e.kind === 'array-length';
-    if (isTaggedEquality(e)) return this.equality(e as Equality, clauseId);
+    if (isTaggedEquality(e)) {
+      const equality = e as Equality;
+      return this.withElementSlots([equality.left, equality.right], clauseId, () => this.equality(equality, clauseId));
+    }
     if (e.kind === 'unary' && e.operator.startsWith('Number.') && isTagged(e.operand.type)) return this.taggedPredicate(e, clauseId);
     if (e.kind === 'field') {
       // In the body a field is read only by its own assignment, behind its check.
@@ -871,20 +916,24 @@ class Writer {
     if (e.state === 'entry') this.write('old(');
     const read = this.text.length;
     this.write(`${helper}(${viperName(e.array.variable)}, `);
-    const constant = constantIndex(e.index);
+    this.clauseKey(e.index, clauseId);
+    this.write(')');
+    this.record({ kind: 'contract_index', clauseId, sourceSpan: e.span, start: read, end: this.text.length });
+    if (e.state === 'entry') this.write(')');
+    return start;
+  }
+
+  private clauseKey(index: Expression, clauseId: string): void {
+    const constant = constantIndex(index);
     if (constant === undefined) {
       this.helpers.add('js_ix_key');
       this.write('js_ix_key(');
-      this.expression(e.index, clauseId);
+      this.expression(index, clauseId);
       this.write(')');
     } else {
       // A constant says where the element is. -1 is in no array.
       this.write(String(constant ?? -1));
     }
-    this.write(')');
-    this.record({ kind: 'contract_index', clauseId, sourceSpan: e.span, start: read, end: this.text.length });
-    if (e.state === 'entry') this.write(')');
-    return start;
   }
 
   // `a.f`, or `old(a.f)` for the value at entry. Returns where it starts.

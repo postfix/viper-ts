@@ -449,3 +449,14 @@ export function bad(a: [bigint | null]): bigint { return a[0]!; }
   ], { taggedArrays: true });
   assert.deepEqual(await rejected('nullable-element-narrowing', programs, 'kind'), ['m_bad narrowing']);
 });
+
+test('a nullable array element in a clause proves its bound and reads the stored tag', LIMIT, async () => {
+  const programs = await lower(`
+export function good(a: [bigint | null]): bigint { return a[0]!; }
+export function outside(a: [bigint | null]): bigint { return 0n; }
+`, [
+    { symbol: 'good', effects: ['r a.[]'], requires: ['a[0] !== null'] },
+    { symbol: 'outside', effects: ['r a.[]'], ensures: ['a[1] === null'] },
+  ], { taggedArrays: true });
+  assert.deepEqual(await rejected('nullable-element-clause', programs, 'kind'), ['m_outside contract_index']);
+});

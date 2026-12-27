@@ -424,7 +424,7 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
     const types = operands.map((operand) => checkExpression(context, operand, depth + 1));
     if (types.includes(undefined)) return undefined;
     const kinds = (types as ExpressionType[]).map(kindOf);
-    const tagged = taggedOperation(syntax, operands, kinds, context.checks.count > checked);
+    const tagged = taggedOperation(syntax, operands, kinds, context.checks.count - checked);
     if (tagged !== null) return tagged;
     // A tagged operand is used as its base type.
     const bases = kinds.map(baseKindOf);
@@ -568,7 +568,7 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
   }
   // `===`, `!==` and `? :` on a tagged value, `null` or `undefined`; null for every other operation.
   const taggedOperation = (
-    syntax: string | null, operands: Node[], kinds: Type[], checkedInside: boolean,
+    syntax: string | null, operands: Node[], kinds: Type[], checkedInside: number,
   ): ExpressionType | undefined | null => {
     const equality = syntax === '===' || syntax === '!==' || syntax === 'Object.is';
     const values = syntax === null ? kinds.slice(1) : kinds;
@@ -590,7 +590,9 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
     const [base] = [...bases] as ValueType[];
     // In a clause the check of a division or of a narrowing anywhere inside would stand under the tag of its
     // value, where the program cannot state it. That holds also for the condition of a tagged conditional.
-    if (!context.sameRecords && (checkedInside || (syntax === null && kinds[0] !== 'boolean'))) {
+    const directElements = equality ? operands.filter((operand, i) =>
+      isTagged(kinds[i]!) && unbracketed(operand).kind === SyntaxKind.ElementAccessExpression).length : 0;
+    if (!context.sameRecords && (checkedInside > directElements || (syntax === null && kinds[0] !== 'boolean'))) {
       context.reject(node, CHECK_BELOW_TAG);
       return undefined;
     }
