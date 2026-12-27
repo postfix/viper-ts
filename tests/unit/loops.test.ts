@@ -18,7 +18,7 @@ const loopsIn = (list: Statement[]): Loop[] => list.flatMap((s) =>
 
 function described(fn: FunctionIr, loop: Loop): string[] {
   return [...loopLines(fn, loop)].map((line) => {
-    if (isElementLine(line) || line.kind === 'record-set' || line.kind === 'record-member') return line.kind;
+    if (isElementLine(line) || line.kind === 'record-set' || line.kind === 'record-member' || line.kind === 'record-element-read') return line.kind;
     if (line.kind === 'domain') return `domain ${viperName(line.variable)}${line.field ? `.${line.field}` : ''}`;
     if (line.kind === 'reference') return `reference ${viperName(line.variable)}`;
     if (line.kind === 'distinct') return `distinct ${viperName(line.variable)} not ${line.others.map(viperName).join(' ')}`;

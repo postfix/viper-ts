@@ -195,3 +195,33 @@ export function initial(p: Cell, q: Cell): bigint { const a: [Cell] = [p]; retur
     ? [[wrong.obligations[i]!.member, kind]] : []).sort(),
   [['m_initial', 'postcondition'], ['m_read', 'postcondition'], ['m_write', 'postcondition']]);
 });
+
+test('a record-set loop preserves fresh fields and checks local array field reads in invariants', LIMIT, async () => {
+  const programs = await lowerControl(`
+type Cell = { value: bigint };
+export function allowed(a: [Cell], once: boolean): bigint {
+  const alias = a;
+  const fresh = { value: 7n };
+  let go = once;
+  while (go) { go = false; }
+  return fresh.value;
+}
+export function refused(a: [Cell], p: Cell, once: boolean): bigint {
+  const alias = a;
+  let go = once;
+  while (go) { go = false; }
+  return p.value;
+}
+`, [
+    { symbol: 'allowed', effects: ['r a.[].value'], invariants: [['alias[0].value === alias[0].value']], ensures: ['result === 7n'] },
+    { symbol: 'refused', effects: ['r a.[]', 'r p.value'], invariants: [['alias[0].value === alias[0].value']] },
+  ], { recordArrays: true });
+  const { text, obligations } = together(programs);
+  const result = await run(folder, 'record-array-local-loop-read', text);
+  assert.equal(result.outcome, 'verification_failure');
+  const judged = judgeProof(obligations, result);
+  assert.deepEqual(judged.unmatched, [], JSON.stringify(result.result?.errors));
+  const refuted = judged.obligations.flatMap(({ kind, state }, i) => state === 'REJECTED' ? [[obligations[i]!.member, kind]] : []);
+  assert.ok(refuted.some(([member, kind]) => member === 'm_refused' && kind === 'contract_read_effect'), JSON.stringify(refuted));
+  assert.ok(refuted.every(([member]) => member === 'm_refused'), JSON.stringify(refuted));
+});

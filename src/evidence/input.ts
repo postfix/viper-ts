@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import { stableStringify } from "../json.ts";
 import type { ArrayType } from "../frontend/records.ts";
 import type { Parameter } from "../frontend/subset.ts";
-import { domainType, type Nullish, type Value, type ValueType } from "../values.ts";
+import { domainType, MAX_RECORD_PARAMETERS, type Nullish, type Value, type ValueType } from "../values.ts";
 
 export interface Reference { type: "record"; ref: string }
 export interface FieldObject { id: string; fields: Record<string, Value>; elements?: never }
@@ -53,6 +53,7 @@ export function checkInput(input: Input, parameters: readonly Parameter[]): stri
   if (wrong) return `needs a ${wrong.type} for ${wrong.name}`;
   const stray = parameters.find((parameter, i) => "literals" in parameter && outside(values[i] as Value, parameter.literals));
   if (stray) return `needs one of the strings of its type for ${stray.name}`;
+  if (objects.length > MAX_RECORD_PARAMETERS) return `has more than ${MAX_RECORD_PARAMETERS} objects`;
   if (objects.some(({ id }, n) => id !== `o${n}`)) return "needs objects with the IDs o0, o1 and so on, in this order";
   const places = new Map(objects.map(({ id }, n) => [id, n]));
   // Of each used object, in the order of the objects.

@@ -419,7 +419,7 @@ export function decide(facts: Facts): Decision {
   const refused = obligations.filter(({ kind, state }) => state === "REJECTED" && kind !== "precondition_admission");
   if (refused.length > 0) {
     const ofClause = ({ kind, clauseId }: Obligation) =>
-      kind === "contract_division" || kind === "contract_exponent" || kind === "contract_index" || kind === "contract_range" || kind === "well_formed" || (kind === "narrowing" && clauseId !== undefined);
+      kind === "contract_division" || kind === "contract_exponent" || kind === "contract_index" || kind === "contract_read_effect" || kind === "contract_range" || kind === "well_formed" || (kind === "narrowing" && clauseId !== undefined);
     if (refused.every(ofClause)) return end("CONTRACT_NOT_WELL_DEFINED");
     // A fact of the translation that Silicon did not find can be why another obligation fails, so it is always said.
     const ours = refused.filter(({ kind }) => kind === "translation_check").map(({ sourceSpan }) => ({
@@ -458,7 +458,7 @@ export function decide(facts: Facts): Decision {
   const closure = closureProblem(facts, obligations);
   if (closure !== undefined) return disagree(closure);
   const divided = obligations.filter(({ kind }) => kind === "source_division" || kind === "contract_division" ||
-    kind === "source_exponent" || kind === "contract_exponent" || kind === "contract_index" || kind === "contract_range" || kind === "narrowing");
+    kind === "source_exponent" || kind === "contract_exponent" || kind === "contract_index" || kind === "contract_read_effect" || kind === "contract_range" || kind === "narrowing");
   if (!isDeepStrictEqual(sorted(divided), sorted(facts.divisions))) {
     return disagree("The obligations are not one for each division and remainder of the body and the clauses");
   }

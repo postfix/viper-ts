@@ -6,7 +6,7 @@ import { fileListDigest, sha256 } from "../hash.ts";
 import type { Parameter, ValueType } from "../frontend/subset.ts";
 import { loadSchema, stableStringify } from "../json.ts";
 import type { ToolchainUsed } from "../toolchain.ts";
-import { arrayDomainsOverlap, arrayOf, type ArrayKind, elementTypeOf, isNullish, MAX_ARRAYS, MAX_RECORD_FIELDS, MAX_RECORD_PARAMETERS, type Value, stringOf, type Nullish } from "../values.ts";
+import { arrayDomainsOverlap, arrayOf, domainType, type ArrayKind, elementTypeOf, isNullish, MAX_ARRAYS, MAX_RECORD_FIELDS, MAX_RECORD_PARAMETERS, type Value, stringOf, type Nullish } from "../values.ts";
 import { checkInput, fromFile, heapText, isTooLarge, type FileInput, type HeapObject, type Input, type InputObject, elementDomainsOf, followsFrom } from "./input.ts";
 import type { FalseClause, TraceReport } from "./trace.ts";
 
@@ -102,7 +102,7 @@ export interface ClaimCallee {
 
 export type ObligationKind =
   | "postcondition" | "frame" | "permission_return" | "read_effect" | "write_effect" | "source_division" | "contract_division" | "source_exponent" | "contract_exponent" | "narrowing"
-  | "index_bounds" | "record_escape" | "contract_index" | "contract_range" | "element_frame" | "element_return" | "record_frame" | "record_return" | "translation_check"
+  | "index_bounds" | "record_escape" | "contract_index" | "contract_read_effect" | "contract_range" | "element_frame" | "element_return" | "record_frame" | "record_return" | "translation_check"
   | "invariant_entry" | "invariant_kept" | "loop_permission_entry" | "loop_permission_kept" | "loop_frame_entry"
   | "loop_frame_kept" | "loop_index_entry" | "loop_index_kept" | "call_effect" | "call_requires" | "call_transfer"
   | "declared_type" | "declared_type_entry" | "declared_type_kept"
@@ -562,7 +562,7 @@ const traceLacks = ownReason((code) => (code === null ? "no trace ran: the proof
 // A construct with a rule for each representation is used under any of their IDs (semantics/rules.json).
 // One pass over the features, however many IDs the construct has.
 const usesAny = ({ features }: Claim, ...bases: string[]) => {
-  const ids = new Set(bases.flatMap((base) => [base, `${base}-boolean`, `${base}-number`, `${base}-string`, `${base}-tagged`]));
+  const ids = new Set(bases.flatMap((base) => [base, `${base}-boolean`, `${base}-number`, `${base}-record`, `${base}-string`, `${base}-tagged`]));
   return features.some((feature) => ids.has(feature));
 };
 const hasLoop = ({ features }: Claim) => features.includes("while") || features.includes("for");
@@ -738,7 +738,7 @@ function checkEvidence(
 }
 
 export const KINDS: readonly ObligationKind[] = [
-  "postcondition", "frame", "permission_return", "read_effect", "write_effect", "source_division", "contract_division", "source_exponent", "contract_exponent", "narrowing", "index_bounds", "record_escape", "contract_index", "contract_range",
+  "postcondition", "frame", "permission_return", "read_effect", "write_effect", "source_division", "contract_division", "source_exponent", "contract_exponent", "narrowing", "index_bounds", "record_escape", "contract_index", "contract_read_effect", "contract_range",
   "invariant_entry", "invariant_kept", "loop_permission_entry", "loop_permission_kept", "loop_frame_entry",
   "loop_frame_kept", "loop_index_entry", "loop_index_kept", "call_effect", "call_requires", "call_transfer", "declared_type", "declared_type_entry",
   "declared_type_kept", "element_frame", "element_return", "record_frame", "record_return", "translation_check",
@@ -872,7 +872,9 @@ function domainProblem({ profile, inputDomain }: Claim): string | null {
   const arrays = new Set<ArrayKind>();
   const sorted = (values: readonly string[] = []) => values.every((value, i) => i === 0 || values[i - 1]! < value);
   let arrayCount = 0;
-  const types = new Map<string, ValueType>();
+  const types = new Map<string, string>();
+  const recordArrays = inputDomain.some((parameter) => parameter.type === "array" && parameter.element === "record");
+  let recordShape: string | undefined;
   let records = 0;
   let count = 0;
   for (const parameter of inputDomain) {
@@ -885,6 +887,10 @@ function domainProblem({ profile, inputDomain }: Claim): string | null {
       }
       arrays.add(array);
       if (parameter.element !== "record") continue;
+      const shape = JSON.stringify(parameter.fields.map(({ name, type, literals, nullable }) =>
+        [name, domainType(type, literals, nullable)]).sort(([a], [b]) => a! < b! ? -1 : a! > b! ? 1 : 0));
+      if (recordShape !== undefined && recordShape !== shape) return "record array views have different modeled fields or types";
+      recordShape = shape;
     } else if (parameter.type !== "record") continue;
     if (profile !== "m3" && profile !== "m4" && profile !== "m5" && profile !== "m6") return "a target with a record parameter has profile m3, m4, m5 or m6";
     if (++records > MAX_RECORD_PARAMETERS) return `inputDomain has more than ${MAX_RECORD_PARAMETERS} record parameters`;
@@ -892,15 +898,17 @@ function domainProblem({ profile, inputDomain }: Claim): string | null {
     count += parameter.fields.length;
     if (count > MAX_RECORD_FIELDS) return `inputDomain has more than ${MAX_RECORD_FIELDS} fields of record parameters`;
     const names = new Set<string>();
-    for (const { name, type } of parameter.fields) {
+    for (const { name, type, literals, nullable } of parameter.fields) {
       if (names.has(name)) return `a record of inputDomain has the field ${name} twice`;
       names.add(name);
       // A name of more than 2,000 units has more than 1,000 characters, and is not spread into a list.
       if (name === "__proto__" || name.length > 2000 || (name.length > 1000 && [...name].length > 1000)) {
         return "a field name of inputDomain is __proto__ or longer than 1,000 characters";
       }
-      if ((types.get(name) ?? type) !== type) return `the field ${name} has two types in inputDomain`;
-      types.set(name, type);
+      const domain = recordArrays ? domainType(type, literals, nullable) : type;
+      if (recordArrays && (!sorted(literals) || !sorted(nullable))) return "a record field domain is not sorted";
+      if ((types.get(name) ?? domain) !== domain) return `the field ${name} has two types in inputDomain`;
+      types.set(name, domain);
     }
   }
   return null;
@@ -1179,7 +1187,7 @@ function traceProblem(result: TargetResult, targets: TargetResult[], scope: Rece
   if (!hasLoopOrCall(claim!)) return "a trace of a target without a loop and a call";
   if (backend!.decision === "success" || (scope === "targets" && status === "PROVED")) return "a trace after a proof that succeeded";
   const { input, first } = trace;
-  if (input && (checkInput(fromFile(input), claim!.inputDomain) !== null || isTooLarge(fromFile(input)))) {
+  if (input && (isTooLarge(fromFile(input)) || checkInput(fromFile(input), claim!.inputDomain) !== null)) {
     return "the input of the trace does not fit the parameters or is longer than 128 KiB";
   }
   if (!first) return null;
@@ -1355,7 +1363,7 @@ function checkTarget(result: TargetResult, index: number, receipt: Receipt, dige
     if (clauseId === undefined) continue;
     // A clause of an invariant has its two obligations and those of its divisions and powers.
     const known = kind === "invariant_entry" || kind === "invariant_kept" ? invariantClauses.has(clauseId)
-      : clauses.has(clauseId) || ((kind === "contract_division" || kind === "contract_exponent" || kind === "contract_index" || kind === "contract_range" || kind === "well_formed" || kind === "narrowing") && invariantClauses.has(clauseId));
+      : clauses.has(clauseId) || ((kind === "contract_division" || kind === "contract_exponent" || kind === "contract_index" || kind === "contract_read_effect" || kind === "contract_range" || kind === "well_formed" || kind === "narrowing") && invariantClauses.has(clauseId));
     if (!known) return "an obligation names an unknown clause";
   }
   const wrongAdded = addedProblem(result, receipt.schemaVersion, [...clauses, ...invariantClauses]);
@@ -1390,11 +1398,11 @@ function checkTarget(result: TargetResult, index: number, receipt: Receipt, dige
   }
   if (sharedPosition(obligations)) return "two obligations of one kind are at one place in the Viper program";
 
+  const witnesses = [nonVacuity?.witness, replay?.witness];
+  if (witnesses.some((witness) => witness && isTooLarge(fromFile(witness)))) return "a witness is longer than 128 KiB";
   const fits = (witness: FileInput) => checkInput(fromFile(witness), claim.inputDomain) === null;
   if (nonVacuity?.witness && !fits(nonVacuity.witness)) return "the nonVacuity witness does not fit the parameters";
   if (replay?.witness && !fits(replay.witness)) return "the replay witness does not fit the parameters";
-  const witnesses = [nonVacuity?.witness, replay?.witness];
-  if (witnesses.some((witness) => witness && isTooLarge(fromFile(witness)))) return "a witness is longer than 128 KiB";
   if (typeof replay?.clauseId === "string" && !ensures.includes(replay.clauseId)) return "replay names an unknown clause";
   const identity = replay?.executionIdentity;
   const wrongFiles = identity && filesProblem(identity.files, claim);

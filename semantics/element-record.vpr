@@ -1,0 +1,5 @@
+function js_record_readable(object: Ref, readable: Set[Ref]): Ref
+  requires object in readable
+{
+  object
+}

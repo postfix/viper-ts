@@ -303,6 +303,8 @@ interface Walk extends Pick<ExpressionContext, 'reject' | 'rejectType' | 'used' 
   /** Whether the gate of arrays is open. */
   arraysOpen: boolean;
   recordArraysOpen: boolean;
+  recordViews: Map<RecordType, Node>;
+  recordCalls: { element: RecordType; fields: Field[]; argument: Node }[];
   arrayKinds: Set<ArrayKind>;
   /** The array parameters and variables so far. */
   arrays: number;
@@ -915,6 +917,7 @@ function checkCall(walk: Walk, node: CallExpression, scope: Scope, depth: number
       }
       if (parameter.element !== 'record' || !isRecordArray(type)) continue;
       record = type.element;
+      walk.recordCalls.push({ element: record, fields: parameter.fields, argument });
       fields = new Map(parameter.fields.map((field) => [field.name, field]));
     } else {
       const wanted = parameter.type === 'record' ? parameter.type : staticType(parameter.type, parameter.nullable);
@@ -1206,6 +1209,7 @@ async function checkDeclarations(walk: Walk, node: Node, list: VariableDeclarati
     const local = variable.type && kindOf(variable.type);
     const array = local && isArray(local) ? local : undefined;
     if (isRecordArray(variable.type)) {
+      if (!walk.recordViews.has(variable.type.element)) walk.recordViews.set(variable.type.element, type ?? declaration);
       const recordFields = [...variable.type.element.members].filter(([, member]) => member.kind === 'value').map(([field]) => field);
       walk.localDomains.set((name as Identifier).pos, { type: 'record[]', recordFields });
     } else if (array && initializer && arrayLiteralOf(initializer)) {
@@ -1673,6 +1677,8 @@ export async function checkFunction(
     lengths: new Map(),
     arraysOpen: !!extensions.arrays,
     recordArraysOpen: !!extensions.recordArrays,
+    recordViews: new Map(),
+    recordCalls: [],
     arrayKinds: new Set(),
     arrays: 0,
     localDomains: new Map(),
@@ -1762,6 +1768,7 @@ export async function checkFunction(
       signature.push({ name: text, type: written, ...(literals && { literals }), ...(nullable && { nullable }),
         ...(length !== undefined && { length }) });
       const kind = kindOf(written);
+      if (isRecordArray(written) && !walk.recordViews.has(written.element)) walk.recordViews.set(written.element, type!);
       if (isArray(kind)) {
         checkArrayKind(walk, kind, type!);
         walk.arrays++;
@@ -1848,6 +1855,19 @@ export async function checkFunction(
     }
     return list;
   };
+  const shape = (fields: readonly Field[]) => JSON.stringify(fields.map(({ name, type, nullable, literals }) =>
+    [name, domainType(type, literals, nullable)]));
+  let recordShape: string | undefined;
+  for (const [element, at] of walk.recordViews) {
+    const found = shape(listOf(element).fields);
+    if (recordShape === undefined) recordShape = found;
+    else if (recordShape !== found) walk.rejectType(at, 'record array views must have the same modeled fields and field types');
+  }
+  for (const { element, fields, argument } of walk.recordCalls) {
+    if (shape(listOf(element).fields) !== shape(fields)) {
+      walk.rejectType(argument, 'record array arguments must have the same modeled fields and field types as the parameter');
+    }
+  }
   let count = 0;
   let length = 0;
   for (const { name, type } of signature) {
@@ -1881,7 +1901,10 @@ export async function checkFunction(
       if (!named.has(variable)) {
         named.add(variable);
         name.assigned = variable.assigned === true;
-        if (typeof name.type !== 'string') name.type = restricted(name.type);
+        if (isRecordArray(name.type)) {
+          const element = restricted(name.type.element);
+          name.type = { ...name.type, ...element, element };
+        } else if (typeof name.type !== 'string') name.type = restricted(name.type);
       }
       if (typeof name.type !== 'string' && (!name.parameter || name.assigned)) held++;
       return hidden ? { ...name, hidden: variable.at } : name;

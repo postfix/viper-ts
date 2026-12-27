@@ -213,6 +213,7 @@ function numberBinary(operator: string, x: number, y: number): number | boolean 
 
 // What the variables of an expression are, and what a body can do that a clause cannot.
 export interface Environment {
+  fieldAllowed?: (object: RecordObject, field: string) => boolean;
   element?: (read: Expression) => RecordObject | undefined;
   /** undefined: a bigint over the size limit. */
   variable(variable: Variable): Operand | undefined;
@@ -319,6 +320,7 @@ export function evaluate(expression: Expression, environment: Environment, work:
     case "element-field": {
       const object = (expression.kind === "field" ? environment.variable(expression.object) : value(expression.object)) as RecordObject | undefined;
       if (object === undefined) return undefined;
+      if (expression.kind === "element-field" && environment.fieldAllowed?.(object, expression.field) === false) return none("no-value");
       const read = object[expression.state].get(expression.field);
       // A clause may read only fields that the contract's effects name (D7), and every input and final heap has
       // those, so another one is a defect.
@@ -467,9 +469,11 @@ function causeOf(e: Expression, environment: Environment, work: Work): string | 
  * `ensures[0] is false for i = 3`, for a clause that is false because of a quantifier. Nothing when `work` runs out:
  * the reason is found by evaluating parts again, which can be much more work than the clause itself.
  */
-export function falseAt({ id, expression }: Clause, values: readonly Operand[], work: Work, result?: Concrete): string | undefined {
+export function falseAt(
+  { id, expression }: Clause, values: readonly Operand[], work: Work, result?: Concrete, fieldAllowed?: Environment["fieldAllowed"],
+): string | undefined {
   if (quantifiersOf(expression).length === 0) return undefined;
-  const environment = clauseEnvironment(values, result);
+  const environment = { ...clauseEnvironment(values, result), ...(fieldAllowed && { fieldAllowed }) };
   try {
     if (evaluate(expression, environment, work) !== false) return undefined;
     const cause = causeOf(expression, environment, work);
@@ -597,9 +601,12 @@ export function argumentsOf(input: Input, heap?: readonly (InputObject | HeapObj
 }
 
 // The value of one clause on the values of argumentsOf().
-export function clauseValue({ expression }: Clause, values: readonly Operand[], work: Work, result?: Concrete): Operand | undefined {
+export function clauseValue(
+  { expression }: Clause, values: readonly Operand[], work: Work, result?: Concrete, fieldAllowed?: Environment["fieldAllowed"],
+): Operand | undefined {
   work.charge(CLAUSE_WORK);
-  return evaluate(expression, clauseEnvironment(values, result), work);
+  const environment = clauseEnvironment(values, result);
+  return evaluate(expression, fieldAllowed ? { ...environment, fieldAllowed } : environment, work);
 }
 
 // Whether the input satisfies every requires clause. A clause without a value does not hold.

@@ -85,6 +85,7 @@ const QUANTIFIER_PRELUDE = readFileSync(new URL('../../semantics/quantifier.vpr'
 const MAX_ARRAY_LENGTH = 4294967295n;
 // The reads of an element in a clause, which need the index to be inside the array.
 const ELEMENT = readFileSync(new URL('../../semantics/element.vpr', import.meta.url), 'utf8');
+const RECORD_ELEMENT = readFileSync(new URL('../../semantics/element-record.vpr', import.meta.url), 'utf8');
 const TAGGED_ELEMENT = readFileSync(new URL('../../semantics/element-tagged.vpr', import.meta.url), 'utf8');
 // One file on a line, so that a new one is one new line.
 const HELPER_TEXTS = [
@@ -98,6 +99,7 @@ const HELPER_TEXTS = [
   BUILTINS,
   ELEMENT,
   TAGGED_ELEMENT,
+  RECORD_ELEMENT,
   QUANTIFIER_PRELUDE,
 ];
 const HELPERS = new Map([...HELPER_TEXTS.join('').matchAll(/^function (\w+)\([^]*?^}\n/gm)].map((found) => [found[1]!, found[0]]));
@@ -147,10 +149,10 @@ export function modelParameters(fn: FunctionIr): ModelParameter[] {
   return fn.parameters.map((parameter): ModelParameter => {
     const name = viperName(parameter);
     if (isArray(parameter.type)) {
-      const model = { name, type: parameter.type, length: lengthName(parameter.index),
-        ...(parameter.length !== undefined && { tupleLength: parameter.length }),
-        ...(parameter.type === 'record[]' && { slots: recordSlots(fn, parameter) }) };
-      return model;
+      const array = { name, length: lengthName(parameter.index),
+        ...(parameter.length !== undefined && { tupleLength: parameter.length }) };
+      if (parameter.type === 'record[]') return { ...array, type: parameter.type, slots: recordSlots(fn, parameter) };
+      return { ...array, type: parameter.type };
     }
     if (parameter.type !== 'record') return { name, type: parameter.type as ScalarType };
     const fields = (parameter.fields ?? []).map((field) => {
@@ -321,6 +323,7 @@ function unlessSame(fn: FunctionIr, effect: Effect, others: Effect[]): string {
 const lengthName = (parameter: number) => `e_len${parameter}`;
 
 type Element = Extract<Expression, { kind: 'element' }>;
+type ElementField = Extract<Expression, { kind: 'element-field' }>;
 
 // The index of an element as the source gives it: undefined for one that is not a constant, null for a constant
 // that is no index of an array.
@@ -468,6 +471,8 @@ class Writer {
   private readonly fields: string;
   private readonly boundNames = new Map<Variable, string>();
   private readonly boundSlots = new Map<Element, string>();
+  private readonly boundRecords = new Map<ElementField, string>();
+  private inBodyContract = false;
   private nextCheckedSlot = 0;
   private nextRecordCallCheck = 0;
   private quantifierDepth = 0;
@@ -713,7 +718,16 @@ class Writer {
       this.write(') in ');
       this.boundSlots.set(e, name);
     }
+    const fields = [...new Set(operands.filter((e): e is ElementField => e.kind === 'element-field'))];
+    for (const field of fields) {
+      const name = `js_checked_record_${this.nextCheckedSlot++}`;
+      this.write(`let ${name} == (`);
+      this.checkedRecord(field, clauseId);
+      this.write(') in ');
+      this.boundRecords.set(field, name);
+    }
     write();
+    for (const field of fields) this.boundRecords.delete(field);
     for (const e of elements) this.boundSlots.delete(e);
     this.write(')');
     return start + 1;
@@ -867,13 +881,15 @@ class Writer {
     this.usesBuiltins = true;
     this.helpers.add(helper!);
     this.helpers.add(`${helper}_tagged`);
-    const start = this.text.length;
-    this.write(`${helper}_tagged(`);
-    this.part(e.operand, true, e.operand.type, clauseId);
-    this.write(', ');
-    this.part(e.operand, false, e.operand.type, clauseId);
-    this.write(')');
-    return start;
+    return this.withElementSlots([e.operand], clauseId, () => {
+      const start = this.text.length;
+      this.write(`${helper}_tagged(`);
+      this.part(e.operand, true, e.operand.type, clauseId);
+      this.write(', ');
+      this.part(e.operand, false, e.operand.type, clauseId);
+      this.write(')');
+      return start;
+    });
   }
 
   private indexTerm(e: Expression, clauseId?: string): void {
@@ -992,16 +1008,32 @@ class Writer {
     return start;
   }
 
-  private clauseElementField(
-    e: Extract<Expression, { kind: 'element-field' }>, clauseId?: string, tag = false,
-  ): number {
+  private checkedRecord(e: ElementField, clauseId: string, entry = e.state === 'entry'): void {
+    this.helpers.add('js_record_readable');
+    const field = this.fieldName(e.field);
+    const readable = readableRecords(field);
+    const allowed = this.inBodyContract
+      ? `${readable} union (${allocationRecords} setminus ${recordObjects(field)})`
+      : readable;
+    if (entry) this.write('old(');
+    const start = this.text.length;
+    this.write('js_record_readable(');
+    const slot = this.boundSlots.get(e.object);
+    if (slot) this.write(`${slot}.${elementField(e.object.type)}`);
+    else this.clauseElement(e.state === 'entry' ? { ...e.object, state: 'current' } : e.object, clauseId);
+    this.write(`, ${allowed})`);
+    this.record({ kind: 'contract_read_effect', clauseId, sourceSpan: e.span, start, end: this.text.length });
+    if (entry) this.write(')');
+  }
+
+  private clauseElementField(e: ElementField, clauseId?: string, tag = false): number {
     if (clauseId === undefined) throw new TypeError('a field read without a check');
     const start = this.text.length;
     const field = this.fieldName(e.field);
     if (e.state === 'entry') this.write('old(');
-    const slot = this.boundSlots.get(e.object);
-    if (slot) this.write(`${slot}.${elementField(e.object.type)}`);
-    else this.clauseElement(e.state === 'entry' ? { ...e.object, state: 'current' } : e.object, clauseId);
+    const record = this.boundRecords.get(e);
+    if (record) this.write(record);
+    else this.checkedRecord(e, clauseId, false);
     this.write(`.${tag ? tagField(field) : field}`);
     if (e.state === 'entry') this.write(')');
     return start;
@@ -1251,9 +1283,12 @@ class Writer {
       const at = this.text.length;
       let facts: number | undefined;
       const start = this.quietly(() => {
+        this.inBodyContract = true;
         this.clauseFacts(put, clause.id);
         if (this.text.length > at) facts = at;
-        return this.expression(put, clause.id);
+        const atExpression = this.expression(put, clause.id);
+        this.inBodyContract = false;
+        return atExpression;
       });
       this.mark({ kind: 'call_requires', callee: { index, id: clause.id }, sourceSpan: span }, start, put, facts);
       if (quantifiersOf(put).length > 0) {
@@ -1400,7 +1435,7 @@ class Writer {
     }
   }
 
-  private automatic(line: Exclude<LoopLine, { kind: 'record-set' | 'record-member' }>, loop: Loop, indent: string): void {
+  private automatic(line: Exclude<LoopLine, { kind: 'record-set' | 'record-member' | 'record-element-read' }>, loop: Loop, indent: string): void {
     if (isElementLine(line)) {
       this.arrayLine(line, loop, indent);
       return;
@@ -1462,16 +1497,21 @@ class Writer {
         const objects = recordObjects(field);
         const grown = grownRecords(field);
         this.line('loop_frame', loop.span, `${objects} subset ${grown}`, 0, indent);
+        if (!line.written) this.line('loop_frame', loop.span, `old[l_loop${loop.index}](${grown}) subset ${grown}`, 0, indent);
         const writers = line.written ? this.recordWriters(line.field, 'o') : [];
         const unchanged = writers.length > 0 ? ` && !(${writers.join(' || ')})` : '';
+        const frame = line.written ? objects : `old[l_loop${loop.index}](${grown})`;
         for (const cell of this.parts(line.field)) {
           this.line('loop_permission', loop.span,
             `forall o: Ref :: {o.${cell}} o in ${grown} ==> acc(o.${cell})`, 0, indent);
           this.line('loop_frame', loop.span,
-            `forall o: Ref :: {o.${cell}} o in ${objects}${unchanged} ==> o.${cell} == old[l_loop${loop.index}](o.${cell})`, 0, indent);
+            `forall o: Ref :: {o.${cell}} o in ${frame}${unchanged} ==> o.${cell} == old[l_loop${loop.index}](o.${cell})`, 0, indent);
         }
         const domain = recordFieldDomain(this, line.field, grown);
         if (domain) this.line('declared_type', loop.span, domain, 0, indent);
+      } else if (line.kind === 'record-element-read') {
+        const { roots, made } = this.elementAccess(line.array, 'read');
+        this.line('loop_frame', loop.span, `(${[...roots, `(${made})`].join(' || ')})`, 1, indent);
       } else if (line.kind === 'record-member') {
         const name = viperName(line.variable);
         this.line('loop_frame', loop.span, `${name} != null`, 0, indent);
@@ -1509,6 +1549,7 @@ class Writer {
       this.line('loop_index', loop.span, this.counters!.neverNegative(variable) ? `js_ix_rep(${name})` : `(js_ix_rep(${name}) || ${below})`,
         this.counters!.neverNegative(variable) ? 0 : 1, indent);
     }
+    this.inBodyContract = true;
     for (const clause of loop.invariants) {
       this.from(clause.span, 'invariant', 'contract', clause.id);
       this.write(`\n${inner}invariant `);
@@ -1529,6 +1570,7 @@ class Writer {
       }
       this.clause(clause, at);
     }
+    this.inBodyContract = false;
     this.from(loop.span, 'loop-structure');
     this.write(`\n${indent}{\n`);
     this.statements(loop.test, inner);
@@ -1929,6 +1971,7 @@ class Writer {
         : BUILTINS.includes(text) ? 'semantics/builtins.vpr'
         : ELEMENT.includes(text) ? 'semantics/element.vpr'
         : TAGGED_ELEMENT.includes(text) ? 'semantics/element-tagged.vpr'
+        : RECORD_ELEMENT.includes(text) ? 'semantics/element-record.vpr'
         : text === QUANTIFIER_PRELUDE ? 'semantics/quantifier.vpr' : 'semantics/bigint.vpr');
     }
     const declared = [...this.target.fields.flatMap(({ name }) => this.parts(name)), ...elementTypesOf(this.target).flatMap(elementFields)];

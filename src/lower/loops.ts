@@ -23,6 +23,7 @@ export type LoopLine =
   | { kind: 'distinct'; variable: Variable; others: Variable[] }
   | { kind: 'record-set'; field: string; written: boolean }
   | { kind: 'record-member'; variable: Variable }
+  | { kind: 'record-element-read'; array: Variable }
   // Of the elements of a type that the loop reads: the permission of their locations, and that they keep their values.
   | ElementLine;
 
@@ -291,8 +292,14 @@ function mayHoldParameter(fn: FunctionIr): Set<Variable> {
 }
 
 // The fields that the clauses read of a local or of an assigned parameter, each once.
-function clauseReads(loop: Loop): Map<string, Set<Variable>> {
+function clauseReads(loop: Loop) {
   const reads = new Map<string, Set<Variable>>();
+  const elementReads = new Set<Variable>();
+  const elementRead = ({ array }: Extract<Expression, { kind: 'element' }>) => {
+    if (array.type === 'record[]' && array.kind === 'variable' && array.variable.kind !== 'parameter') {
+      elementReads.add(array.variable);
+    }
+  };
   function expression(e: Expression): void {
     switch (e.kind) {
       case 'literal':
@@ -302,7 +309,7 @@ function clauseReads(loop: Loop): Map<string, Set<Variable>> {
       case 'length':
       case 'array-length':
       case 'narrow': return expression(e.operand);
-      case 'element': return [e.array, e.index].forEach(expression);
+      case 'element': elementRead(e); return [e.array, e.index].forEach(expression);
       case 'binary': return [e.left, e.right].forEach(expression);
       case 'conditional': return [e.condition, e.whenTrue, e.whenFalse].forEach(expression);
       case 'quantifier': return [...e.ranges.flatMap(({ start, end }) => [start, end]), e.body].forEach(expression);
@@ -316,7 +323,7 @@ function clauseReads(loop: Loop): Map<string, Set<Variable>> {
     }
   }
   for (const clause of loop.invariants) expression(clause.expression);
-  return reads;
+  return { reads, elementReads };
 }
 
 // Every node below `root` that `found` takes.
@@ -558,7 +565,7 @@ function* elementLines(fn: FunctionIr, loop: Loop, recordSets: boolean): Generat
 export function* loopLines(fn: FunctionIr, loop: Loop, recordSets = false): Generator<LoopLine> {
   const { touched, writers, assigned, narrow } = useOf(fn, loop);
   const records = fn.parameters.filter((parameter) => parameter.type === 'record');
-  const reads = clauseReads(loop);
+  const { reads, elementReads } = clauseReads(loop);
   if (recordSets) {
     for (const { name: field } of fn.fields) {
       yield { kind: 'record-set', field, written: writers.has(field) };
@@ -623,6 +630,7 @@ export function* loopLines(fn: FunctionIr, loop: Loop, recordSets = false): Gene
     yield { kind: 'domain', variable, ...(literals && { literals }), ...(nullable && { nullable }) };
   }
   yield* elementLines(fn, loop, recordSets);
+  for (const array of elementReads) yield { kind: 'record-element-read', array };
   for (const { name: field, literals, nullable } of fn.fields) {
     if (!(literals || nullable) || !touched.has(field)) continue;
     for (const effect of fn.effects) {

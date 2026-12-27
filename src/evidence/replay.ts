@@ -13,7 +13,7 @@ import {
 import { statementOf, type FunctionNode } from "../frontend/functions.ts";
 import { serverFS, type FileSystemCallbacks } from "typescript/fs";
 import { clientOptions, type CompilerStart } from "../confine.ts";
-import { argumentsOf, clauseValue, falseAt, isDivisionByZero, isNegativeExponent, OutOfWork, resultOf, Work } from "../evaluate.ts";
+import { inputValues, clauseValue, falseAt, isDivisionByZero, isNegativeExponent, OutOfWork, resultOf, type RecordObject, Work } from "../evaluate.ts";
 import { PADDING } from "../frontend/precheck.ts";
 import { watched, type ProjectTarget } from "../frontend/project.ts";
 import { sha256 } from "../hash.ts";
@@ -311,7 +311,7 @@ async function inputsOf(
 ): Promise<{ inputs: Input[]; notes: string[]; unchecked: boolean }> {
   const suggested = counterexamples.flatMap((counterexample) => {
     const input = readCounterexample(counterexample, model);
-    return input !== null && (!inputDomain || checkInput(input, inputDomain) === null) ? [input] : [];
+    return input !== null && !isTooLarge(input) && (!inputDomain || checkInput(input, inputDomain) === null) ? [input] : [];
   });
   // By the hash of each input, the work that checking it took.
   const seen = new Map<string, number>();
@@ -408,14 +408,12 @@ function completeEffects(fn: FunctionIr, input: Input, { heap, accesses, agree }
 
 // The first access that no effect allows. Both modes include reading, and `length` of an array needs none.
 // Arguments that are one object share the effects on it, so a write through an alias of a writer is allowed.
-function undeclared(fn: FunctionIr, input: Input, accesses: NonNullable<Effects["accesses"]>): Access | undefined {
-  const effects = [
+function permitted(fn: FunctionIr, input: Input): (access: Access) => boolean {
+  return allowedAccess(input, [
     ...fn.effects,
     ...(fn.elementEffects ?? []).map((effect) => ({ ...effect, elements: true as const })),
     ...(fn.elementFieldEffects ?? []).map((effect) => ({ ...effect, elements: true as const })),
-  ];
-  const allowed = allowedAccess(input, effects);
-  return (accesses as Access[]).find((access) => !allowed(access));
+  ]);
 }
 
 // The work for the judging of one result. Each result has its own, so that what is said of it does not depend
@@ -450,18 +448,22 @@ async function judge(fn: FunctionIr, input: Input, outcome: Outcome, work: Work,
     return isDivisionByZero(outcome.threw) ? { violates: "division-by-zero" } : undefined;
   }
   const { returned } = outcome;
+  const allowed = permitted(fn, input);
   // Clause by clause, each after a turn of the event loop, as in the search. Past the limit of work the clauses
   // say nothing, but an access that the effects do not allow is still one.
   let pastLimit: true | undefined;
   if (fn.ensures.length > 0) {
     try {
-      const values = argumentsOf(input, outcome.heap ?? [], work);
+      const { args: values, objects } = inputValues(input, outcome.heap ?? [], work);
+      const ids = new Map([...objects].map(([id, object]) => [object, id]));
+      const fieldAllowed = (object: RecordObject, field: string) =>
+        allowed({ operation: "read", object: ids.get(object)!, field });
       const result = resultOf(returned as Value);
       for (const clause of fn.ensures) {
         await setImmediate();
-        if (clauseValue(clause, values, work, result) !== false) continue;
+        if (clauseValue(clause, values, work, result, fieldAllowed) !== false) continue;
         // With a budget of its own: finding why can take much more work than the clause did.
-        const at = explain ? falseAt(clause, values, new Work(), result) : undefined;
+        const at = explain ? falseAt(clause, values, new Work(), result, fieldAllowed) : undefined;
         return { violates: clause.id, ...(at && { falseAt: at }) };
       }
     } catch (error) {
@@ -469,7 +471,7 @@ async function judge(fn: FunctionIr, input: Input, outcome: Outcome, work: Work,
       pastLimit = true;
     }
   }
-  const effect = undeclared(fn, input, outcome.accesses ?? []);
+  const effect = (outcome.accesses as Access[] | undefined)?.find((access) => !allowed(access));
   const limited = pastLimit && { pastLimit };
   return effect ? { violates: "undeclared-access", effect, ...limited } : { violates: null, ...limited };
 }

@@ -639,7 +639,7 @@ function resolvedContract(ir: FunctionIr, claim: Claim, file: string, symbol: st
   const read = new Map([...ir.requires, ...ir.ensures, ...invariantsOf(ir.body)].map((clause) => [clause.id, clause]));
   const assigned = new Set(ir.locals.flatMap(({ kind, index }) => (kind === "copy" ? [index] : [])));
   const resolved = ({ id, text }: { id: string; text: string }) => resolvedClause(read.get(id)!, text, assigned);
-  const effectSpans = new Map([...ir.effects, ...ir.elementEffects ?? []].map(({ id, span }) => [id, span]));
+  const effectSpans = new Map([...ir.effects, ...ir.elementEffects ?? [], ...ir.elementFieldEffects ?? []].map(({ id, span }) => [id, span]));
   return {
     schemaVersion: 1,
     target: { file, symbol },
@@ -695,7 +695,8 @@ function dividing(e: Expression, clauseId?: string, held?: Expression): Division
     case "literal":
     case "variable":
     case "field": return [];
-    case "element-field": return all(e.object);
+    case "element-field": return [...all(e.object), ...(clauseId === undefined ? [] :
+      [{ kind: "contract_read_effect" as const, clauseId, sourceSpan: e.span }])];
     case "unary":
     case "wrap":
     case "array-length":

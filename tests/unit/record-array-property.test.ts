@@ -47,3 +47,12 @@ test('a clause that reads an element field requires its field-specific effect', 
   { parameters: found.parameters, returnType: 'boolean' }, await parseClauses(requires, DIRECT));
   assert.deepEqual(withEffect.rejections, []);
 });
+
+test('record arrays with overlapping values require one modeled field representation', async (t) => {
+  const found = await checked(t, `
+    export function f(a: [{ x: bigint }], b: [{ x: bigint; y: bigint }]): bigint {
+      return a[0].x + b[0].y;
+    }`, {}, {}, open);
+  assert.equal(found.reasonCode, 'UNSUPPORTED_TYPE');
+  assert.ok(found.rejections.some(({ message }) => /record array views must have the same modeled fields/.test(message)));
+});

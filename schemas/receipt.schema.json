@@ -485,7 +485,7 @@
       "required": ["id", "kind", "sourceSpan", "silverSpan", "state", "origin", "sourceSha256"],
       "properties": {
         "id": { "type": "string" },
-        "kind": { "enum": ["postcondition", "frame", "permission_return", "read_effect", "write_effect", "source_division", "contract_division", "source_exponent", "contract_exponent", "narrowing", "index_bounds", "record_escape", "contract_index", "contract_range", "invariant_entry", "invariant_kept", "loop_permission_entry", "loop_permission_kept", "loop_frame_entry", "loop_frame_kept", "loop_index_entry", "loop_index_kept", "call_effect", "call_requires", "call_transfer", "declared_type", "declared_type_entry", "declared_type_kept", "element_frame", "element_return", "record_frame", "record_return", "translation_check", "well_formed", "precondition_admission", "closure_member", "closure_callee"] },
+        "kind": { "enum": ["postcondition", "frame", "permission_return", "read_effect", "write_effect", "source_division", "contract_division", "source_exponent", "contract_exponent", "narrowing", "index_bounds", "record_escape", "contract_index", "contract_read_effect", "contract_range", "invariant_entry", "invariant_kept", "loop_permission_entry", "loop_permission_kept", "loop_frame_entry", "loop_frame_kept", "loop_index_entry", "loop_index_kept", "call_effect", "call_requires", "call_transfer", "declared_type", "declared_type_entry", "declared_type_kept", "element_frame", "element_return", "record_frame", "record_return", "translation_check", "well_formed", "precondition_admission", "closure_member", "closure_callee"] },
         "clauseId": { "type": "string" },
         "callee": {
           "type": "object",
@@ -753,7 +753,7 @@
       "required": ["kind", "state"],
       "properties": { "state": { "const": "REJECTED" } },
       "anyOf": [
-        { "type": "object", "properties": { "kind": { "enum": ["contract_division", "contract_exponent", "contract_index", "contract_range", "well_formed"] } } },
+        { "type": "object", "properties": { "kind": { "enum": ["contract_division", "contract_exponent", "contract_index", "contract_read_effect", "contract_range", "well_formed"] } } },
         { "type": "object", "required": ["clauseId"], "properties": { "kind": { "const": "narrowing" } } }
       ]
     },
