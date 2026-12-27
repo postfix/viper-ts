@@ -39,7 +39,7 @@ export type ElementLine =
   | { kind: 'element-apart'; variable: Variable }
   // Of an array variable that the loop reads: its locations are among those of the method (`within`). Of one that
   // it also assigns, that it is an array, how long it can be, and that the effects still allow the read.
-  | { kind: 'array-reference' | 'array-bound' | 'array-length' | 'array-within'; variable: Variable }
+  | { kind: 'array-reference' | 'array-bound' | 'array-length' | 'array-within' | 'array-domain'; variable: Variable }
   | { kind: 'array-access'; variable: Variable; write: boolean };
 
 export const isElementLine = (line: LoopLine): line is ElementLine => /^(element|array)-/.test(line.kind);
@@ -502,6 +502,13 @@ function* elementLines(fn: FunctionIr, loop: Loop): Generator<LoopLine> {
     if (!located.has(elementOf(variable.type as ArrayKind))) continue;
     yield { kind: 'array-within', variable };
     if (inside.has(variable)) yield { kind: 'array-access', variable, write: writes.has(variable) };
+  }
+  // A named array and an entry root may be the same object. Keep the domain for both where a loop
+  // carries their element permissions, even when a write uses another name.
+  for (const variable of new Set([...arrays, ...fn.parameters])) {
+    if (variable.literals && isArray(variable.type) && types.has(elementOf(variable.type))) {
+      yield { kind: 'array-domain', variable };
+    }
   }
   for (const type of sorted) {
     if (unnamed.has(type)) {

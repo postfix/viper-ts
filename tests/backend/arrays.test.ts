@@ -386,3 +386,23 @@ export function bad(a: [string]): string { a[0] = "z"; return a[0]; }
   for (const fn of programs) fn.parameters[0]!.literals = ['0078', '0079'];
   assert.deepEqual(await rejected('literal-domain-write', programs, 'kind'), ['m_bad declared_type']);
 });
+
+test('a loop preserves an array element domain on every iteration', LIMIT, async () => {
+  const programs = await lowerControl(`
+export function good(a: [string], once: boolean): string {
+  let go = once;
+  while (go) { a[0] = "y"; go = false; }
+  return a[0];
+}
+export function bad(a: [string], once: boolean): string {
+  let go = once;
+  while (go) { a[0] = "z"; go = false; }
+  return a[0];
+}
+`, [
+    { symbol: 'good', effects: ['w a.[]'], invariants: [['true']] },
+    { symbol: 'bad', effects: ['w a.[]'], invariants: [['true']] },
+  ]);
+  for (const fn of programs) fn.parameters[0]!.literals = ['0078', '0079'];
+  assert.deepEqual(await rejected('literal-domain-loop', programs, 'kind'), ['m_bad declared_type_kept']);
+});

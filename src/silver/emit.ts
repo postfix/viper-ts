@@ -1156,6 +1156,8 @@ class Writer {
       this.line('loop_frame', span,
         `forall k: Int :: {js_slot(${name}, k)} 0 <= k && k < ${length} ==> js_slot(${name}, k) in ${this.set(typeOfElements(line.variable.type))}`,
         0, indent);
+    } else if (line.kind === 'array-domain') {
+      this.line('declared_type', span, this.elementDomainOf(line.variable), 1, indent);
     } else {
       const { roots, made } = this.elementAccess(line.variable, 'write' in line && line.write ? 'write' : 'read');
       const condition = roots.length === 0 ? made : [...roots, `(${made})`].join(' || ');
