@@ -311,7 +311,9 @@ async function inputsOf(
 ): Promise<{ inputs: Input[]; notes: string[]; unchecked: boolean }> {
   const suggested = counterexamples.flatMap((counterexample) => {
     const input = readCounterexample(counterexample, model);
-    return input !== null && !isTooLarge(input) && (!inputDomain || checkInput(input, inputDomain) === null) ? [input] : [];
+    if (input === null) return [];
+    // The replay loop reports oversized inputs without inspecting their domain.
+    return !inputDomain || isTooLarge(input) || checkInput(input, inputDomain) === null ? [input] : [];
   });
   // By the hash of each input, the work that checking it took.
   const seen = new Map<string, number>();
