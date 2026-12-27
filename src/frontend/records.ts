@@ -365,7 +365,13 @@ export function modeledFields<At>(
   };
 }
 
-export interface ArrayType { element: ValueType; /** Of a tuple. */ length?: number }
+export interface ArrayType {
+  element: ValueType;
+  literals?: readonly string[];
+  nullable?: readonly Nullish[];
+  /** Of a tuple. */
+  length?: number;
+}
 
 /**
  * What a followed array or tuple type gives (M6 design "Types"), or why it is refused. `isLibrary` says whether
@@ -387,7 +393,7 @@ export async function readArrayType(
     elements = [node.kind === SyntaxKind.ArrayType ? (node as ArrayTypeNode).elementType : (node as TypeReferenceNode).typeArguments![0]!];
   }
   const TUPLE = 'a tuple needs one or more members of one type, none optional, a rest member or named';
-  let element: ValueType | undefined;
+  let element: Extract<Followed, { kind: 'value' }> | undefined;
   for (const part of elements) {
     if (part.kind === SyntaxKind.OptionalType || part.kind === SyntaxKind.RestType || part.kind === SyntaxKind.NamedTupleMember) {
       return { cause: TUPLE };
@@ -397,9 +403,11 @@ export async function readArrayType(
     if (found?.kind === 'members') return { cause: 'an array of records is not supported' };
     if (found?.kind === 'array') return { cause: 'an array of arrays is not supported' };
     if (found?.kind !== 'value') return { cause: found?.cause ?? 'the elements must be bigint, boolean, number or string' };
-    if (found.nullable || found.literals) return { cause: 'an array of a nullable type or of a literal union is not supported' };
-    if (element !== undefined && element !== found.type) return { cause: TUPLE };
-    element = found.type;
+    if (element !== undefined && domainType(element.type, element.literals, element.nullable) !==
+        domainType(found.type, found.literals, found.nullable)) return { cause: TUPLE };
+    element = found;
   }
-  return element === undefined ? { cause: TUPLE } : { element, ...(length !== undefined && { length }) };
+  if (element === undefined) return { cause: TUPLE };
+  const { type, literals, nullable } = element;
+  return { element: type, ...(literals && { literals }), ...(nullable && { nullable }), ...(length !== undefined && { length }) };
 }

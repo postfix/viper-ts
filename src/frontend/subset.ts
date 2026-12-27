@@ -1529,6 +1529,10 @@ export async function checkFunction(
         }
         const found = await readArrayType(end, checker, known, readable, target.isLibrary ?? (async () => false));
         if ('element' in found) {
+          if (found.nullable || found.literals) {
+            refuseType(node, { cause: 'an array of a nullable type or of a literal union is not supported' });
+            return undefined;
+          }
           if (found.length !== undefined) walk.lengths.set(node, found.length);
           return `${found.element}[]`;
         }
