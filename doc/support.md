@@ -4,7 +4,7 @@ Viper-TS verifies TypeScript functions against contracts you write. A proof cove
 
 To install it, see [README.md](../README.md) and [toolchain.md](toolchain.md). It runs on Linux x64 only.
 
-There are twenty capabilities: `scalar.bool`, `scalar.bigint`, `scalar.number`, `scalar.string`, `scalar.tagged`, `heap.record`, `control.loop`, `call.closed`, `function.inferred-result`, `scalar.math`, `module.constant`, `function.value`, `scalar.number-bits`, `scalar.number-shift`, `scalar.bigint-bits`, `scalar.number-remainder`, `scalar.bigint-power`, `scalar.builtins`, `heap.array` and `contract.quantifier`. A capability opens when each of its rules is qualified. All twenty gates are open for the pinned toolchain. [The qualification record](../semantics/qualification.json) gives the evidence for each gate.
+There are twenty-one capabilities: `scalar.bool`, `scalar.bigint`, `scalar.number`, `scalar.string`, `scalar.tagged`, `heap.record`, `control.loop`, `call.closed`, `function.inferred-result`, `scalar.math`, `module.constant`, `function.value`, `scalar.number-bits`, `scalar.number-shift`, `scalar.bigint-bits`, `scalar.number-remainder`, `scalar.bigint-power`, `scalar.builtins`, `heap.array`, `heap.array.tagged` and `contract.quantifier`. A capability opens when each of its rules is qualified. `heap.array.tagged` is closed in this version. [The qualification record](../semantics/qualification.json) gives the evidence for each gate.
 
 ## Example
 

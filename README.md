@@ -153,8 +153,10 @@ The [qualification record](semantics/qualification.json) identifies the pinned t
 - [x] Qualify native binary64 arithmetic/comparison against JavaScript behavior; no uninterpreted float approximation.
 - [x] Implement reference-identity heap records, aliasing and permission/effect checking.
 - [x] Add loop invariants and verified modular calls using selected Gobra construction patterns.
-- [ ] Freeze an independently reviewed, source-connected qualification corpus and publish a reproducibility report.
+- [x] Freeze an independently reviewed, source-connected qualification corpus and publish a [reproducibility report](corpus/report.json).
 - [x] Extend qualified support to UTF-16 strings, tagged unions and fixed-length dense scalar arrays with indexed permissions and bounded contract quantifiers.
+
+`heap.array.tagged` is closed in this version.
 
 ## Development specification
 

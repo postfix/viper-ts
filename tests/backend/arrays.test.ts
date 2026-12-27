@@ -471,3 +471,44 @@ export function bad(a: [bigint | null]): bigint { a[0]! += 1n; return a[0]!; }
   ], { taggedArrays: true });
   assert.deepEqual(await rejected('nullable-element-update', programs, 'kind'), ['m_bad narrowing']);
 });
+
+test('tagged array rules agree with Node and reject a wrong element translation', LIMIT, async () => {
+  const source = `
+export function reads(a: [bigint | null]): bigint | null { return a[0]; }
+export function writes(a: [bigint | null], x: bigint | null): bigint | null { a[0] = x; return a[0]; }
+export function allocation(): bigint | null { const a: (bigint | null)[] = [null]; return a[0]!; }
+export function literals(a: ["x" | "y"]): string { return a[0]; }
+`;
+  const names = ['reads', 'writes', 'allocation', 'literals'];
+  const javascript = stripTypeScriptTypes(source).replace(/\bexport /g, '');
+  const [reads, writes, allocation, literals] = new Function(`${javascript}\nreturn [${names.join(', ')}];`)() as
+    ((...args: unknown[]) => unknown)[];
+  assert.equal(reads!([null]), null);
+  assert.equal(reads!([5n]), 5n);
+  const written = [5n];
+  assert.equal(writes!(written, null), null);
+  assert.deepEqual(written, [null]);
+  assert.equal(allocation!(), null);
+  assert.equal(literals!(['x']), 'x');
+  const programs = await lower(source, [
+    { symbol: 'reads', requires: ['a[0] === null'], ensures: ['result === null'], effects: ['r a.[]'] },
+    { symbol: 'writes', requires: ['x === null'], ensures: ['result === null'], effects: ['w a.[]'] },
+    { symbol: 'allocation', ensures: ['result === null'] },
+    { symbol: 'literals', requires: ['a[0] === "x"'], ensures: ['result === "x"'], effects: ['r a.[]'] },
+  ], { taggedArrays: true });
+  assert.deepEqual(await rejected('tagged-array-node', programs), []);
+  const wrong = {
+    reads: [/^(  t\d+_t := )js_slot\([^\n]+\.js_el_tag_bigint$/m, '0'],
+    writes: [/^(  js_slot\([^\n]+\.js_el_tag_bigint := )v\d+_x_t$/m, '0'],
+    allocation: [/^(  js_slot\([^\n]+\.js_el_tag_bigint := )1$/m, '0'],
+    literals: [/^(  t\d+ := )js_slot\([^\n]+\.js_el_string$/m, 'js_str_empty()'],
+  } as const;
+  const edit = (method: string, fn: FunctionIr) => {
+    const [pattern, replacement] = wrong[fn.name as keyof typeof wrong];
+    const changed = method.replace(pattern, (_, prefix: string) => prefix + replacement);
+    assert.notEqual(changed, method, fn.name);
+    return changed;
+  };
+  assert.deepEqual((await rejected('tagged-array-changed', programs, 'kind', edit)).sort(),
+    names.map((name) => `m_${name} postcondition`).sort());
+});
