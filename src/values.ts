@@ -17,9 +17,13 @@ export type Nullable = `${ValueType}?`;
 export type ScalarType = ValueType | Nullable | 'nullish';
 
 /** The static type of an array, by that of its elements (doc/viper-ts-m6-design.md). */
-export type ArrayKind = `${ValueType}[]`;
+export type ArrayKind = `${ValueType}[]` | `string:${string}[]`;
 export const isArray = (type: string): type is ArrayKind => type.endsWith('[]');
-export const elementOf = (type: ArrayKind) => type.slice(0, -2) as ValueType;
+export const elementOf = (type: ArrayKind): ValueType => type.startsWith('string:') ? 'string' : type.slice(0, -2) as ValueType;
+export const arrayOf = (element: ValueType, literals?: readonly string[]): ArrayKind =>
+  element === 'string' && literals ? `string:${literals.join()}[]` : `${element}[]`;
+export const elementLiteralsOf = (type: ArrayKind): string[] | undefined =>
+  type.startsWith('string:') ? type.slice('string:'.length, -2).split(',') : undefined;
 
 export const isNullish = (type: string): type is Nullish => type === 'null' || type === 'undefined';
 export const isTagged = (type: string): boolean => type === 'nullish' || type.endsWith('?');

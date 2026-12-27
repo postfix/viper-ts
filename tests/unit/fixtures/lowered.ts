@@ -7,7 +7,7 @@ import type { Identifier, Node } from 'typescript/ast';
 import { checkClauses, namedConstants, parseClauses, type Clause, type TargetContract } from '../../../src/frontend/contracts.ts';
 import { checkEffects } from '../../../src/frontend/effects.ts';
 import { openProject } from '../../../src/frontend/project.ts';
-import { checkFunction } from '../../../src/frontend/subset.ts';
+import { checkFunction, type Extensions } from '../../../src/frontend/subset.ts';
 import type { FunctionIr } from '../../../src/lower/ir.ts';
 import { lowerFunction } from '../../../src/lower/lower.ts';
 import { assertRules } from '../helpers/ir-rules.ts';
@@ -23,8 +23,8 @@ export const clauseSpan = (symbol: string, id: string) => {
 };
 
 /** Each example must be accepted by the subset and clause checks. One compiler start for all of them. */
-export async function lower(source: string, examples: Example[]): Promise<FunctionIr[]> {
-  return (await run(source, examples, true)) as FunctionIr[];
+export async function lower(source: string, examples: Example[], extensions: Extensions = {}): Promise<FunctionIr[]> {
+  return (await run(source, examples, true, undefined, extensions)) as FunctionIr[];
 }
 
 /**
@@ -38,7 +38,7 @@ export async function lowerUnchecked(source: string, examples: Example[], edit?:
 }
 
 async function run(
-  source: string, examples: Example[], checked: boolean, edit?: (fn: Node) => void,
+  source: string, examples: Example[], checked: boolean, edit?: (fn: Node) => void, extensions: Extensions = {},
 ): Promise<(FunctionIr | string)[]> {
   const contracts = examples.map(({ symbol, requires = [], ensures = [], effects = [] }): TargetContract => {
     const clauses = (list: string, texts: string[]): Clause[] =>
@@ -75,7 +75,7 @@ async function run(
           const file = target.node.getSourceFile();
           const { readable, printsSeparatedLiterals, isLibrary, constants } = target;
           const check = await checkFunction(file, target.node, target.checker, contract, { readable, printsSeparatedLiterals, isLibrary, constants, runsAsScript: false, runsAsCommonJs: async () => false, packageOf: () => undefined },
-            new Map(), { inferResult: true, constants: true, arrays: true });
+            new Map(), { inferResult: true, constants: true, arrays: true, ...extensions });
           assert.deepEqual(check.rejections, [], contract.symbol);
           const returnType = check.returnType!;
           assert.deepEqual(checkEffects(contract, check.parameters, check.records), [], contract.symbol);

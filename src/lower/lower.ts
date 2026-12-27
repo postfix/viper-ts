@@ -3,7 +3,7 @@
 // What it throws is a TypeError: analyze() passes that on as a fault of this program, while another
 // error would count as a failure of the compiler.
 import { isGlobalUndefined } from '../frontend/global-undefined.ts';
-import { baseOf, isArray, elementOf, isTagged, type Nullable, type Nullish, type ScalarType } from '../values.ts';
+import { arrayOf, baseOf, isArray, elementOf, isTagged, type Nullable, type Nullish, type ScalarType } from '../values.ts';
 import {
   NodeFlags, SyntaxKind, tokenToString, type ArrayLiteralExpression, type BigIntLiteral, type BinaryExpression, type Block, type CallExpression,
   type ConditionalExpression, type Expression as Expression_, type ExpressionStatement, type FunctionExpression, type ForStatement, type Identifier, type IfStatement, type Node,
@@ -42,9 +42,12 @@ export const { rules } = { rules: [...RULES] };
 export function ruleFor(
   syntax: string | null, operandTypes: readonly Type[], resultType?: Type,
 ): { rule: Rule; signature: Signature } | undefined {
+  const arrays = new Set(operandTypes.filter(isArray));
+  if (arrays.size > 1) return undefined;
+  const kinds = operandTypes.map((type) => isArray(type) ? arrayOf(elementOf(type)) : type);
   const found = rules.flatMap((rule) => (rule.syntax !== syntax ? [] : rule.signatures
     .filter(({ operands, result }) => operands.length === operandTypes.length &&
-      operands.every((type, i) => type === operandTypes[i]) && (resultType === undefined ? operands.length > 0 : result === resultType))
+      operands.every((type, i) => type === kinds[i]) && (resultType === undefined ? operands.length > 0 : result === resultType))
     .map((signature) => ({ rule, signature }))));
   // Without the result, rules that differ only in it select none.
   return found.length === 1 ? found[0] : undefined;
@@ -61,7 +64,7 @@ function typeOfRule(syntax: string | null, operands: Expression[]): Type {
   const types = operands.map((operand) => operand.type);
   const found = ruleFor(syntax, types);
   if (!found) throw new TypeError(`no rule for ${syntax ?? 'conditional'} on ${types.join(' and ')}`);
-  return found.signature.result;
+  return isArray(found.signature.result) ? types[1]! : found.signature.result;
 }
 
 // `e` as a value of `to`: a base value is wrapped, and `null` and `undefined` take the type.
@@ -409,7 +412,8 @@ export async function lowerFunction(
     const variable = { kind: 'parameter' as const, index, name: parameter.name };
     if (parameter.type === 'record') return { ...variable, type: parameter.type, fields: parameter.fields.map(({ name }) => name) };
     if (parameter.type === 'array') {
-      return { ...variable, type: `${parameter.element}[]` as const, ...(parameter.length !== undefined && { length: parameter.length }) };
+      const { element, literals, length } = parameter;
+      return { ...variable, type: arrayOf(element, literals), ...(literals && { literals }), ...(length !== undefined && { length }) };
     }
     const { type, nullable, literals } = parameter;
     return { ...variable, type: staticType(type, nullable), ...(nullable && { nullable }), ...(literals && { literals }) };
@@ -603,7 +607,7 @@ export async function lowerFunction(
     if (element === undefined) throw new TypeError('cannot lower an array literal without a type');
     const elements = values.map((value) => coerce(value, element));
     if (elements.some((value) => value.type !== element)) throw new TypeError('cannot lower an array literal of two types');
-    return { kind: 'array-literal', type: `${element}[]`, elements, span: position(node) };
+    return { kind: 'array-literal', type: wanted && isArray(wanted) ? wanted : arrayOf(element), elements, span: position(node) };
   }
 
   function list(statements: Iterable<SyntaxStatement>, out: Statement[]): Statement[] {

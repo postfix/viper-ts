@@ -15,7 +15,7 @@ import {
 import { declaratorOf, functionValue, isDefaultExport, isValue, WRITTEN_TYPE, type FunctionNode } from './functions.ts';
 import type { SourcePosition } from '../evidence/receipt.ts';
 import { ruleFor, ruleOn, rules, updateOf, type Update } from '../lower/lower.ts';
-import { domainType, elementOf, isArray, MAX_RECORD_FIELDS, MAX_RECORD_PARAMETERS, type ArrayKind, type ValueType, baseOf, isTagged, type Nullish, type ScalarType } from '../values.ts';
+import { arrayOf, domainType, elementLiteralsOf, elementOf, isArray, MAX_RECORD_FIELDS, MAX_RECORD_PARAMETERS, type ArrayKind, type ValueType, baseOf, isTagged, type Nullish, type ScalarType } from '../values.ts';
 import { bare, constantRules, MAX_BIGINT_LITERAL, type Constant, type ConstantUse } from './constants.ts';
 import { numberLiteralProblem } from './number-literal.ts';
 import { stringLiteralProblem } from './string-literal.ts';
@@ -35,7 +35,7 @@ export type ExpressionType = ScalarType | ArrayKind | RecordType;
 /** The name of a type in the signatures of the rules. */
 export const kindOf = (type: ExpressionType) => (typeof type === 'string' ? type : 'record');
 // A kind in the words of a message.
-const words = (kind: Type) => (kind === 'nullish' ? 'null or undefined' : isArray(kind) ? `${kind.slice(0, -2)} array`
+const words = (kind: Type) => (kind === 'nullish' ? 'null or undefined' : isArray(kind) ? `${elementOf(kind)} array${elementLiteralsOf(kind) ? " with a literal element domain" : ""}`
   : kind.endsWith('?') ? `${kind.slice(0, -1)} that can be null or undefined` : kind);
 // The base type of a tagged kind, or the kind itself.
 const baseKindOf = (kind: Type): Type => (kind !== 'record' && kind !== 'nullish' && !isArray(kind) && isTagged(kind)
@@ -298,6 +298,7 @@ interface Walk extends Pick<ExpressionContext, 'reject' | 'rejectType' | 'used' 
   declaresFunction: (name: string) => boolean;
   /** Whether the gate of arrays is open. */
   arraysOpen: boolean;
+  arrayKinds: Set<ArrayKind>;
   /** The array parameters and variables so far. */
   arrays: number;
   /** The length of each written tuple type that typeOf read. */
@@ -447,6 +448,8 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
     context.used.add(found.rule.id, node);
     if ((syntax === '/' || syntax === '%' || syntax === '**') && found.signature.result === 'bigint') context.checks.count += 1;
     const { result } = found.signature;
+    const branch = kinds[1];
+    if (isArray(result) && branch !== undefined && isArray(branch)) return branch;
     if (result !== 'record') return result;
     // Only `? :` has a record as its result.
     const [, whenTrue, whenFalse] = types as RecordType[];
@@ -860,7 +863,7 @@ function checkCall(walk: Walk, node: CallExpression, scope: Scope, depth: number
       continue;
     }
     if (parameter.type === 'array') {
-      const wanted = `${parameter.element}[]` as const;
+      const wanted = arrayOf(parameter.element, parameter.literals);
       if (type !== wanted) refuse(argument, `expected ${words(wanted)}, not ${words(kindOf(type))}`);
       continue;
     }
@@ -998,7 +1001,7 @@ function checkArrayLiteral(
     if (complete) walk.rejectType(node, 'an array literal without a value needs a written type');
     return undefined;
   }
-  return `${element}[]`;
+  return typeof of === 'string' && isArray(of) ? of : arrayOf(element);
 }
 
 // The record type of an object literal. `of` is the type of the variable that gets it, when that is known.
@@ -1096,6 +1099,21 @@ function checkValue(walk: Walk, node: Node, scope: Scope, depth: number, expecte
   mismatch(walk, node, typeOf(walk, node, scope, depth), expected);
 }
 
+// Two mutable views that might share nonempty storage must agree on its element domain.
+function checkArrayKind(walk: Walk, kind: ArrayKind, at: Node): void {
+  if (walk.arrayKinds.has(kind)) return;
+  const literals = elementLiteralsOf(kind);
+  for (const other of walk.arrayKinds) {
+    if (elementOf(kind) !== elementOf(other)) continue;
+    const previous = elementLiteralsOf(other);
+    if (!literals || !previous || literals.some((literal) => previous.includes(literal))) {
+      walk.rejectType(at, 'arrays with overlapping element domains must have the same element type');
+      break;
+    }
+  }
+  walk.arrayKinds.add(kind);
+}
+
 // The declarations of a statement or of the `init` of a `for`. `node` is what a rejection points at.
 async function checkDeclarations(walk: Walk, node: Node, list: VariableDeclarationList, scope: Scope, depth: number): Promise<void> {
   // `var` has none of these flags, and `await using` has two of them.
@@ -1123,13 +1141,17 @@ async function checkDeclarations(walk: Walk, node: Node, list: VariableDeclarati
     if (typeof variable.type === 'string' && isArray(variable.type) && initializer && arrayLiteralOf(initializer)) {
       walk.localDomains.set((name as Identifier).pos, { type: variable.type });
     }
-    if (typeof variable.type === 'string' && isArray(variable.type) && ++walk.arrays === MAX_ARRAYS + 1) {
-      walk.reject(declaration, `more than ${MAX_ARRAYS} array parameters and variables`);
+    const array = typeof variable.type === 'string' && isArray(variable.type) ? variable.type : undefined;
+    if (array) {
+      checkArrayKind(walk, array, type ?? declaration);
+      if (++walk.arrays === MAX_ARRAYS + 1) {
+        walk.reject(declaration, `more than ${MAX_ARRAYS} array parameters and variables`);
+      }
     }
-    const literals = type && walk.domains.get(type);
+    const literals = array ? elementLiteralsOf(array) : type && walk.domains.get(type);
     const nullable = type && walk.nullables.get(type);
     if (literals || nullable) {
-      walk.localDomains.set((name as Identifier).pos, { type: written as ScalarType, literals, nullable });
+      walk.localDomains.set((name as Identifier).pos, { type: array ?? written as ScalarType, literals, nullable });
     } else if (!type && value === 'nullish') {
       walk.rejectType(declaration, 'a variable needs a written type when its value is only null or undefined');
     } else if (written && typeof written === 'string' && typeof value === 'string' && isTagged(value)) {
@@ -1460,6 +1482,8 @@ export interface Extensions {
   functionValues?: boolean;
   /** Arrays (gate heap.array). */
   arrays?: boolean;
+  /** Arrays with constrained element domains (gate heap.array.tagged). */
+  taggedArrays?: boolean;
 }
 
 export const UNWRITTEN = 'the result type must be written';
@@ -1529,12 +1553,17 @@ export async function checkFunction(
         }
         const found = await readArrayType(end, checker, known, readable, target.isLibrary ?? (async () => false));
         if ('element' in found) {
-          if (found.nullable || found.literals) {
+          if (found.nullable || (found.literals && !extensions.taggedArrays)) {
             refuseType(node, { cause: 'an array of a nullable type or of a literal union is not supported' });
             return undefined;
           }
+          if (found.literals && found.literals.length > MAX_LITERALS) {
+            walk.reject(node, `a literal union of more than ${MAX_LITERALS} strings`);
+            return undefined;
+          }
+          if (found.literals) walk.domains.set(node, found.literals);
           if (found.length !== undefined) walk.lengths.set(node, found.length);
-          return `${found.element}[]`;
+          return arrayOf(found.element, found.literals);
         }
         refuseType(node, found);
         return undefined;
@@ -1555,6 +1584,7 @@ export async function checkFunction(
     nullables: new Map(),
     lengths: new Map(),
     arraysOpen: !!extensions.arrays,
+    arrayKinds: new Set(),
     arrays: 0,
     localDomains: new Map(),
     modeled: new Set(),
@@ -1641,7 +1671,10 @@ export async function checkFunction(
       const length = walk.lengths.get(type!);
       signature.push({ name: text, type: written, ...(literals && { literals }), ...(nullable && { nullable }),
         ...(length !== undefined && { length }) });
-      if (typeof written === 'string' && isArray(written)) walk.arrays++;
+      if (typeof written === 'string' && isArray(written)) {
+        checkArrayKind(walk, written, type!);
+        walk.arrays++;
+      }
       placeType(written, type!);
       if (typeof written !== 'string') {
         records.set(text, written);
@@ -1782,7 +1815,7 @@ export async function checkFunction(
     rejections,
     rules: [...rulesUsed].sort(),
     parameters: signature.map(({ name, type, literals, nullable, length }): Parameter => (typeof type === 'string'
-      ? isArray(type) ? { name, type: 'array', element: elementOf(type), ...(length !== undefined && { length }) }
+      ? isArray(type) ? { name, type: 'array', element: elementOf(type), ...(literals && { literals }), ...(length !== undefined && { length }) }
         : { name, type: baseOf(type) as ValueType, ...(literals && { literals }), ...(nullable && { nullable }) }
       : { name, type: 'record', fields: listOf(type).fields })),
     returnType: walk.returnType ? baseOf(walk.returnType) as ValueType : null,

@@ -7,7 +7,7 @@ import {
 import { serverFS, type FileSystemCallbacks } from 'typescript/fs';
 import { quantifierOf, ruleOn } from '../lower/lower.ts';
 import { JsonInputError, loadSchema, parseProjectJson } from '../json.ts';
-import type { Nullish, ValueType } from '../values.ts';
+import { arrayOf, type Nullish, type ValueType } from '../values.ts';
 import { constantRules, type Constant, type ConstantUse } from './constants.ts';
 import { covers } from './effects.ts';
 import { quantifiers } from './quantifiers.ts';
@@ -234,7 +234,7 @@ export function checkClauses(
   // A record has the fields that its parameter lists; clauses compare records of any two types.
   const types = new Map(parameters.map((parameter): [string, ExpressionType] => [parameter.name,
     parameter.type === 'record' ? recordOf(parameter.fields)
-      : parameter.type === 'array' ? `${parameter.element}[]` : staticType(parameter.type, parameter.nullable)]));
+      : parameter.type === 'array' ? arrayOf(parameter.element, parameter.literals) : staticType(parameter.type, parameter.nullable)]));
   // With such a parameter the two words are ambiguous, so no clause is read.
   const reserved = ['result', 'old'].find((name) => types.has(name));
   if (reserved) return { rejections: [{ clause: null, message: `a parameter cannot be named ${reserved}` }], rules: [], places, constants: read };

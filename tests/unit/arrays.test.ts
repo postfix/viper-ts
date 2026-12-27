@@ -158,3 +158,25 @@ test('with arrays open, the message about statements names elements', LIMIT, asy
   const found = await checked(t, 'export function f(a: bigint[]): bigint { a[0]; return 0n; }', {}, {}, { arrays: true });
   assert.match(found.rejections[0]!.message, /to a variable, a field or an element of an array, and/);
 });
+
+test('literal-union arrays retain their domain and refuse incompatible array views', LIMIT, async () => {
+  const tagged = (source: string) => checkSource(source, [], {}, { arrays: true, taggedArrays: true });
+  const accepted = await tagged(`
+type Choice = "x" | "y";
+export function f(a: Choice[], b: ("y" | "x")[]): number {
+  const c = true ? a : b;
+  return c.length;
+}`);
+  assert.deepEqual(accepted.rejections, []);
+  assert.deepEqual(accepted.parameters, [
+    { name: 'a', type: 'array', element: 'string', literals: ['0078', '0079'] },
+    { name: 'b', type: 'array', element: 'string', literals: ['0078', '0079'] },
+  ]);
+  const overlapping = await tagged('export function f(a: "x"[], b: ("x" | "y")[]): number { return a.length + b.length; }');
+  assert.equal(overlapping.reasonCode, 'UNSUPPORTED_TYPE');
+  assert.match(overlapping.rejections[0]!.message, /overlapping element domains/);
+  const untypedView = await tagged('export function f(a: "x"[]): number { const b: string[] = a; return b.length; }');
+  assert.equal(untypedView.reasonCode, 'UNSUPPORTED_TYPE');
+  const disjoint = await tagged('export function f(a: "x"[], b: "y"[]): number { return a.length + b.length; }');
+  assert.deepEqual(disjoint.rejections, []);
+});

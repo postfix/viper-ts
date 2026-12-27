@@ -369,9 +369,8 @@ test('a string array element proof is bounded by its declared literal domain', L
     { symbol: 'wrong', ensures: ['result === "x"'] },
   ];
   const programs = await lower(examples.map(({ symbol }) =>
-    `export function ${symbol}(a: [string]): string { return a[0]; }`).join('\n'),
-  examples.map((example) => ({ ...example, effects: ['r a.[]'] })));
-  for (const fn of programs) fn.parameters[0]!.literals = ['0078', '0079'];
+    `export function ${symbol}(a: ["x" | "y"]): string { return a[0]; }`).join('\n'),
+  examples.map((example) => ({ ...example, effects: ['r a.[]'] })), { taggedArrays: true });
   assert.deepEqual(await rejected('literal-domain', programs), ['m_wrong ensures[0]']);
 });
 
