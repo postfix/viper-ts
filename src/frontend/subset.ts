@@ -22,7 +22,7 @@ import { stringLiteralProblem } from './string-literal.ts';
 import type { ProjectTarget } from './project.ts';
 import type { InvariantEntry, TargetContract } from './contracts.ts';
 import {
-  domainType, followType, MAX_LITERALS, modeledFields, readArrayType, recordOf, sameRecordType, type Field, type Known, type Member,
+  domainType, followType, MAX_LITERALS, modeledFields, readArrayType, recordOf, sameRecordType, type ArrayType, type Field, type Known, type Member,
   type ReadTypes, type RecordType, type Refused,
 } from './records.ts';
 import type { Type } from '../lower/ir.ts';
@@ -55,7 +55,7 @@ export type Parameter =
   | { name: string; type: ValueType; literals?: readonly string[]; nullable?: readonly Nullish[] }
   | { name: string; type: 'record'; fields: Field[] }
   // `length` is that of a tuple.
-  | { name: string; type: 'array'; element: ValueType; length?: number };
+  | ({ name: string; type: 'array' } & ArrayType);
 
 /** What a declared type allows: the values of its base type, or of its literals, and its `nullable`. */
 export interface Declared { type: ScalarType | ArrayKind; literals?: readonly string[] | undefined; nullable?: readonly Nullish[] | undefined }

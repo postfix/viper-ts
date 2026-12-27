@@ -40,6 +40,21 @@ test('an input gives each array its elements, of the element type and a tuple\'s
     [{ name: 'r', type: 'record', fields: [] }])!, 'needs the fields of o0');
 });
 
+test('tagged array inputs require the declared nullish values and literal domain for every shared element', () => {
+  const parameter = { name: 'a', type: 'array' as const, element: 'string' as const, literals: ['0078'], nullable: ['null'] as const };
+  const input = (value: Value): Input => ({
+    arguments: [ref('o0'), ref('o0')],
+    objects: [{ id: 'o0', elements: [{ type: 'null' }, value] }],
+  });
+  const accepted = { type: 'string', value: '0078' } as const;
+  const same = [parameter, { ...parameter, name: 'b', length: 2 }];
+  assert.equal(checkInput(input(accepted), same), null);
+  assert.match(checkInput({ arguments: [{ type: 'null' }], objects: [] }, [parameter])!, /needs a array/);
+  assert.match(checkInput(input({ type: 'string', value: '0079' }), same)!, /strings of its type for element 1 of o0/);
+  assert.match(checkInput(input({ type: 'undefined' }), same)!, /string for element 1 of o0/);
+  assert.match(checkInput(input(accepted), [parameter, { ...parameter, name: 'b', literals: ['0078', '0079'] }])!, /another representation/);
+});
+
 test('an element of an input counts as its value and 100', () => {
   assert.equal(inputText({ arguments: [ref('o0')], objects: [array('o0', 10, 1)] }), 100 + 100 + 102 + 101);
 });

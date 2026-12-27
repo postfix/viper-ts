@@ -35,7 +35,7 @@ export function checkInput(input: Input, parameters: readonly Parameter[]): stri
   const { arguments: values, objects } = input;
   if (values.length !== parameters.length) return `needs ${parameters.length} values`;
   const wrong = parameters.find((parameter, i) => values[i]!.type !== (parameter.type === "array" ? "record" : parameter.type) &&
-    !("nullable" in parameter && parameter.nullable?.includes(values[i]!.type as Nullish)));
+    !(parameter.type !== "array" && "nullable" in parameter && parameter.nullable?.includes(values[i]!.type as Nullish)));
   if (wrong) return `needs a ${wrong.type} for ${wrong.name}`;
   // A value outside a declared domain is no input of the target.
   const outside = (value: Value, literals?: readonly string[]) =>
@@ -51,6 +51,7 @@ export function checkInput(input: Input, parameters: readonly Parameter[]): stri
   // By object and field.
   const domains = new Map<string, readonly string[]>();
   const absent = new Map<string, readonly Nullish[]>();
+  const arrays: Extract<Parameter, { type: "array" }>[] = [];
   const sizes: number[] = [];
   for (const [i, parameter] of parameters.entries()) {
     if (parameter.type !== "record" && parameter.type !== "array") continue;
@@ -63,7 +64,11 @@ export function checkInput(input: Input, parameters: readonly Parameter[]): stri
     const object = objects[place]!;
     if (parameter.type === "array") {
       if (!object.elements) return `needs the elements in ${ref}`;
-      const { length } = parameter;
+      const previous = arrays[place] ??= parameter;
+      const { length, nullable, literals } = parameter;
+      if (previous !== parameter && (!isDeepStrictEqual(previous.nullable, nullable) || !isDeepStrictEqual(previous.literals, literals))) {
+        return `gives ${ref} to ${parameter.name}, whose objects have another representation`;
+      }
       if (length !== undefined && object.elements.length !== length) return `needs ${length} elements in ${ref}`;
       continue;
     }
@@ -85,10 +90,13 @@ export function checkInput(input: Input, parameters: readonly Parameter[]): stri
   if (shapes.length !== objects.length) return `has the unused object ${objects[shapes.length]!.id}`;
   for (const [n, { id, fields, elements }] of objects.entries()) {
     if (elements) {
-      // The element type is the representation without its "[]".
-      const type = shapes[n]!.slice(0, -2);
-      const other = elements.findIndex((value) => value.type !== type);
-      if (other >= 0) return `needs a ${type} for element ${other} of ${id}`;
+      const { element, nullable, literals } = arrays[n]!;
+      const other = elements.findIndex(({ type }) => type !== element && !nullable?.includes(type as Nullish));
+      if (other >= 0) return `needs a ${element} for element ${other} of ${id}`;
+      if (literals) {
+        const stray = elements.findIndex((value) => outside(value, literals));
+        if (stray >= 0) return `needs one of the strings of its type for element ${stray} of ${id}`;
+      }
       continue;
     }
     const extra = Object.keys(fields).find((name) => !expected[n]!.has(name));
