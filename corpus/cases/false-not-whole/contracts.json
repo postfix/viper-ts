@@ -7,9 +7,7 @@
       "requires": [
         "i >= 0 && i < a.length"
       ],
-      "ensures": [
-        "result === a[i]"
-      ],
+      "ensures": [],
       "effects": [
         {
           "root": "a",

@@ -586,7 +586,7 @@ The likely cause of the first row, not shown by a proof: with the pinned option 
 | `bad-clause-old` | `return 0n;` read a | requires `a.length > 1`; ensures `old(a[1.5]) === old(a[1.5])` | `NOT_PROVED` / `CONTRACT_NOT_WELL_DEFINED` |
 | `bad-clause-tagged-compare` | `(a, n: bigint \| undefined) return 0n;` read a | requires `a.length > 1`; ensures `n !== a[1.5]` | `INVALID_CONTRACT` |
 | `bad-clause-past-end` | `return 0n;` read a | ensures `a[a.length] === a[a.length]` | `NOT_PROVED` / `CONTRACT_NOT_WELL_DEFINED` |
-| `false-not-whole` | `true-get` without `Math.trunc` | the same | `NOT_PROVED` / `INDEX_NOT_IN_BOUNDS` |
+| `false-not-whole` | `true-get` without `Math.trunc` | same precondition, empty `ensures` | `NOT_PROVED` / `INDEX_NOT_IN_BOUNDS` |
 | `true-alias` | `a[0] = 1n; return b[0];` write a, read b | ensures `(a === b && result === 1n) \|\| (a !== b && result === old(b[0]))` | `PROVED` |
 | `false-alias` | the same | ensures `result === old(b[0])` | `VIOLATION` |
 | `true-frame-element` | `a[0] = 1n; return 0n;` write a, length above 1 | ensures `a[1] === old(a[1])` | `PROVED` |

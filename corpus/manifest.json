@@ -21785,7 +21785,6 @@
    "rules": [
     "and",
     "array-length",
-    "equal",
     "greater-equal-number",
     "less-number",
     "literal-number",
@@ -21805,9 +21804,9 @@
    },
    "review": {
     "role": "independent reviewer",
-    "claim": "false: requires allows a fraction, which is no index, so the read gives undefined and no bigint; NOT_PROVED as in false-fraction",
-    "witness": "a = [7n, 8n, 9n], i = 0.5, result undefined",
-    "sha256": "9758837a8e5bd91b9b95ebedb954aed18cbdf553094ee8e8dd04739678b24ae0"
+    "claim": "The precondition constrains the index by numeric inequalities but does not require it to be whole. The body read can therefore fail the array index obligation, which is expected to give NOT_PROVED / INDEX_NOT_IN_BOUNDS.",
+    "witness": "With a = [7n, 8n, 9n] and i = 0.5, 0 <= i < a.length holds and the actual function returns undefined in Node 24.24.0.",
+    "sha256": "33187e17340bca2527201c6271206eb9e765e2fd55fc14e860a7fd69d79bed50"
    }
   },
   {

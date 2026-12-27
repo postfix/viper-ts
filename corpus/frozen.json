@@ -2659,6 +2659,16 @@
    "id": "t262-true-object-is-scalar-nullish",
    "sha256": "bf65815715d9ebae87e75e40d790eccf119e6146243505422e52d6849e917c32",
    "reason": "Cover the pinned Object.is folder with reviewed SameValue cases and documented exclusions"
+  },
+  {
+   "id": "manifest",
+   "sha256": "3f202e45ba3c5a3de30a9b24b8365a7d9278ec66777c8be315178fb39396a990",
+   "reason": "Isolate the fractional body-index safety obligation from contract definedness"
+  },
+  {
+   "id": "false-not-whole",
+   "sha256": "c296ceaf70a21774f6944f33d7240c5db0041e666cc787c3c45df39e931dfbc7",
+   "reason": "Isolate the fractional body-index safety obligation from contract definedness"
   }
  ]
 }
