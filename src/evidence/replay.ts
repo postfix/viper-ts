@@ -310,7 +310,7 @@ async function inputsOf(
   { fn, recorded, counterexamples, model, inputDomain, witness, userInputs, workBudget }: ReplayOptions,
 ): Promise<{ inputs: Input[]; notes: string[]; unchecked: boolean }> {
   const suggested = counterexamples.flatMap((counterexample) => {
-    const input = readCounterexample(counterexample, model);
+    const input = readCounterexample(counterexample, model, inputDomain);
     if (input === null) return [];
     // The replay loop reports oversized inputs without inspecting their domain.
     return !inputDomain || isTooLarge(input) || checkInput(input, inputDomain) === null ? [input] : [];
@@ -331,11 +331,6 @@ async function inputsOf(
           notes.add(SKIPPED);
           continue;
         }
-        const size = inputText(input);
-        if (size > room) {
-          notes.add(LEFT_OUT);
-          return done();
-        }
         // Only the hash is kept: an input that does not run takes no room, but its text can be megabytes.
         const key = sha256(canonicalInput(input));
         const cost = seen.get(key);
@@ -346,11 +341,16 @@ async function inputsOf(
           continue;
         }
         const before = work.used;
-        if (await satisfiesInTurns(fn.requires, input, work)) {
-          inputs.push(input);
-          room -= size;
-        }
+        const accepted = await satisfiesInTurns(fn.requires, input, work);
         seen.set(key, work.used - before);
+        if (!accepted) continue;
+        const size = inputText(input);
+        if (size > room) {
+          notes.add(LEFT_OUT);
+          return done();
+        }
+        inputs.push(input);
+        room -= size;
       }
     } catch (error) {
       if (!(error instanceof OutOfWork)) throw error;

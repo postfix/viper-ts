@@ -74,6 +74,9 @@ function literals(expression: Expression, found: (bigint | number | string)[]): 
         found.push(-(expression.operand.value as number));
       } else literals(expression.operand, found);
       return;
+    case "length":
+    case "wrap":
+    case "narrow":
     case "array-length":
       literals(expression.operand, found);
       return;
@@ -457,7 +460,6 @@ function* judged(fn: FunctionIr, limit: number): Generator<undefined, Slot[]> {
   // One list for the arrays of every length and one for each length of a tuple.
   const lengths = lengthValues(fn);
   const tuples = new Map<number, Value[]>();
-  const recordArrays = fn.parameters.filter(({ type }) => type === "record[]").length;
   for (const [i, { type, fields, literals, nullable, length }] of fn.parameters.entries()) {
     if (type === "record") {
       for (const name of fields!) {
@@ -466,7 +468,9 @@ function* judged(fn: FunctionIr, limit: number): Generator<undefined, Slot[]> {
       }
     } else if (!isArray(type)) yield* add(`${i}`, listOf(type, literals, nullable));
     else {
-      const limit = type === "record[]" ? Math.floor(MAX_ELEMENTS / Math.max(1, fields?.length ?? 0) / recordArrays) : MAX_ELEMENTS;
+      // Elements of a record[] can share one record object, so one array needs room for its references plus
+      // at most one shared record's fields.
+      const limit = type === "record[]" ? Math.max(0, MAX_ELEMENTS - (fields?.length ?? 0)) : MAX_ELEMENTS;
       let all = type === "record[]" ? lengths.filter((item) => lengthOf(item) <= limit) : lengths;
       if (length !== undefined) {
         all = tuples.get(length) ?? [lengthValue(length)];
@@ -493,13 +497,16 @@ function* judged(fn: FunctionIr, limit: number): Generator<undefined, Slot[]> {
 const prepared = new WeakMap<FunctionIr, Slot[]>();
 
 // Whether the tuples of the parameters have more elements than an input can, also where all that can be one
-// array are one: then no candidate could be used, and none is built. Two tuples can be one array when they have
-// one type and one length.
-const tooLong = ({ parameters }: FunctionIr) =>
-  [...new Map(parameters.map(({ type, length, literals, nullable }) => [`${domainType(type, literals, nullable)} ${length}`, length ?? 0])).values()]
-    .reduce((sum, length) => sum + length, 0) > MAX_ELEMENTS ||
-  parameters.reduce((sum, { type, length, fields }) => sum +
-    (type === "record[]" ? (length ?? 0) * Math.max(1, fields?.length ?? 0) : 0), 0) > MAX_ELEMENTS;
+// array are one and all record[] elements share one record: then no candidate could be used, and none is built.
+// Two tuples can be one array when they have one type and one length.
+const tooLong = ({ parameters }: FunctionIr) => {
+  const tupleElements = [...new Map(parameters.map(({ type, length, literals, nullable }) =>
+    [`${domainType(type, literals, nullable)} ${length}`, length ?? 0])).values()]
+    .reduce((sum, length) => sum + length, 0);
+  const sharedRecordFields = parameters.reduce((max, { type, length, fields }) =>
+    (type === "record[]" && (length ?? 0) > 0 ? Math.max(max, fields?.length ?? 0) : max), 0);
+  return tupleElements + sharedRecordFields > MAX_ELEMENTS;
+};
 
 // judged() with a turn of the event loop at each yield: a signal is handled from the event loop. candidates()
 // then takes these lists. Without this call it makes the same ones in one go.
@@ -587,10 +594,10 @@ export function* aliasCases(shapes: readonly Shape[]): Generator<readonly number
 
 // The inputs of a target with record or array parameters. A slot is a scalar parameter, one modeled field of a
 // record parameter, or the length or one element of an array parameter. An input that was already given is left out.
-function* objectCandidates(fn: FunctionIr): Generator<Input> {
+function* objectCandidates(fn: FunctionIr, onCutoff?: () => void): Generator<Input> {
   if (tooLong(fn)) return;
   if (fn.parameters.some(({ type }) => isArray(type) && elementOf(type) === "record")) {
-    yield* recordArrayCandidates(fn);
+    yield* recordArrayCandidates(fn, onCutoff);
     return;
   }
   const slots = slotsOf(fn);
@@ -674,7 +681,7 @@ function* candidatePositions(slots: Slot[]): Generator<readonly number[]> {
 
 // Record arrays add a second layer of references. Top-level argument objects keep their ordinary alias cases;
 // each modeled element then either gets a new record object or aliases a direct record or an earlier element.
-function* recordArrayCandidates(fn: FunctionIr): Generator<Input> {
+function* recordArrayCandidates(fn: FunctionIr, onCutoff?: () => void): Generator<Input> {
   const slots = slotsOf(fn);
   const lists = slots.map(({ list }) => list);
   const slotAt = new Map(slots.map(({ slot }, i) => [slot, i]));
@@ -740,8 +747,29 @@ function* recordArrayCandidates(fn: FunctionIr): Generator<Input> {
     }
 
     const directRecords = objects.flatMap((object, i) => (object && "fields" in object ? [i] : []));
+    const MAX_INPUT_BYTES = 128 * 1024;
+    const PART_BYTES = 100;
+    const valueBytes = (value: Value | { type: "record"; ref: string }) => ("value" in value ? String(value.value).length : 0) + PART_BYTES;
+    let baseBytes = args.reduce((sum, value) => sum + (value.type === "record" ? PART_BYTES : valueBytes(value)), 0);
+    for (const object of objects) {
+      if ("fields" in object) {
+        baseBytes += PART_BYTES;
+        for (const [name, value] of object.fields) baseBytes += name.length + valueBytes(value);
+      } else {
+        baseBytes += PART_BYTES;
+        for (let i = 0; i < object.length; i++) {
+          const value = object.elements[i];
+          baseBytes += value === undefined ? PART_BYTES : valueBytes(value);
+        }
+      }
+    }
+    if (baseBytes > MAX_INPUT_BYTES) return;
+    const childBytesFor = (position: typeof positions[number]) => position.fields.reduce((sum, name) => {
+      const slot = position.source.get(name)!;
+      return sum + name.length + valueBytes(lists[slot]![at[slot]!]!);
+    }, PART_BYTES);
     const refs: number[] = [];
-    function* elementCases(index: number, children: number): Generator<Input> {
+    function* elementCases(index: number, children: number, bytes: number): Generator<Input> {
       if (index === positions.length) {
         const made = objects.map((object): Built => object && "fields" in object
           ? { fields: new Map(object.fields) }
@@ -772,27 +800,31 @@ function* recordArrayCandidates(fn: FunctionIr): Generator<Input> {
         yield { arguments: args, objects: objectsOut };
         return;
       }
-      // New records come first, preserving the all-distinct candidate before aliases.
+      // New records come first, preserving the all-distinct candidate before aliases when within the size limit.
       const newId = objects.length + children;
-      if (newId < MAX_RECORD_PARAMETERS) {
+      const nextBytes = bytes + childBytesFor(positions[index]!);
+      if (newId < MAX_RECORD_PARAMETERS && nextBytes <= MAX_INPUT_BYTES) {
         refs[index] = newId;
-        yield* elementCases(index + 1, children + 1);
+        yield* elementCases(index + 1, children + 1, nextBytes);
       }
       const aliases = [...directRecords, ...Array.from({ length: children }, (_, i) => objects.length + i)];
       for (const target of aliases) {
         refs[index] = target;
-        yield* elementCases(index + 1, children);
+        yield* elementCases(index + 1, children, bytes);
       }
     }
     // The first choice has pairwise distinct element objects. Then each position may alias a direct record
     // argument or any earlier element object, including one from a different array.
-    yield* elementCases(0, 0);
+    yield* elementCases(0, 0, baseBytes);
   }
 
   let attempts = 0;
   for (const at of candidatePositions(slots)) {
     for (const cases of aliasCases(shapes)) {
-      if (++attempts > MAX_CANDIDATES * 4) return;
+      if (++attempts > MAX_CANDIDATES * 4) {
+        onCutoff?.();
+        return;
+      }
       yield* input(at, cases);
     }
   }
@@ -806,8 +838,8 @@ function* scalarCandidates(fn: FunctionIr): Generator<Input> {
 }
 
 // The first 1,000 inputs in the design's order. The witness search and replay share it.
-export function* candidates(fn: FunctionIr): Generator<Input> {
-  const all = fn.parameters.some(({ type }) => type === "record" || isArray(type)) ? objectCandidates(fn) : scalarCandidates(fn);
+export function* candidates(fn: FunctionIr, onCutoff?: () => void): Generator<Input> {
+  const all = fn.parameters.some(({ type }) => type === "record" || isArray(type)) ? objectCandidates(fn, onCutoff) : scalarCandidates(fn);
   let count = 0;
   for (const input of all) {
     yield input;
@@ -853,11 +885,12 @@ export async function findInput(
 ): Promise<InputSearch> {
   let tried = 0;
   let candidatesCut = false;
+  let candidatesLimit = false;
   const problems: string[] = [];
   const told = () => (problems.length > 0 ? { problem: problems.join(". ") } : {});
   const found = (method: "user" | "candidate" | "silicon", input: Input): InputSearch => ({
     input,
-    nonVacuity: { method, status: "witness_found", witness: toFile(input), limitReached: candidatesCut || tried === MAX_CANDIDATES },
+    nonVacuity: { method, status: "witness_found", witness: toFile(input), limitReached: candidatesCut || candidatesLimit || tried === MAX_CANDIDATES },
     proveMain: true,
     ...told(),
   });
@@ -883,7 +916,7 @@ export async function findInput(
   if (user) return found("user", user);
   await prepareCandidates(fn);
   const counted = function* () {
-    for (const input of candidates(fn)) {
+    for (const input of candidates(fn, () => { candidatesLimit = true; })) {
       tried += 1;
       yield input;
     }
@@ -895,7 +928,7 @@ export async function findInput(
   const read = readPrecondition(precondition);
   if (read.kind === "not_shown") {
     const suggested = read.counterexamples.flatMap((counterexample) => {
-      const input = readCounterexample(counterexample, model);
+      const input = readCounterexample(counterexample, model, inputDomain);
       return input !== null && !isTooLarge(input) && (!inputDomain || checkInput(input, inputDomain) === null) ? [input] : [];
     });
     const input = await first(suggested, () => problems.push("Silicon's input needs more evaluation work than the limit of one target"));
@@ -909,7 +942,7 @@ export async function findInput(
     nonVacuity: {
       method: impossible ? "silicon" : "none",
       status: impossible ? "impossible" : "unknown",
-      limitReached: candidatesCut || tried === MAX_CANDIDATES,
+      limitReached: candidatesCut || candidatesLimit || tried === MAX_CANDIDATES,
     },
     precondition,
     proveMain: !impossible && read.kind !== "tool_error",

@@ -580,10 +580,10 @@ export function explainTarget({ absent: _, ...given }: TargetResult, scope: Rece
     ...(given.replay && { replay: digested(given.replay) }),
   };
   const absent = absentOf(target, TARGET_FIELDS, scope);
-  // Only a target with a record parameter says why replay.effect is missing: a stored receipt of another
-  // target has no such entry, and validateReceipt compares `absent` exactly.
+  // Only a target with a record or array parameter says why replay.effect is missing: a stored receipt of
+  // another target has no such entry, and validateReceipt compares `absent` exactly.
   const { claim, replay } = target;
-  if (replay && !replay.effect && claim?.inputDomain.some(({ type }) => type === "record")) {
+  if (replay && !replay.effect && claim?.inputDomain.some(({ type }) => type === "record" || type === "array")) {
     absent["replay.effect"] = replay.status === "violation_found" ? "no undeclared access" : noViolation(target);
   }
   // Only a target with a loop or a call says why it lacks what only such a target has: a stored receipt of
@@ -926,10 +926,32 @@ function heapProblem({ claim, replay }: TargetResult): string | null {
   if (heap === undefined || accesses === undefined) return null;
   const witness = fromFile(replay.witness!);
   const { objects } = witness;
-  // By name, the types that a field that can be `null` or `undefined` can have.
-  const domains = new Map(claim!.inputDomain.flatMap((parameter) => "fields" in parameter ? parameter.fields : [])
-    .flatMap(({ name, type, nullable }): [string, readonly string[]][] => (nullable ? [[name, [type, ...nullable]]] : [])));
   const elements = elementDomainsOf(witness, claim!.inputDomain);
+  // By object and field name, the declared type and nullability requirements from every parameter or array
+  // element view that refers to that object.
+  const fieldDomains = new Map<string, Map<string, { type: ValueType; nullable?: readonly Nullish[] }[]>>();
+  const addFields = (id: string, fields: readonly { name: string; type: ValueType; nullable?: readonly Nullish[] }[]) => {
+    let byField = fieldDomains.get(id);
+    if (!byField) fieldDomains.set(id, (byField = new Map()));
+    for (const { name, type, nullable } of fields) {
+      let list = byField.get(name);
+      if (!list) byField.set(name, (list = []));
+      list.push({ type, ...(nullable && { nullable }) });
+    }
+  };
+  for (const [i, value] of witness.arguments.entries()) {
+    const parameter = claim!.inputDomain[i];
+    if (value.type === "record" && parameter?.type === "record") addFields(value.ref, parameter.fields);
+  }
+  for (const object of objects) {
+    if (!object.elements) continue;
+    const domain = elements.get(object.id);
+    if (domain?.element !== "record") continue;
+    for (const element of object.elements) {
+      if (element.type !== "record") continue;
+      for (const group of domain.fields) addFields(element.ref, group);
+    }
+  }
   // By object, the property names that the accesses write.
   const written = new Map(objects.map(({ id }) => [id, new Set<string>()]));
   const entry = new Map(objects.map((object) => [object.id, object]));
@@ -949,9 +971,16 @@ function heapProblem({ claim, replay }: TargetResult): string | null {
     }
     const { fields } = before;
     const names = Object.keys(fields);
+    const allowed = fieldDomains.get(before.id);
     return after.fields !== undefined && Object.keys(after.fields).length === names.length &&
-      names.every((name) => Object.hasOwn(after.fields!, name) &&
-        (domains.get(name)?.includes(after.fields![name]!.type) ?? after.fields![name]!.type === fields[name]!.type));
+      names.every((name) => {
+        if (!Object.hasOwn(after.fields!, name)) return false;
+        const afterType = after.fields![name]!.type;
+        const requirements = allowed?.get(name);
+        return requirements
+          ? requirements.every(({ type, nullable }) => afterType === type || nullable?.includes(afterType as Nullish) === true)
+          : afterType === fields[name]!.type;
+      });
   };
   if (heap.length !== objects.length || !objects.every(fits)) return "replay's final heap does not fit the objects of the witness";
   if (heapText(heap) > 128 * 1024) return "replay's final heap is longer than 128 KiB";

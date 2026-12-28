@@ -1,11 +1,12 @@
 // Reads Silicon's `variables` counterexample. It is only a suggestion: replay checks what it says.
 import { MAX_ELEMENTS } from "./input.ts";
 import { isDeepStrictEqual } from "node:util";
+import type { Parameter } from "../frontend/subset.ts";
 import { baseOf, elementLiteralsOf, elementOf, isTagged, type ArrayKind, type ScalarType, type Value, type ValueType } from "../values.ts";
 import type { Input, Reference } from "./input.ts";
 
 // `name` is the Viper name of the parameter, such as v0_x. `entry` is null for a modeled field without an effect.
-export interface ModelField { name: string; type: ScalarType; entry: string | null }
+export interface ModelField { name: string; type: ScalarType; entry: string | null; literals?: readonly string[] }
 export interface ModelRecordSlot { index: number; reference: string; fields: readonly ModelField[] }
 type ScalarArrayKind = Exclude<ArrayKind, "record[]">;
 export type ModelParameter =
@@ -74,17 +75,31 @@ const arrayElementDefault = (array: ArrayKind): Value => {
   return literal === undefined ? UNLISTED[elementOf(array) as ValueType] : { type: "string", value: literal };
 };
 
+const fieldDefault = (type: ScalarType, literals?: readonly string[]): Value =>
+  (literals && literals.length > 0 ? { type: "string", value: literals[0]! } : UNLISTED[baseOf(type) as ValueType]);
+
 // An object of the input that is read: a record with its fields, or an array with its length.
 type Found = { id: string } & (
-  | { fields: Map<string, { type: ScalarType; value: Value | null }>; array?: never; length?: never; elements?: never }
+  | { fields: Map<string, { type: ScalarType; value: Value | null; literals?: readonly string[] }>; array?: never; length?: never; elements?: never }
   | { fields?: never; array: ArrayKind; length: number; elements?: (Value | Reference)[] }
 );
 
 // The input, or null when a parameter or a value at entry has no readable value, or when one field of one
 // object has two different values.
-export function readCounterexample(model: Record<string, string> | undefined, parameters: readonly ModelParameter[]): Input | null {
+export function readCounterexample(
+  model: Record<string, string> | undefined,
+  parameters: readonly ModelParameter[],
+  inputDomain?: readonly Parameter[],
+): Input | null {
   if (model === undefined) return null;
   const textOf = (name: string) => (Object.hasOwn(model, name) ? model[name]! : undefined);
+  const domainLiteralsFor = (index: number): ReadonlyMap<string, readonly string[]> | undefined => {
+    const parameter = inputDomain?.[index];
+    if (!parameter || !("fields" in parameter)) return undefined;
+    const map = new Map<string, readonly string[]>();
+    for (const field of parameter.fields) if (field.literals) map.set(field.name, field.literals);
+    return map.size > 0 ? map : undefined;
+  };
   const values: Input["arguments"] = [];
   // By the text of the reference, in the order in which the arguments first use them. A field has null until
   // one of the parameters gives its value at entry.
@@ -94,14 +109,26 @@ export function readCounterexample(model: Record<string, string> | undefined, pa
     if (!object) objects.set(reference, (object = { id: `o${objects.size}`, fields: new Map() }));
     return object.fields ? object as Extract<Found, { fields: Map<string, unknown> }> : undefined;
   };
-  const addFields = (object: Extract<Found, { fields: Map<string, unknown> }>, fields: readonly ModelField[]): boolean => {
+  const addFields = (
+    object: Extract<Found, { fields: Map<string, unknown> }>,
+    fields: readonly ModelField[],
+    domainLiterals?: ReadonlyMap<string, readonly string[]>,
+  ): boolean => {
     const seen = new Set<string>();
-    for (const { name, type, entry } of fields) {
+    for (const { name, type, entry, literals } of fields) {
       if (seen.has(name)) return false;
       seen.add(name);
+      const nextLiterals = literals ?? domainLiterals?.get(name);
       let field = object.fields.get(name);
-      if (!field) object.fields.set(name, (field = { type, value: null }));
-      else if (field.type !== type) return false;
+      if (!field) object.fields.set(name, (field = { type, value: null, ...(nextLiterals && { literals: nextLiterals }) }));
+      else {
+        if (field.type !== type) return false;
+        if (nextLiterals) {
+          field.literals = field.literals
+            ? field.literals.filter((literal) => nextLiterals.includes(literal))
+            : nextLiterals;
+        }
+      }
       if (entry === null) continue;
       // A tagged value is two variables of the program, which are not read: the search gives such inputs.
       if (isTagged(type)) return false;
@@ -112,7 +139,7 @@ export function readCounterexample(model: Record<string, string> | undefined, pa
     }
     return true;
   };
-  for (const parameter of parameters) {
+  for (const [parameterIndex, parameter] of parameters.entries()) {
     const text = textOf(parameter.name);
     if (text === undefined) return null;
     if ("length" in parameter) {
@@ -128,6 +155,7 @@ export function readCounterexample(model: Record<string, string> | undefined, pa
         if (parameter.slots.length < length || parameter.slots.length > MAX_ELEMENTS) return null;
         const elements: Reference[] = Array(length);
         const indexes = new Set<number>();
+        const domainLiterals = domainLiteralsFor(parameterIndex);
         let shape: string | undefined;
         for (const slot of parameter.slots) {
           if (!Number.isSafeInteger(slot.index) || slot.index < 0 || slot.index >= parameter.slots.length || indexes.has(slot.index)) return null;
@@ -140,7 +168,7 @@ export function readCounterexample(model: Record<string, string> | undefined, pa
           const reference = textOf(slot.reference);
           if (reference === undefined || !REFERENCE.test(reference)) return null;
           const record = recordFor(reference);
-          if (!record || !addFields(record, slot.fields)) return null;
+          if (!record || !addFields(record, slot.fields, domainLiterals)) return null;
           elements[slot.index] = { type: "record", ref: record.id };
         }
         if (indexes.size !== parameter.slots.length) return null;
@@ -163,7 +191,7 @@ export function readCounterexample(model: Record<string, string> | undefined, pa
     }
     if (!REFERENCE.test(text)) return null;
     const object = recordFor(text);
-    if (!object || !addFields(object, parameter.fields)) return null;
+    if (!object || !addFields(object, parameter.fields, domainLiteralsFor(parameterIndex))) return null;
     values.push({ type: "record", ref: object.id });
   }
   // Canonical IDs follow argument references first, then references in array elements. Slot records may
@@ -190,7 +218,7 @@ export function readCounterexample(model: Record<string, string> | undefined, pa
     objects: ordered.map(({ id, fields, array, length, elements }) => {
       const canonicalId = canonicalIds.get(id)!;
       return fields
-        ? { id: canonicalId, fields: Object.fromEntries([...fields].map(([name, { type, value }]) => [name, value ?? UNLISTED[baseOf(type) as ValueType]])) }
+        ? { id: canonicalId, fields: Object.fromEntries([...fields].map(([name, { type, value, literals }]) => [name, value ?? fieldDefault(type, literals)])) }
         : { id: canonicalId, elements: elements
           ? elements.map((element) => element.type === "record" ? reference(element) : element)
           : Array<Value>(length).fill(arrayElementDefault(array)) };

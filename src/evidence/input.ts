@@ -177,7 +177,7 @@ export function followsFrom(
   };
   const { length, elements } = after;
   const was = before.elements.length;
-  if (length < was || (length > was && !written.has(String(length - 1)))) return false;
+  if (length < was || (length > was && (!written.has(String(length - 1)) || !Object.hasOwn(elements, String(length - 1))))) return false;
   const indexes = Object.keys(elements);
   return indexes.every((key) => {
     const value = elements[key]!;
