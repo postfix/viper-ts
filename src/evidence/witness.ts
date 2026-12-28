@@ -764,10 +764,17 @@ function* recordArrayCandidates(fn: FunctionIr, onCutoff?: () => void): Generato
       }
     }
     if (baseBytes > MAX_INPUT_BYTES) return;
-    const childBytesFor = (position: typeof positions[number]) => position.fields.reduce((sum, name) => {
+    const fieldBytesFor = (position: typeof positions[number], name: string) => {
       const slot = position.source.get(name)!;
-      return sum + name.length + valueBytes(lists[slot]![at[slot]!]!);
-    }, PART_BYTES);
+      return name.length + valueBytes(lists[slot]![at[slot]!]!);
+    };
+    const childBytesFor = (position: typeof positions[number]) =>
+      position.fields.reduce((sum, name) => sum + fieldBytesFor(position, name), PART_BYTES);
+    const objectFields = new Map<number, Set<string>>();
+    for (const id of directRecords) {
+      const object = objects[id]!;
+      objectFields.set(id, new Set("fields" in object ? object.fields.keys() : []));
+    }
     const refs: number[] = [];
     function* elementCases(index: number, children: number, bytes: number): Generator<Input> {
       if (index === positions.length) {
@@ -801,16 +808,25 @@ function* recordArrayCandidates(fn: FunctionIr, onCutoff?: () => void): Generato
         return;
       }
       // New records come first, preserving the all-distinct candidate before aliases when within the size limit.
+      const position = positions[index]!;
       const newId = objects.length + children;
-      const nextBytes = bytes + childBytesFor(positions[index]!);
+      const nextBytes = bytes + childBytesFor(position);
       if (newId < MAX_RECORD_PARAMETERS && nextBytes <= MAX_INPUT_BYTES) {
         refs[index] = newId;
+        objectFields.set(newId, new Set(position.fields));
         yield* elementCases(index + 1, children + 1, nextBytes);
+        objectFields.delete(newId);
       }
       const aliases = [...directRecords, ...Array.from({ length: children }, (_, i) => objects.length + i)];
       for (const target of aliases) {
+        const present = objectFields.get(target)!;
+        const added = position.fields.filter((name) => !present.has(name));
+        const extraBytes = added.reduce((sum, name) => sum + fieldBytesFor(position, name), 0);
+        if (bytes + extraBytes > MAX_INPUT_BYTES) continue;
         refs[index] = target;
-        yield* elementCases(index + 1, children, bytes);
+        for (const name of added) present.add(name);
+        yield* elementCases(index + 1, children, bytes + extraBytes);
+        for (const name of added) present.delete(name);
       }
     }
     // The first choice has pairwise distinct element objects. Then each position may alias a direct record

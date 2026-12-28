@@ -170,7 +170,7 @@ test("a runner that fails for another reason than its start does not name javaPa
   assert.equal(got.failure, "The runner could not run: EMFILE");
 });
 
-test("a runner that reaches the process limit is stopped and keeps a valid result or gives timeout", async () => {
+test("a runner that reaches the process limit is stopped and gives timeout for success", async () => {
   const timedOut = await run(java("slow-no-result", `setInterval(() => {}, 1000);`), "/p/program.vpr", 1000);
   assert.equal(timedOut.outcome, "timeout");
   assert.equal(timedOut.result, null);
@@ -178,12 +178,11 @@ test("a runner that reaches the process limit is stopped and keeps a valid resul
   assert.ok(timedOut.elapsedMs >= 31_000);
   assert.deepEqual(readdirSync(work), []);
 
-  const finished = await run(java("slow-with-result", `${writes(answer)} setInterval(() => {}, 1000);`), "/p/program.vpr", 1000);
-  assert.equal(finished.outcome, "success");
-  assert.deepEqual(finished.result, { ...answer, options: finished.options });
-  assert.equal(finished.failure, null);
-  assert.equal(finished.exitCode, null);
-  assert.ok(finished.elapsedMs >= 31_000);
+  const finishedSuccess = await run(java("slow-with-result", `${writes(answer)} setInterval(() => {}, 1000);`), "/p/program.vpr", 1000);
+  assert.equal(finishedSuccess.outcome, "timeout");
+  assert.equal(finishedSuccess.result, null);
+  assert.equal(finishedSuccess.exitCode, null);
+  assert.ok(finishedSuccess.elapsedMs >= 31_000);
   assert.deepEqual(readdirSync(work), []);
 });
 

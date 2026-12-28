@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { probeRunner, runRunner } from "../../src/backend/runner.ts";
+import { readMainProof } from "../../src/decision.ts";
 import { HANG_MS } from "./helpers/hang.ts";
 import { waitFor } from "./helpers/wait.ts";
 
@@ -61,7 +62,7 @@ const sent = JSON.parse(fs.readFileSync(configPath, "utf8")).siliconOptions;
 fs.writeFileSync(outputPath, JSON.stringify({ options: sent, ...${JSON.stringify(payload)} }));
 `;
 
-test("runner-src-main-scala-viperts-runner-p1-02: shutdown timeout after writing a valid result keeps the result", LIMIT, async (t) => {
+test("runner-src-main-scala-viperts-runner-p1-02: shutdown timeout after writing success stays timeout to preserve exit-code-0 proof invariant", LIMIT, async (t) => {
   const dir = tempDir(t);
   const work = mkdtempSync(join(dir, "work-"));
   const ready = join(dir, "ready");
@@ -85,11 +86,14 @@ setInterval(() => {}, 1000);
   t.mock.timers.tick(31_000);
   const got = await pending;
 
-  assert.equal(got.outcome, "success");
-  assert.deepEqual(got.result, { ...VALID_SUCCESS, options: got.options });
-  assert.equal(got.failure, null);
+  assert.equal(got.outcome, "timeout");
+  assert.equal(got.result, null);
   assert.equal(got.exitCode, null);
   assert.deepEqual(readdirSync(work), []);
+  // Feed into readMainProof: must stay clean timeout (replayDue), never RESULT_INCONSISTENT.
+  const proof = readMainProof({ run: got, members: ["f"] }, []);
+  assert.equal(proof.failure, null);
+  assert.equal(proof.replayDue, true);
 });
 
 test("runner-src-main-scala-viperts-runner-p1-02: shutdown timeout after writing verification_failure keeps errors", LIMIT, async (t) => {
@@ -338,4 +342,57 @@ process.exit(0);
   });
   assert.equal(failed, "Java and the runner JAR do not start: exit code 1: Error: Unable to access jarfile");
   assert.ok(stderrLines.some((line) => line.includes("was not removed:")), `expected stderr warning, got: ${stderrLines.join("")}`);
+});
+
+test("review-r1-p0: shutdown-timeout recovered verification_failure (exitCode null) is accepted by readMainProof while success with exitCode null stays inconsistent", () => {
+  const err = {
+    kind: "postcondition.violated",
+    reason: "assertion.false",
+    member: "f",
+    message: "Postcondition might not hold",
+    start: { line: 10, column: 3 },
+    end: { line: 10, column: 15 },
+  };
+  const validFailure = {
+    schemaVersion: 1 as const,
+    backend: "silicon" as const,
+    siliconVersion: "1",
+    options: [],
+    outcome: "verification_failure" as const,
+    checkedMembers: ["f"],
+    errors: [err],
+    elapsedMs: 12,
+  };
+  const recoveredFailureRun = {
+    outcome: "verification_failure" as const,
+    result: validFailure,
+    resultBytes: Buffer.from(JSON.stringify(validFailure)),
+    exitCode: null,
+    log: Buffer.alloc(0),
+    elapsedMs: 100,
+    failure: null,
+    command: ["java", "-jar", "runner.jar"],
+    containment: "group" as const,
+    budget: 1000,
+    options: [],
+  };
+  const proof = readMainProof(
+    { run: recoveredFailureRun, members: ["f"] },
+    [{
+      id: "postcondition:0",
+      kind: "postcondition",
+      clauseId: "ensures[0]",
+      sourceSpan: { file: "contracts.json", startByte: 0, endByte: 5, startUtf16: 0, endUtf16: 5 },
+      silverSpan: { startLine: 10, startColumn: 3, endLine: 10, endColumn: 15 },
+      origin: "contract",
+      sourceSha256: "a".repeat(64),
+    }],
+  );
+  assert.equal(proof.failure, null);
+  assert.equal(proof.obligations[0]?.state, "REJECTED");
+
+  const validSuccess = { ...validFailure, outcome: "success" as const, errors: [] };
+  const nullExitSuccessRun = { ...recoveredFailureRun, outcome: "success" as const, result: validSuccess };
+  const badProof = readMainProof({ run: nullExitSuccessRun, members: ["f"] }, []);
+  assert.equal(badProof.failure?.reasonCode, "RESULT_INCONSISTENT");
 });

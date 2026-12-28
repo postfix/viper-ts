@@ -108,12 +108,15 @@ async function readResult(path: string, options: string[]): Promise<ResultFile> 
   }
 }
 
-// A result counts if the runner ended normally or wrote a complete valid result before a shutdown timeout.
-// Exit code 3 is Java's for a full heap.
+// A result counts if the runner ended normally, or wrote a valid non-proof result (such as
+// verification_failure) before a shutdown timeout. A proof ("success") requires exit code 0 per
+// decision.ts, so a killed runner never produces an inconsistent success. Exit code 3 is Java's full heap.
 function judge(ran: RunResult, file: ResultFile): Pick<RunnerRun, "outcome" | "result" | "failure"> {
   const unusable = (outcome: Outcome, failure: string) => ({ outcome, result: null, failure });
   if (ran.ended === "timeout") {
-    if (file.result !== null) return { outcome: file.result.outcome, result: file.result, failure: null };
+    if (file.result !== null && file.result.outcome !== "success") {
+      return { outcome: file.result.outcome, result: file.result, failure: null };
+    }
     return unusable("timeout", "The runner was stopped at its time limit");
   }
   if (ran.ended === "output_limit") return unusable("internal_error", "The runner wrote too much output");

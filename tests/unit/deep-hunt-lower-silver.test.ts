@@ -41,8 +41,8 @@ test('src-lower-p1-01: conditional initializer reading an array element is not c
   assert.ok(!program.text.includes('invariant js_ix_rep('), program.text);
 });
 
-// src-silver-p3-01: withElementSlots must recurse into conditional branches.
-test('src-silver-p3-01: conditional tagged-element expressions in clauses bind checked slots without crashing', LIMIT, async () => {
+// src-silver-p3-01: conditional tagged-element expressions in clauses must bind slots inside their guarding branch.
+test('src-silver-p3-01: conditional tagged-element expressions in clauses keep js_ix_slot_checked inside the guarded branch', LIMIT, async () => {
   const [fn] = await lowerControl(
     `export function f(a: (number | null)[], cond: boolean): number {
       return 0;
@@ -52,8 +52,8 @@ test('src-silver-p3-01: conditional tagged-element expressions in clauses bind c
       effects: ['r a.[]'],
       requires: [
         '(cond ? a[0] : null) === 1',
-        '(cond ? a[0] : null)! === 1',
-        'Number.isNaN(cond ? a[0] : null)',
+        '(cond ? a[0] : 0)! === 1',
+        'Number.isNaN(cond ? a[0] : 0)',
       ],
       refused: true,
     }],
@@ -61,7 +61,50 @@ test('src-silver-p3-01: conditional tagged-element expressions in clauses bind c
   );
   const program = emitProgram(fn!);
   assert.equal(textProblem(program.text, fn!), undefined);
-  assert.match(program.text, /let js_checked_slot_\d+ == \(js_ix_slot_checked\(v0_a, 0\)\) in/);
+  const reqLines = program.text.split('\n').filter((line) => line.includes('js_ix_slot_checked(v0_a, 0)'));
+  assert.equal(reqLines.length, 3, program.text);
+  for (const line of reqLines) {
+    const condAt = line.indexOf('v1_cond ? ');
+    const slotAt = line.indexOf('let js_checked_slot_');
+    assert.ok(condAt >= 0 && slotAt > condAt, `expected js_ix_slot_checked strictly inside v1_cond ? branch, got: ${line}`);
+  }
+
+  // Pairing a direct slot with a conditional slot on either side binds the direct slot exactly once
+  // outside the conditional and keeps the conditional slot strictly inside its guarding branch.
+  const [paired] = await lowerControl(
+    `export function g(a: (number | null)[], b: (number | null)[], cond: boolean): number {
+      return 0;
+    }`,
+    [{
+      symbol: 'g',
+      effects: ['r a.[]', 'r b.[]'],
+      requires: [
+        'a[0] === (cond ? b[0] : null)',
+        '(cond ? a[0] : null) === b[0]',
+      ],
+      refused: true,
+    }],
+    EXT,
+  );
+  const pairedProgram = emitProgram(paired!);
+  assert.equal(textProblem(pairedProgram.text, paired!), undefined);
+  const req0 = pairedProgram.text.split('\n').find((l) => l.includes('js_ix_slot_checked(v0_a, 0)') && l.includes('js_ix_slot_checked(v1_b, 0)'))!;
+  assert.ok(req0, pairedProgram.text);
+  const reqLinesPaired = pairedProgram.text.split('\n').filter((l) => l.includes('v2_cond ? '));
+  assert.equal(reqLinesPaired.length, 2, pairedProgram.text);
+  // First clause: a[0] bound once before v2_cond ?, b[0] bound once after v2_cond ?.
+  assert.equal(reqLinesPaired[0]!.match(/js_ix_slot_checked\(v0_a, 0\)/g)?.length, 1);
+  assert.equal(reqLinesPaired[0]!.match(/js_ix_slot_checked\(v1_b, 0\)/g)?.length, 1);
+  assert.ok(reqLinesPaired[0]!.indexOf('js_ix_slot_checked(v0_a, 0)') < reqLinesPaired[0]!.indexOf('v2_cond ? '));
+  assert.ok(reqLinesPaired[0]!.indexOf('js_ix_slot_checked(v1_b, 0)') > reqLinesPaired[0]!.indexOf('v2_cond ? '));
+  // Second clause: b[0] bound once before v2_cond ?, a[0] bound once after v2_cond ?.
+  assert.equal(reqLinesPaired[1]!.match(/js_ix_slot_checked\(v1_b, 0\)/g)?.length, 1);
+  assert.equal(reqLinesPaired[1]!.match(/js_ix_slot_checked\(v0_a, 0\)/g)?.length, 1);
+  assert.ok(reqLinesPaired[1]!.indexOf('js_ix_slot_checked(v1_b, 0)') < reqLinesPaired[1]!.indexOf('v2_cond ? '));
+  assert.ok(reqLinesPaired[1]!.indexOf('js_ix_slot_checked(v0_a, 0)') > reqLinesPaired[1]!.indexOf('v2_cond ? '));
+  // Each clause produces exactly 2 contract_index obligations (4 total across the 2 clauses).
+  const idxObls = pairedProgram.obligations.filter((o) => o.kind === 'contract_index');
+  assert.equal(idxObls.length, 4, `expected 4 contract_index obligations, got ${idxObls.length}`);
 });
 
 // src-silver-p1-01: fractional number literal in quantifier bound must be wrapped in JSNumber.
@@ -154,7 +197,10 @@ test('src-silver-p3-02: top-level narrow and Number.* clauses over tagged elemen
     assert.ok(postconditions.length >= 1);
     for (const post of postconditions) {
       const span = sliceAt(program.text, post.silverSpan);
-      assert.ok(span.startsWith('let js_checked_slot_'), `expected span to start with let: ${span}`);
+      assert.ok(
+        span.startsWith('let js_checked_slot_') || span.startsWith('v1_cond ? '),
+        `expected span to start with let or guarded conditional: ${span}`,
+      );
       // Balanced parens: stripping opening '(' must also strip matching closing ')'.
       let depth = 0;
       for (const ch of span) {

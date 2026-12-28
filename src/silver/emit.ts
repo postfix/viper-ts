@@ -454,21 +454,21 @@ function withArguments(e: Expression, args: Expression[]): Expression {
   }
 }
 
-// The tagged/record elements and element-fields reached directly or through conditional branches.
-function slotOperands(operands: readonly Expression[]): { elements: Element[]; fields: ElementField[] } {
-  const flat: Expression[] = [];
-  const collect = (e: Expression): void => {
-    if (e.kind === 'conditional') {
-      collect(e.whenTrue);
-      collect(e.whenFalse);
-    } else flat.push(e);
-  };
-  operands.forEach(collect);
-  const elements = [...new Set(flat.flatMap((e) =>
+// The direct tagged/record elements and element-fields of operands (never hoisting out of conditionals).
+function directSlotOperands(operands: readonly Expression[]): { elements: Element[]; fields: ElementField[] } {
+  const elements = [...new Set(operands.flatMap((e) =>
     e.kind === 'element-field' ? [e.object]
       : e.kind === 'element' && (isTagged(e.type) || e.type === 'record') ? [e] : []))];
-  const fields = [...new Set(flat.filter((e): e is ElementField => e.kind === 'element-field'))];
+  const fields = [...new Set(operands.filter((e): e is ElementField => e.kind === 'element-field'))];
   return { elements, fields };
+}
+
+function hasConditionalSlot(e: Expression): boolean {
+  if (e.kind !== 'conditional') return false;
+  const check = (arm: Expression): boolean =>
+    arm.kind === 'conditional' ? check(arm.whenTrue) || check(arm.whenFalse)
+      : directSlotOperands([arm]).elements.length > 0;
+  return check(e.whenTrue) || check(e.whenFalse);
 }
 
 // The one place that makes a new object. Every other value of type Ref is a parameter or a copy of one:
@@ -723,8 +723,10 @@ class Writer {
 
   // Bind a direct tagged element once so that both of its fields use the same checked location.
   private withElementSlots(operands: readonly Expression[], clauseId: string | undefined, write: () => number): number {
-    const { elements, fields } = slotOperands(operands);
-    if (elements.length === 0) return write();
+    const found = directSlotOperands(operands);
+    const elements = found.elements.filter((e) => !this.boundSlots.has(e));
+    const fields = found.fields.filter((f) => !this.boundRecords.has(f));
+    if (elements.length === 0 && fields.length === 0) return write();
     if (clauseId === undefined) throw new TypeError('a tagged element of a clause has no clause');
     this.usesArrays = true;
     const start = this.text.length;
@@ -763,6 +765,18 @@ class Writer {
 
   // A tagged value used as its base type, with an obligation as a division has one.
   private narrow(e: Extract<Expression, { kind: 'narrow' }>, clauseId?: string): number {
+    if (e.operand.kind === 'conditional' && hasConditionalSlot(e.operand)) {
+      const cond = e.operand;
+      const start = this.text.length;
+      this.write('(');
+      this.expression(cond.condition, clauseId);
+      this.write(' ? ');
+      this.narrow({ ...e, operand: cond.whenTrue }, clauseId);
+      this.write(' : ');
+      this.narrow({ ...e, operand: cond.whenFalse }, clauseId);
+      this.write(')');
+      return start + 1;
+    }
     return this.withElementSlots([e.operand], clauseId, () => {
       const helper = `js_narrow_${{ Int: 'int', Bool: 'bool', JSNumber: 'number', JSString: 'string' }[this.type(e.type) as 'Int']}`;
       this.helpers.add(helper);
@@ -859,8 +873,7 @@ class Writer {
     this.usesLength ||= e.kind === 'length';
     this.usesArrays ||= e.kind === 'array-length';
     if (isTaggedEquality(e)) {
-      const equality = e as Equality;
-      return this.withElementSlots([equality.left, equality.right], clauseId, () => this.equality(equality, clauseId));
+      return this.taggedEquality(e as Equality, clauseId);
     }
     if (e.kind === 'unary' && e.operator.startsWith('Number.') && isTagged(e.operand.type)) return this.taggedPredicate(e, clauseId);
     if (e.kind === 'field') {
@@ -902,8 +915,54 @@ class Writer {
     return leftmost;
   }
 
+  // Distributes tagged equality over conditional operands that contain tagged/record slots so each
+  // js_ix_slot_checked / checkedRecord stays strictly inside its guarding branch.
+  private taggedEquality(equality: Equality, clauseId?: string): number {
+    if (equality.left.kind === 'conditional' && hasConditionalSlot(equality.left)) {
+      const cond = equality.left;
+      return this.withElementSlots([equality.right], clauseId, () => {
+        const start = this.text.length;
+        this.write('(');
+        this.expression(cond.condition, clauseId);
+        this.write(' ? ');
+        this.taggedEquality({ ...equality, left: cond.whenTrue }, clauseId);
+        this.write(' : ');
+        this.taggedEquality({ ...equality, left: cond.whenFalse }, clauseId);
+        this.write(')');
+        return start + 1;
+      });
+    }
+    if (equality.right.kind === 'conditional' && hasConditionalSlot(equality.right)) {
+      const cond = equality.right;
+      return this.withElementSlots([equality.left], clauseId, () => {
+        const start = this.text.length;
+        this.write('(');
+        this.expression(cond.condition, clauseId);
+        this.write(' ? ');
+        this.taggedEquality({ ...equality, right: cond.whenTrue }, clauseId);
+        this.write(' : ');
+        this.taggedEquality({ ...equality, right: cond.whenFalse }, clauseId);
+        this.write(')');
+        return start + 1;
+      });
+    }
+    return this.withElementSlots([equality.left, equality.right], clauseId, () => this.equality(equality, clauseId));
+  }
+
   // A predicate of Number on a tagged value: the tag is that of the number, and the payload passes.
   private taggedPredicate(e: Extract<Expression, { kind: 'unary' }>, clauseId?: string): number {
+    if (e.operand.kind === 'conditional' && hasConditionalSlot(e.operand)) {
+      const cond = e.operand;
+      const start = this.text.length;
+      this.write('(');
+      this.expression(cond.condition, clauseId);
+      this.write(' ? ');
+      this.taggedPredicate({ ...e, operand: cond.whenTrue }, clauseId);
+      this.write(' : ');
+      this.taggedPredicate({ ...e, operand: cond.whenFalse }, clauseId);
+      this.write(')');
+      return start + 1;
+    }
     const { helper } = ruleOf(e);
     this.usesNumber = true;
     this.usesBuiltins = true;
@@ -1693,7 +1752,7 @@ class Writer {
     }
     const wrappedBySlots = found.kind !== 'narrowing'
       && (e.kind === 'narrow' || (e.kind === 'unary' && e.operator.startsWith('Number.') && isTagged(e.operand.type)))
-      && slotOperands([e.operand]).elements.length > 0;
+      && (directSlotOperands([e.operand]).elements.length > 0 || hasConditionalSlot(e.operand));
     const form = wrappedBySlots || e.kind === 'quantifier' || isTaggedEquality(e) || comparesLengths(e) ? '()'
       : e.kind === 'element' || e.kind === 'element-field' || e.kind === 'variable' || e.kind === 'allocate' || e.kind === 'array-literal' || e.kind === 'call' || e.kind === 'wrap' || e.kind === 'narrow' ? ''
       : formOf(e).viper;

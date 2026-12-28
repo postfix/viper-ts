@@ -505,3 +505,54 @@ test("src-evidence-c2-p1-03: findInput propagates recordArrayCandidates 4000-att
   );
   assert.equal(search.nonVacuity.limitReached, true);
 });
+
+// 10. review-r1-p2 (model.ts): disjoint string-literal unions on aliased record views return null
+test("review-r1-p2: readCounterexample returns null when aliased views have disjoint string-literal unions", () => {
+  const overlapping = readCounterexample(
+    { a: "$Ref!val!0", b: "$Ref!val!0" },
+    [
+      { name: "a", type: "record", fields: [{ name: "tag", type: "string", entry: null, literals: ["x", "y"] }] },
+      { name: "b", type: "record", fields: [{ name: "tag", type: "string", entry: null, literals: ["y", "z"] }] },
+    ],
+  );
+  assert.ok(overlapping !== null);
+  assert.deepEqual(overlapping.objects?.[0], { id: "o0", fields: { tag: { type: "string", value: "y" } } });
+
+  const disjoint = readCounterexample(
+    { a: "$Ref!val!0", b: "$Ref!val!0" },
+    [
+      { name: "a", type: "record", fields: [{ name: "tag", type: "string", entry: null, literals: ["x"] }] },
+      { name: "b", type: "record", fields: [{ name: "tag", type: "string", entry: null, literals: ["y"] }] },
+    ],
+  );
+  assert.equal(disjoint, null);
+});
+
+// 11. review-r1-p2 (witness.ts): cross-shape aliasing accounts for added field bytes against MAX_INPUT_BYTES
+test("review-r1-p2: recordArrayCandidates accounts for cross-shape aliased field bytes when pruning", () => {
+  const huge = "z".repeat(40_000);
+  const fn: FunctionIr = {
+    name: "f",
+    span,
+    parameters: [
+      { kind: "parameter", index: 0, name: "r", type: "record", fields: ["a"] },
+      { kind: "parameter", index: 1, name: "xs", type: "record[]", length: 1, fields: ["b", "c", "d"] },
+    ],
+    locals: [],
+    returnType: "boolean",
+    requires: [],
+    ensures: [],
+    fields: [
+      { name: "a", type: "string", literals: [huge] },
+      { name: "b", type: "string", literals: [huge] },
+      { name: "c", type: "string", literals: [huge] },
+      { name: "d", type: "string", literals: [huge] },
+    ],
+    effects: [],
+    callees: [],
+    body: [{ kind: "return", span, value: lit(true, "boolean") }],
+  };
+  // Merging b, c, d (~120 KiB) onto r (already ~40 KiB) exceeds 128 KiB and must be pruned.
+  const yielded = [...candidates(fn)];
+  assert.equal(yielded.length, 0);
+});

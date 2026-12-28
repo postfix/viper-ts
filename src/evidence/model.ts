@@ -119,6 +119,7 @@ export function readCounterexample(
       if (seen.has(name)) return false;
       seen.add(name);
       const nextLiterals = literals ?? domainLiterals?.get(name);
+      if (nextLiterals && nextLiterals.length === 0) return false;
       let field = object.fields.get(name);
       if (!field) object.fields.set(name, (field = { type, value: null, ...(nextLiterals && { literals: nextLiterals }) }));
       else {
@@ -127,6 +128,7 @@ export function readCounterexample(
           field.literals = field.literals
             ? field.literals.filter((literal) => nextLiterals.includes(literal))
             : nextLiterals;
+          if (field.literals.length === 0) return false;
         }
       }
       if (entry === null) continue;
