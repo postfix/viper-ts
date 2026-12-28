@@ -178,6 +178,9 @@ export interface WorkFile { name: string; sha256: string; path?: string }
 // What trace.ts found for a rejected proof. `state` is left out when its text is longer than 128 KiB.
 export type ReceiptTrace = Omit<TraceReport, "first"> & { first?: Omit<FalseClause, "state"> & { state?: FalseClause["state"] } };
 
+export interface CandidateInputs { execution: "not_run"; inputs: FileInput[] }
+export const MAX_CANDIDATES = 4;
+
 export interface TargetResult {
   target: {
     relativePath: string;
@@ -194,6 +197,9 @@ export interface TargetResult {
   backend?: Backend;
   nonVacuity?: NonVacuity;
   replay?: Replay;
+  // Failing inputs of Silicon that meet `requires`, when no result of a run of them is known. They show no
+  // violation: nothing is known to have run them.
+  candidateInputs?: CandidateInputs;
   // Only for a target with a loop or a call whose trace ran.
   trace?: ReceiptTrace;
   absent?: Absent;
@@ -625,7 +631,8 @@ export function validateReceipt(value: unknown): string | null {
     return digest;
   };
   return checkRun(receipt) ?? checkSpans(receipt.diagnostics) ?? checkArtifacts(receipt, hashes) ?? first(receipt.targets, (target, i) => {
-    const found = checkVersion(target, receipt) ?? checkTarget(target, i, receipt, digestOf) ?? checkEvidence(target, i, receipt, hashes);
+    const found = checkVersion(target, receipt) ?? checkTarget(target, i, receipt, digestOf) ?? checkEvidence(target, i, receipt, hashes) ??
+      checkAside(target);
     return found === null ? null : `targets/${i}: ${found}`;
   }) ?? checkCycles(receipt.targets) ??
     laterProblem(receipt) ??
@@ -638,6 +645,14 @@ function first<T>(items: T[], check: (item: T, index: number) => string | null):
     if (found !== null) return found;
   }
   return null;
+}
+
+// What the receipt says beside the proof has to fit the claim and the status.
+function checkAside({ status, claim, replay, candidateInputs }: TargetResult): string | null {
+  if (candidateInputs === undefined) return null;
+  const fits = claim !== undefined && status !== "PROVED" && status !== "VIOLATION" && replay !== undefined &&
+    candidateInputs.inputs.every((input) => checkInput(fromFile(input), claim.inputDomain) === null);
+  return fits ? null : "candidate inputs that do not fit the target";
 }
 
 function checkVersion({ claim, obligations, reasonCode }: TargetResult, { schemaVersion }: Receipt): string | null {

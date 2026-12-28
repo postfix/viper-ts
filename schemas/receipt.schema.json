@@ -704,6 +704,15 @@
         "nonVacuity": { "$ref": "#/definitions/nonVacuity" },
         "replay": { "$ref": "#/definitions/replay" },
         "trace": { "$ref": "#/definitions/trace" },
+        "candidateInputs": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["execution", "inputs"],
+          "properties": {
+            "execution": { "const": "not_run" },
+            "inputs": { "type": "array", "minItems": 1, "maxItems": 4, "items": { "$ref": "#/definitions/witness" } }
+          }
+        },
         "absent": { "$ref": "#/definitions/absent" }
       },
       "dependencies": {

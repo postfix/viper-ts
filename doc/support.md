@@ -469,6 +469,16 @@ Without a container program or image, or for a file that does not fit this list,
 
 These checks have limits. A file of yours that is mounted over `/etc/hostname`, `/etc/hosts`, `/etc/resolv.conf` or a similar file of the engine is not noticed. A folder that is mounted over a point that the engine uses under `/proc`, `/sys` or `/dev`, other than the hidden folders and `/dev/mqueue`, is noticed only when its file system is not one of the kernel's kinds: a `tmpfs` folder, for example, is not. At a hidden folder, an empty `tmpfs` that is mounted whole and read-only is not noticed, nor is an empty read-only folder named `.empty-directory`. The values of `HOME` and `HOSTNAME` are only compared with what the container says about itself, so a text that a setting puts into both is not noticed. At commit aa4155f GitHub's run 51601299258 on ubuntu-24.04 ran the replay tests with Podman (89 passed, 1 skipped) and with Docker (88 passed, 2 skipped). The checks of variable values, hidden folders and `/dev/mqueue` changed after that run. GitHub's run 51614553951 at commit f948a93 (on `main` as 21a8b20) ran them again and passed, with Podman (90 passed, 1 skipped) and with Docker (89 passed, 2 skipped). They were also tried with Podman 5.4.2 (with crun and runc). This also holds for a file that only an import reaches, for example in a linked package.
 
+### Candidate inputs
+
+A rejected or undecided target whose inputs nothing ran, for example without a container program, can have `candidateInputs` in the receipt:
+
+```json
+"candidateInputs": { "execution": "not_run", "inputs": [[{ "type": "bigint", "value": "-7" }]] }
+```
+
+Each input is one that Silicon suggested and that meets `requires`, in the form of a witness file: a `bigint` in decimal digits, a `number` as the 16 hexadecimal digits of its 64 bits, a record or an array as `{ "arguments": [...], "objects": [...] }`. At most 4 inputs, whose values together are no longer than 128 KiB. Elements of an array and fields that Silicon does not give have a default value (`0n`, `0`, `true`, `""` or the first literal). A candidate shows nothing: it can be an input for which the function is right, and the status is the one without it. Run it yourself. Not every rejected proof has a candidate; strings and tagged values are not read.
+
 ## What is assumed and not checked
 
 No call from outside the listed functions is checked, so a proof holds only for callers that keep the assumptions. The receipt says so (`conditionalOn: "external-callers"`). It lists each assumption with its text, the file that states it and where it comes from: each parameter type, each `requires` clause, and these:

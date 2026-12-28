@@ -12,7 +12,7 @@ import {
   calleeRow, type CallAt,
 } from "./decision.ts";
 import {
-  assumptionsOf, PERMISSION_POLICY, closureOf, contractDigestOf, explainObligation, explainTarget, MAX_TRACE_STATE, obligationsFile, searchNote,
+  assumptionsOf, MAX_CANDIDATES, PERMISSION_POLICY, closureOf, contractDigestOf, explainObligation, explainTarget, MAX_TRACE_STATE, obligationsFile, searchNote,
   type Claim, type ClosureMember, type Diagnostic, type ReasonCode, type ReceiptTrace, type Replay, type SourcePosition,
   type Status, type TargetResult, type ClaimConstant, type Value,
 } from "./evidence/receipt.ts";
@@ -22,7 +22,7 @@ import { MAX_CONTENT_MARKS, MAX_FILE_MARKS, MAX_TOTAL_BYTES } from "./evidence/b
 import { fitBundle } from "./evidence/fit.ts";
 import type { ReplayRequest } from "./evidence/container.ts";
 import { replayTarget, type ReplayReport } from "./evidence/replay.ts";
-import { canonicalInput, fromFile, type Input, MAX_ELEMENTS } from "./evidence/input.ts";
+import { canonicalInput, fromFile, inputText, toFile, type Input, MAX_ELEMENTS } from "./evidence/input.ts";
 import { traceTarget, type TraceReport } from "./evidence/trace.ts";
 import { checkWitnesses, findInput, readWitnesses, satisfiesInTurns } from "./evidence/witness.ts";
 import { emptyPreconditions, OutOfWork } from "./evaluate.ts";
@@ -161,12 +161,14 @@ export function resultBytes(
     backend: { selectedMembers: members, observedMembers: members },
     nonVacuity: { witness },
     replay: { witness, concreteOutcome: { heap: witness.objects, accesses: [...accesses, ...used] } },
+    candidateInputs: { execution: "not_run", inputs: Array.from({ length: MAX_CANDIDATES }, () => witness) },
   });
   const shape = Buffer.byteLength(text);
   const longest = long ? MAX_VALUE_TEXT : 0;
-  // Two witnesses, a heap and a returned value, and the input and state of a trace.
+  // Two witnesses, a heap and a returned value, the input and state of a trace, and the candidates, which have the
+  // values of at most one input together.
   const marks = structureOf(Buffer.from(text)).marks + OTHER_MARKS;
-  return { short: shape + 3 * values * SHORT_VALUE + OTHER_BYTES, long: (first ? 6 : 4) * longest, marks };
+  return { short: shape + (3 + MAX_CANDIDATES) * values * SHORT_VALUE + OTHER_BYTES, long: (first ? 7 : 5) * longest, marks };
 }
 
 // A reason that this file finds itself.
@@ -1179,6 +1181,7 @@ async function proveTarget(
   let replay: Replay = { status: "not_needed" };
   let confinementFailure: string | undefined;
   let falseAt: string | undefined;
+  let candidateInputs: TargetResult["candidateInputs"];
   if (proof.replayDue) {
     const available = await container();
     const replayFolder = join(folder, "replay");
@@ -1205,6 +1208,8 @@ async function proveTarget(
     });
     replay = report.replay;
     falseAt = report.falseAt;
+    // Without a record no result of any run is known, so what Silicon suggested has shown nothing.
+    if (!report.record && replay.status !== "violation_found") candidateInputs = candidatesOf(report.suggested ?? []);
     if (report.start) invocations.add("container", report.start);
     if (report.record) save("replay.json", recordBytes(report.record));
     if (report.problem !== undefined) {
@@ -1237,7 +1242,21 @@ async function proveTarget(
         .replace(/^--tempDirectory=[\s\S]*/, "--tempDirectory=<temporary folder>")),
     },
     replay,
+    ...(candidateInputs && { candidateInputs }),
   };
+}
+
+// The first inputs, as far as their values together are no longer than those of one input may be.
+function candidatesOf(suggested: readonly Input[]): TargetResult["candidateInputs"] {
+  const inputs: Input[] = [];
+  let room = MAX_VALUE_TEXT;
+  for (const input of suggested) {
+    const size = inputText(input);
+    if (inputs.length === MAX_CANDIDATES || size > room) break;
+    inputs.push(input);
+    room -= size;
+  }
+  return inputs.length > 0 ? { execution: "not_run", inputs: inputs.map(toFile) } : undefined;
 }
 
 // The steps of one target (M4 design "Order of a run"). `counted` says that what the run holds has its share of

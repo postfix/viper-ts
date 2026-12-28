@@ -285,6 +285,8 @@ export interface ReplayReport {
   // came back.
   inputs: Input[];
   outcomes: (Outcome | null)[];
+  // Those of `inputs` that Silicon's counterexamples gave, in the order of `inputs`.
+  suggested?: Input[];
   // The content of replay.json, when a container ran.
   record?: { schemaVersion: 2; executionIdentity: ExecutionIdentity; runs: ReplayRun[] };
   // Why replay is unavailable or failed, for the target's diagnostics.
@@ -308,21 +310,24 @@ const UNJUDGED = "Some results were not judged: checking the postconditions need
 // work ended a source of inputs.
 async function inputsOf(
   { fn, recorded, counterexamples, model, inputDomain, witness, userInputs, workBudget }: ReplayOptions,
-): Promise<{ inputs: Input[]; notes: string[]; unchecked: boolean }> {
-  const suggested = counterexamples.flatMap((counterexample) => {
+): Promise<{ inputs: Input[]; suggested: Input[]; notes: string[]; unchecked: boolean }> {
+  const fromProver = counterexamples.flatMap((counterexample) => {
     const input = readCounterexample(counterexample, model, inputDomain);
     if (input === null) return [];
     // The replay loop reports oversized inputs without inspecting their domain.
     return !inputDomain || isTooLarge(input) || checkInput(input, inputDomain) === null ? [input] : [];
   });
+  // By text, so that a recorded input that Silicon gives again counts as one of its own.
+  const proverKeys = new Set(fromProver.filter((input) => !isTooLarge(input)).map((input) => sha256(canonicalInput(input))));
+  const suggested: Input[] = [];
   // By the hash of each input, the work that checking it took.
   const seen = new Map<string, number>();
   const inputs: Input[] = [];
   let room = MAX_INPUT_TEXT;
   const notes = new Set<string>();
-  const done = () => ({ inputs, notes: [...notes], unchecked: notes.has(UNCHECKED) });
+  const done = () => ({ inputs, suggested, notes: [...notes], unchecked: notes.has(UNCHECKED) });
   await prepareCandidates(fn);
-  for (const list of [recorded ? [recorded] : [], suggested, witness ? [witness] : [], userInputs, candidates(fn)]) {
+  for (const list of [recorded ? [recorded] : [], fromProver, witness ? [witness] : [], userInputs, candidates(fn)]) {
     const work = new Work(workBudget);
     try {
       for (const input of list) {
@@ -350,6 +355,7 @@ async function inputsOf(
           return done();
         }
         inputs.push(input);
+        if (proverKeys.has(key)) suggested.push(input);
         room -= size;
       }
     } catch (error) {
@@ -489,10 +495,10 @@ function hasLoopOrCall({ body, callees }: FunctionIr): boolean {
 export async function replayTarget(options: ReplayOptions): Promise<ReplayReport> {
   const { fn, run, folder } = options;
   // Chosen first: the trace of a target with a loop or a call needs them also when nothing runs.
-  const { inputs, notes, unchecked } = await inputsOf(options);
+  const { inputs, suggested, notes, unchecked } = await inputsOf(options);
   let outcomes: (Outcome | null)[] = inputs.map(() => null);
-  const unavailable = (problem: string): ReplayReport => ({ replay: { status: "unavailable" }, inputs, outcomes, problem });
-  const failed = (problem: string): ReplayReport => ({ replay: { status: "failed" }, inputs, outcomes, problem });
+  const unavailable = (problem: string): ReplayReport => ({ replay: { status: "unavailable" }, inputs, suggested, outcomes, problem });
+  const failed = (problem: string): ReplayReport => ({ replay: { status: "failed" }, inputs, suggested, outcomes, problem });
   const unconfined = (problem: string) => ({ ...failed(problem), confinementFailure: problem });
   if (!run && !options.broken) return unavailable("Replay needs a container program and its image");
   // M3 knows neither of the two. A run of another target without an imported file stays as it was.
