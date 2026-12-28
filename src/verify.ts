@@ -430,8 +430,9 @@ async function write(options: VerifyOptions, gathered: Gathered, failure: Failur
   // Here for every message of the receipt, also those that a target or the project brings.
   const home = homeOf(options);
   // Such a reason also takes what is said beside a proof.
-  const targets = gathered.targets.map(({ caveats, candidateInputs, ...target }) => ({
-    ...target, ...(!reason && { ...(caveats && { caveats }), ...(candidateInputs && { candidateInputs }) }), ...reason,
+  const targets = gathered.targets.map(({ caveats, candidateInputs, clauseAnswers, ...target }) => ({
+    ...target, ...(!reason && { ...(caveats && { caveats }), ...(candidateInputs && { candidateInputs }),
+      ...(clauseAnswers && { clauseAnswers }) }), ...reason,
     diagnostics: receiptDiagnostics(target.diagnostics, home),
   }));
   // Here for the run's diagnostics, so that their size counts below.

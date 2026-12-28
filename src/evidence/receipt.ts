@@ -187,6 +187,11 @@ export interface Caveat {
   span: SourcePosition;
 }
 
+// An input that meets requires, and a result, with the objects after the call where the clause needs a change, for
+// which a clause of ensures is false.
+export interface ClauseWitness { input: FileInput; result: Value; final?: HeapObject[] }
+export interface ClauseAnswer { clauseId: string; answer: "empty" | "meaningful" | "unknown"; witness?: ClauseWitness }
+
 export interface CandidateInputs { execution: "not_run"; inputs: FileInput[] }
 export const MAX_CANDIDATES = 4;
 
@@ -211,6 +216,8 @@ export interface TargetResult {
   candidateInputs?: CandidateInputs;
   // Only for a PROVED target that has one.
   caveats?: Caveat[];
+  // Of a PROVED target with ensures, one for each clause in their order.
+  clauseAnswers?: ClauseAnswer[];
   // Only for a target with a loop or a call whose trace ran.
   trace?: ReceiptTrace;
   absent?: Absent;
@@ -659,12 +666,20 @@ function first<T>(items: T[], check: (item: T, index: number) => string | null):
 }
 
 // What the receipt says beside the proof has to fit the claim and the status.
-function checkAside({ status, claim, replay, candidateInputs, caveats = [] }: TargetResult): string | null {
+function checkAside({ status, claim, replay, candidateInputs, caveats = [], clauseAnswers }: TargetResult): string | null {
   const ofClaim = ({ code, clauseId, callee }: Caveat) => status === "PROVED" && claim !== undefined &&
     (clauseId !== undefined) === code.startsWith("CLAUSE_") &&
     (clauseId === undefined || claim.postconditions.some(({ id }) => id === clauseId)) &&
     (callee === undefined || (clauseId === undefined && callee < (claim.callees?.length ?? 0)));
   if (!caveats.every(ofClaim)) return "a caveat that does not fit the target";
+  const answered = ({ clauseId, answer, witness }: ClauseAnswer, i: number) => clauseId === claim!.postconditions[i]!.id &&
+    (answer === "meaningful") === (witness !== undefined) && (witness === undefined || checkInput(fromFile(witness.input), claim!.inputDomain) === null) &&
+    // The mark of a clause and its answer say the same.
+    answer === (caveats.find((one) => one.clauseId === clauseId)?.code === "CLAUSE_ALWAYS_TRUE" ? "empty"
+      : caveats.some((one) => one.clauseId === clauseId) ? "unknown" : "meaningful");
+  if (clauseAnswers && (status !== "PROVED" || clauseAnswers.length !== claim?.postconditions.length || !clauseAnswers.every(answered))) {
+    return "a clause answer that does not fit the target";
+  }
   if (candidateInputs === undefined) return null;
   const fits = claim !== undefined && status !== "PROVED" && status !== "VIOLATION" && replay !== undefined &&
     candidateInputs.inputs.every((input) => checkInput(fromFile(input), claim.inputDomain) === null);

@@ -955,8 +955,7 @@ test("--timeout-ms replaces the saved time limit", { timeout: 600_000 }, async (
   const seeing: ReproduceOptions["runner"] = (given) => (limits.push(given.timeoutMs), runner(given));
   await reproduce({ ...repeat, runner: seeing });
   await reproduce({ ...repeat, runner: seeing, timeoutMs: 90_000 });
-  // Of each repeat, the proof and the probes that follow it.
-  assert.deepEqual(limits, [60_000, 60_000, 90_000, 90_000]);
+  assert.deepEqual(limits, [60_000, 90_000]);
 });
 
 test("a bundle without what a proof needs is refused", { timeout: 600_000 }, async () => {

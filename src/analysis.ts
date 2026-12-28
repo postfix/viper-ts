@@ -13,7 +13,7 @@ import {
 } from "./decision.ts";
 import {
   assumptionsOf, MAX_CANDIDATES, PERMISSION_POLICY, closureOf, contractDigestOf, explainObligation, explainTarget, MAX_TRACE_STATE, obligationsFile, searchNote,
-  type Caveat, type Claim, type ClosureMember, type Diagnostic, type ReasonCode, type ReceiptTrace, type Replay, type SourcePosition,
+  type Caveat, type Claim, type ClauseWitness, type ClosureMember, type Diagnostic, type ReasonCode, type ReceiptTrace, type Replay, type SourcePosition,
   type Status, type TargetResult, type ClaimConstant, type Value,
 } from "./evidence/receipt.ts";
 import { elementTypeOf, isArray, MAX_RECORD_PARAMETERS, numberText, stringText, type ArrayKind } from "./values.ts";
@@ -39,7 +39,8 @@ import { structureOf } from "./json.ts";
 import type { Expression, FunctionIr, Statement } from "./lower/ir.ts";
 import { lowerFunction, rules as enabledRules, type Callee } from "./lower/lower.ts";
 import { indexTermsOf } from "./lower/quantifiers.ts";
-import { loopCaveats, probeCaveats, type Probes } from "./probes.ts";
+import { clauseAnswers, loopCaveats, probeCaveats, type Probes } from "./probes.ts";
+import { clauseWitnesses } from "./meaning.ts";
 import { emitPrecondition, emitProbes, emitProgram, modelParameters, usesRecordSets, ProgramLimitError, type Program } from "./silver/emit.ts";
 import { MapBuilder } from "./silver/map.ts";
 import { resolvedClause, type ResolvedContract } from "./evidence/contract.ts";
@@ -969,6 +970,8 @@ interface Lowered {
   map?: MapBuilder;
   // Which probes follow a proof, and their program unless it is over a limit. None for an older receipt.
   probes?: Probes & { program?: { text: string; members: string[] } };
+  // For each clause of ensures, what shows that it says something.
+  witnesses?: (ClauseWitness | undefined)[];
 }
 
 // The typed form, the two programs and the claim of a checked target, if the limits of the run have room for it.
@@ -1066,8 +1069,6 @@ async function lowerTarget(run: TargetRun, { found, target, check, parsed, used,
   // Probed where the answer is not known without it: a function without a loop, also in its callees, returns.
   const loops = closureOf(index, (at) => (at === index ? { file, symbol, claim: { ...linked, features } }
     : { file: contracts[at]!.file, symbol: contracts[at]!.symbol, claim: judged[at]!.claim })).loops.length > 0;
-  const probes = options.receiptVersion === undefined && (loops || ir.ensures.length > 0)
-    ? { clauses: ir.ensures.length, never: loops } : undefined;
   // Counted without what version 3 adds, so that no target is refused for it (evidence design "Limits").
   const { permissionPolicy: _, result: __, ...counted } = claim;
   const stated = receiptText({ target, claim: counted, obligations: unjudged });
@@ -1084,6 +1085,10 @@ async function lowerTarget(run: TargetRun, { found, target, check, parsed, used,
   held.receipt += size;
   held.marks += marks;
   held.programs += programs;
+  // Older receipts have no marks. The search is of the input alone, so it decides about no other target.
+  const witnesses = options.receiptVersion === undefined ? await clauseWitnesses(ir) : [];
+  const unanswered = options.receiptVersion === undefined ? ir.ensures.filter((_, i) => !witnesses[i]).map(({ id }) => id) : [];
+  const probes = loops || unanswered.length > 0 ? { clauses: unanswered, never: loops } : undefined;
   const probeProgram = probes && probesWithin(ir, probes, Math.min(MAX_PROBE_PROGRAM_BYTES, MAX_RUN_PROBE_BYTES - held.probes));
   held.probes += probeProgram?.text.length ?? 0;
   const probed = probes && { ...probes, ...(probeProgram && { program: probeProgram }) };
@@ -1108,7 +1113,7 @@ async function lowerTarget(run: TargetRun, { found, target, check, parsed, used,
     if (node === undefined) throw new TypeError(`the obligation ${obligation.id} is on a line without a node`);
     return { ...obligation, nodeId: node };
   });
-  return { ir, program, precondition, obligations: mapped, claim, written, map, ...(probed && { probes: probed }) };
+  return { ir, program, precondition, obligations: mapped, claim, written, map, witnesses, ...(probed && { probes: probed }) };
 }
 
 // The probe program, or none when it is over a limit or cannot be written: a probe is then without an answer.
@@ -1123,7 +1128,7 @@ function probesWithin(ir: FunctionIr, probes: Probes, maxBytes: number) {
 
 async function proveTarget(
   { options, project, tools, work, files, index, contract, userInputs, container, compiler, start, calls, targets, invocations }: TargetRun,
-  { found, target, check, used }: Checked, { ir, program, precondition, obligations, claim, written, map, probes }: Lowered,
+  { found, target, check, used }: Checked, { ir, program, precondition, obligations, claim, written, map, probes, witnesses = [] }: Lowered,
 ): Promise<TargetResult> {
   const looped = check.loops.length > 0 || ir.callees.length > 0;
   const method = program.members.at(-1)!;
@@ -1280,6 +1285,8 @@ async function proveTarget(
     replay,
     ...(candidateInputs && { candidateInputs }),
     ...(caveats.length > 0 && { caveats }),
+    ...(decision.status === "PROVED" && options.receiptVersion === undefined && ir.ensures.length > 0 &&
+      { clauseAnswers: clauseAnswers(ir, witnesses, caveats) }),
   };
 
   // The marks of a proof: its loops and those of its callees, then what the probes showed.

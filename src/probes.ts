@@ -2,14 +2,14 @@
 // nothing of a call that does not return. The probes are a second Viper program, run only after a proof.
 import type { RunnerRun } from "./backend/runner.ts";
 import { unusable } from "./decision.ts";
-import type { Caveat, SourcePosition } from "./evidence/receipt.ts";
+import type { Caveat, ClauseAnswer, ClauseWitness, SourcePosition } from "./evidence/receipt.ts";
 import type { FunctionIr } from "./lower/ir.ts";
 import { clauseProbe, NEVER_PROBE } from "./silver/emit.ts";
 import { GIVE_UPS } from "./silver/obligations.ts";
 
 export interface Probes {
-  // The clauses of ensures that are probed, and whether `false` is.
-  clauses: number;
+  // The IDs of the clauses of ensures that are probed, which have no witness, and whether `false` is.
+  clauses: string[];
   never: boolean;
 }
 
@@ -39,6 +39,15 @@ export function loopCaveats(
   ];
 }
 
+/** What is said of each clause of ensures: a witness shows that it says something, a proved probe that it does not. */
+export function clauseAnswers(fn: FunctionIr, witnesses: readonly (ClauseWitness | undefined)[], caveats: readonly Caveat[]): ClauseAnswer[] {
+  return fn.ensures.map(({ id }, i): ClauseAnswer => {
+    const witness = witnesses[i];
+    if (witness) return { clauseId: id, answer: "meaningful", witness };
+    return { clauseId: id, answer: caveats.some((one) => one.clauseId === id && one.code === "CLAUSE_ALWAYS_TRUE") ? "empty" : "unknown" };
+  });
+}
+
 export function probeCaveats(
   fn: FunctionIr, probes: Probes, run: RunnerRun | undefined, members: string[],
 ): Caveat[] {
@@ -47,9 +56,9 @@ export function probeCaveats(
     const never = answer(run, members, NEVER_PROBE);
     if (never !== "fails") found.push({ code: never === "holds" ? "PROVES_FALSE" : "PROVES_FALSE_UNCHECKED", span: fn.span });
   }
-  for (const { id, span } of fn.ensures.slice(0, probes.clauses)) {
-    const always = answer(run, members, clauseProbe(id));
-    if (always !== "fails") found.push({ code: always === "holds" ? "CLAUSE_ALWAYS_TRUE" : "CLAUSE_UNCHECKED", clauseId: id, span });
+  for (const { id, span } of fn.ensures.filter((clause) => probes.clauses.includes(clause.id))) {
+    // A refused probe does not say that the clause can be false: Silicon can have failed to show what holds.
+    found.push({ code: answer(run, members, clauseProbe(id)) === "holds" ? "CLAUSE_ALWAYS_TRUE" : "CLAUSE_UNCHECKED", clauseId: id, span });
   }
   return found;
 }

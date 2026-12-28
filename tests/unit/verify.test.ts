@@ -203,8 +203,7 @@ test("a true contract is PROVED, and the bundle holds what was run", LIMIT, asyn
     0, "PROVED", null, [{ file: "src/abs.ts", symbol: "abs", status: "PROVED", reasonCode: null }],
   ]);
   assert.deepEqual([...bundle!.files.keys()].sort(), [
-    "contracts.json", "invocations.json", "targets/0/log.txt", "targets/0/map.json", "targets/0/obligations.json",
-    "targets/0/probe-log.txt", "targets/0/probe-result.json", "targets/0/probe.vpr", "targets/0/program.vpr",
+    "contracts.json", "invocations.json", "targets/0/log.txt", "targets/0/map.json", "targets/0/obligations.json", "targets/0/program.vpr",
     "targets/0/resolved-contract.json", "targets/0/runner-result.json", "toolchain.json",
   ]);
   // A package.json above the temporary folder is saved too, and then source/ stands for that folder.
@@ -834,8 +833,7 @@ test("the receipt names the paths in the runner's options without a folder, and 
   assert.equal(result.output.status, "PROVED");
   const { options } = result.receipt!.targets[0]!.backend!;
   assert.deepEqual(options, ["--exhaleMode=1", "--z3Exe=<z3Path>", "--tempDirectory=<temporary folder>"]);
-  // Of the proof and of the probes that follow it.
-  assert.deepEqual(given, [s.at("z3"), s.at("z3")]);
+  assert.deepEqual(given, [s.at("z3")]);
 });
 
 test("a path of the configuration that leads outside, with a fallback inside, refuses the project", LIMIT, async (t) => {
@@ -950,6 +948,7 @@ test("a PROVED bundle that its own files contradict is refused", LIMIT, async (t
   const clauses = /the clauses of targets\/0 are not those of contracts\.json/;
   await assert.rejects(forge((target) => {
     target.claim.postconditions.pop();
+    target.clauseAnswers.pop();
     target.obligations = target.obligations.filter((one: { clauseId?: string }) => one.clauseId !== "ensures[1]");
   }), clauses, "a postcondition left out");
   await assert.rejects(forge((target) => {
@@ -1665,7 +1664,7 @@ test("the bundle lists every compiler and prover that the run started, with no p
   const { command, runs } = JSON.parse(text);
   assert.deepEqual(command, { name: "verify", timeoutMs: s.options.timeoutMs, witnesses: false });
   assert.deepEqual([...new Set(runs.map((one: { target: number | null; tool: string }) => `${one.target} ${one.tool}`))],
-    ["null compiler", "0 runner", "0 probe"]);
+    ["null compiler", "0 runner"]);
   const [compiler] = runs;
   assert.deepEqual([compiler.program, compiler.arguments[0], compiler.environment.VIPER_TS_COMPILER], ["<compiler>", "--api", "<compiler>"]);
   const proof = runs.findLast((one: { tool: string }) => one.tool === "runner");

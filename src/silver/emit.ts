@@ -2447,17 +2447,17 @@ export const NEVER_PROBE = 'p_never';
 export const clauseProbe = (id: string) => `p_${plain(id).replace(/_$/, '')}`;
 
 /**
- * One method for each probe, which Silicon is to refuse at its postcondition. The probe of one of the first
+ * One method for each probe, which Silicon is to refuse at its postcondition. The probe of one of the
  * `clauses` of ensures proves that clause after a call of a function that is known by its effects alone, so for any
  * result and any allowed change. `never` proves `false` of the body.
  */
 export function emitProbes(
-  fn: FunctionIr, { clauses, never }: { clauses: number; never: boolean }, maxBytes: number,
+  fn: FunctionIr, { clauses, never }: { clauses: readonly string[]; never: boolean }, maxBytes: number,
 ): { text: string; members: string[] } {
   const { span } = fn;
   // Without clauses: a caller of it learns only what its effects and types say.
   const unknown = { file: '', symbol: fn.name, target: -1, fn: { ...fn, requires: [], ensures: [], callees: [], body: [] } };
-  const all: FunctionIr = clauses > 0 ? { ...fn, callees: [...fn.callees, unknown] } : fn;
+  const all: FunctionIr = clauses.length > 0 ? { ...fn, callees: [...fn.callees, unknown] } : fn;
   const out = new Writer(all, maxBytes);
   out.callees();
   const members: string[] = [];
@@ -2475,7 +2475,7 @@ export function emitProbes(
     kind: 'call', callee: fn.callees.length, type: fn.returnType, span,
     arguments: fn.parameters.map((variable): Expression => ({ kind: 'variable', variable, type: variable.type, span })),
   };
-  for (const clause of fn.ensures.slice(0, clauses)) {
+  for (const clause of fn.ensures.filter(({ id }) => clauses.includes(id))) {
     probe(clauseProbe(clause.id), { ...all, locals: [], ensures: [clause], body: [{ kind: 'return', value: call, span }] });
   }
   const program = out.program(...members);

@@ -317,7 +317,7 @@ async function compareTarget(
   differ("resource_limit", unanswered);
   if (a.status === "PROVED" && b.status === "PROVED" && !unanswered) {
     differ("program", !same(old("probe.vpr"), now("probe.vpr")));
-    differ("receipt", !isDeepStrictEqual(a.caveats, b.caveats) || !bothHave("probe-log.txt") ||
+    differ("receipt", !isDeepStrictEqual(a.caveats, b.caveats) || !isDeepStrictEqual(a.clauseAnswers, b.clauseAnswers) || !bothHave("probe-log.txt") ||
       (!marks.some(({ code }) => code.endsWith("_UNCHECKED")) && result("probe-result.json")));
   }
   return order(found);

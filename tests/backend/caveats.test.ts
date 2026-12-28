@@ -14,6 +14,7 @@ export function same(x: bigint): bigint { return x; }
 export function frame(a: { value: bigint }): bigint { a.value = a.value; return a.value; }
 export function keep(a: { value: bigint }): bigint { return a.value; }
 export function half(x: number): number { return x / 2; }
+export function seven(x: bigint): number { return 7.5; }
 export type Cell = { value: bigint };
 export function first(a: [Cell]): bigint { return a[0].value; }
 `;
@@ -37,6 +38,8 @@ test("Silicon marks what proves too much, and only that", { timeout: 900_000 }, 
     contract("frame", { ensures: ["a.value === old(a.value)", "result === a.value"], effects: [write] }),
     contract("keep", { ensures: ["a.value === old(a.value)"], effects: [read] }),
     contract("half", { ensures: ["result === result", "result === x / 2"] }),
+    // True for every number, and Silicon does not prove it: that says nothing about the clause.
+    contract("seven", { ensures: ["result !== 7.5 || result % 2 === 1.5"] }),
     contract("first", { ensures: ["result === result", "result === a[0].value"], effects: [{ root: "a", elements: true, field: "value", mode: "read" }] }),
   ];
   const s = setup(t, { files: { "src/f.ts": SOURCE }, targets });
@@ -64,6 +67,12 @@ test("Silicon marks what proves too much, and only that", { timeout: 900_000 }, 
     // NaN === NaN is false: the clause says that the result is a number, which a result need not be.
     ["half", "NOT_PROVED", "OBLIGATION_REJECTED", []],
     // A probe of a function of an array of records, whose havocked callee writes its permissions with sets.
+    ["seven", "NOT_PROVED", "OBLIGATION_REJECTED", []],
     ["first", "PROVED", null, [["CLAUSE_ALWAYS_TRUE", "ensures[0]"]]],
   ], JSON.stringify(output));
+  assert.deepEqual(receipt!.targets.map(({ target, clauseAnswers = [] }) => [target.symbol, clauseAnswers.map(({ answer }) => answer).join()]), [
+    ["never", "meaningful"], ["ofNever", "meaningful"], ["blind", "meaningful"], ["counted", "meaningful"],
+    ["same", "empty,meaningful,empty"], ["frame", "meaningful,meaningful"], ["keep", "empty"], ["half", ""],
+    ["seven", ""], ["first", "empty,meaningful"],
+  ]);
 });

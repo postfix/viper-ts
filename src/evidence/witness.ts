@@ -221,6 +221,10 @@ function listsOf(fn: FunctionIr): (type: Type, literals?: readonly string[], nul
   };
 }
 
+// The values that a search tries for a part of this type.
+export const valuesFor = (fn: FunctionIr, type: Type, literals?: readonly string[], nullable?: readonly Nullish[]): Value[] =>
+  listsOf(fn)(type, literals, nullable);
+
 const unwrapped = (e: Expression): Expression => (e.kind === "wrap" || e.kind === "narrow" ? unwrapped(e.operand) : e);
 
 // The name of the parameter or field that the expression reads: its index among the parameters, and the field.

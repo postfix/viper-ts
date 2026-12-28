@@ -728,6 +728,29 @@
             }
           }
         },
+        "clauseAnswers": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["clauseId", "answer"],
+            "properties": {
+              "clauseId": { "$ref": "#/definitions/text" },
+              "answer": { "enum": ["empty", "meaningful", "unknown"] },
+              "witness": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["input", "result"],
+                "properties": {
+                  "input": { "$ref": "#/definitions/witness" },
+                  "result": { "$ref": "#/definitions/value" },
+                  "final": { "type": "array", "items": { "type": "object" } }
+                }
+              }
+            }
+          }
+        },
         "absent": { "$ref": "#/definitions/absent" }
       },
       "dependencies": {

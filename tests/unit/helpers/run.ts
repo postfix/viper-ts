@@ -83,7 +83,7 @@ const PRELUDES = readdirSync(join(REPOSITORY, "semantics")).filter((name) => nam
 // The members that Silicon reports: not a header of a callee, which is a method without a body.
 export function membersOf(program: string): string[] {
   const own = PRELUDES.reduce((text, prelude) => text.replace(prelude, ""), program);
-  return [...own.matchAll(/^(?:method|function) (\w+)/gm)].map((found) => found[1]!).filter((name) => !/^m\d+_/.test(name));
+  return [...own.matchAll(/^(?:method|function) (\w+)/gm)].map((found) => found[1]!).filter((name) => !/^m\d+_/.test(name) && name !== "js_num_rem");
 }
 
 // A runner that answers as Silicon would: `decide` gives the errors of each program.

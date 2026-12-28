@@ -462,11 +462,21 @@ A `PROVED` target can have `caveats` in the receipt, in the output of `verify` a
 | `PROVES_FALSE` | `ensures: ["false"]` is proved too, here or in a called function: the proof says nothing. It is tried only when there is a loop. |
 | `PROVES_FALSE_UNCHECKED` | That proof gave no answer. |
 | `CLAUSE_ALWAYS_TRUE` | The clause (`clauseId`) holds for every result and every change that `effects` allows, so it says nothing of the function, as `result === result` on a `bigint`. `a.value === old(a.value)` of a function that may write `a.value` is not such a clause. |
-| `CLAUSE_UNCHECKED` | That proof gave no answer. |
+| `CLAUSE_UNCHECKED` | Neither shown: no values make the clause false, and Silicon did not prove that it holds for all. |
+
+A `PROVED` target with `ensures` also has `clauseAnswers`, one for each clause in their order, so that a reader sees that the question was asked:
+
+| `answer` | Meaning |
+|---|---|
+| `meaningful` | `witness` has an input that meets `requires` (`input`), a result (`result`) and, where a write is needed, the objects after the call (`final`) for which the clause is false. Viper-TS computes this itself; a proof that Silicon refused never counts. |
+| `empty` | The clause holds for every result (`CLAUSE_ALWAYS_TRUE`). |
+| `unknown` | Neither (`CLAUSE_UNCHECKED`). |
+
+The witness is searched among small values, so a clause that only a rare value makes false is `unknown`.
 
 Each has a `span`: of the loop, of the call, of the function or of the clause. `callee` is the index in `claim.callees`; a caller has `MAY_NOT_END` and both `PROVES_FALSE` codes from there, not the clause codes. A probe without an answer is always a mark. No mark does not mean that the contract says all that you mean.
 
-After a proof, Viper-TS starts Silicon once more, with `targets/<n>/probe.vpr`: one method for each clause of `ensures`, which calls a function that is known by its effects alone, and one with `false` for a function with loops. A method that Silicon proves is a mark. It runs when there is a clause or a loop, so most targets take about twice the time. A probe program over 4 MiB, or one that brings those of a run over 32 MiB, is not made, and each of its marks is then `_UNCHECKED`. `invocations.json` names the start `probe`. `reproduce` runs the probes again; a bundle of an earlier build without them does not match a repeat that finds a mark.
+After a proof, Viper-TS starts Silicon once more, with `targets/<n>/probe.vpr`, when a clause has no witness or the function has loops: one method for each such clause, which calls a function that is known by its effects alone, and one with `false`. A method that Silicon proves is a mark. A probe program over 4 MiB, or one that brings those of a run over 32 MiB, is not made, and each of its marks is then `_UNCHECKED`. `invocations.json` names the start `probe`. `reproduce` runs the probes again; a bundle of an earlier build without them does not match a repeat that finds a mark.
 
 ### Reasons for loops and calls
 
