@@ -133,7 +133,7 @@ test('a substituted whole numeric bound becomes an Int and other numeric literal
   };
 
   assert.match(await emitCall('4'), /q0_i < 4/);
-  assert.match(await emitCall('1.5'), /q0_i < js_ix_bound\(4609434218613702656\)/);
+  assert.match(await emitCall('1.5'), /q0_i < js_ix_bound\(js_num\(js_bits64\(4609434218613702656\)\)\)/);
 
   const [, caller] = await lowerControl(
     'export function positive(a: bigint[], limit: number): boolean { return true; } export function f(a: bigint[], n: number): boolean { return positive(a, n); }',
@@ -146,7 +146,7 @@ test('a substituted whole numeric bound becomes an Int and other numeric literal
   assert.ok(statement?.kind === 'return' && statement.value.kind === 'call');
   if (!statement || statement.kind !== 'return' || statement.value.kind !== 'call') return;
   statement.value.arguments[1] = { kind: 'literal', type: 'number', value: NaN, span: statement.value.arguments[1]!.span };
-  assert.match(stripNodes(emitProgram(caller!).text), /q0_i < js_ix_bound\(9221120237041090560\)/);
+  assert.match(stripNodes(emitProgram(caller!).text), /q0_i < js_ix_bound\(js_num\(js_bits64\(9221120237041090560\)\)\)/);
 });
 
 test('distinct Unicode binders stay distinct in a paired Viper quantifier', async () => {
