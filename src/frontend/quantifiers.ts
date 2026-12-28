@@ -5,13 +5,13 @@ import {
   type NumericLiteral, type ParenthesizedExpression, type PrefixUnaryExpression, type PropertyAccessExpression,
 } from 'typescript/ast';
 import type { ConstantUse } from './constants.ts';
-import { checkExpression, type ExpressionContext, type ExpressionType } from './subset.ts';
+import { checkExpression, kindOf, type ExpressionContext, type ExpressionType } from './subset.ts';
 import { quantifierOf, type Quantifier } from '../lower/lower.ts';
 import { isArray } from '../values.ts';
 
 // Names that a bound name cannot take, beside those that the clause can see. The reserved words of JavaScript
 // that the parser reads as a name are among them.
-const NOT_BOUND = new Set(['result', 'old', 'forall', 'exists', 'undefined', 'NaN', 'Infinity', 'Math', 'eval',
+const NOT_BOUND = new Set(['result', 'old', 'forall', 'exists', 'undefined', 'NaN', 'Infinity', 'Math', 'Number', 'Object', 'eval',
   'arguments', 'await', 'break', 'case', 'catch', 'class', 'const', 'continue', 'debugger', 'default', 'delete', 'do',
   'else', 'enum', 'export', 'extends', 'false', 'finally', 'for', 'function', 'if', 'implements', 'import', 'in',
   'instanceof', 'interface', 'let', 'new', 'null', 'package', 'private', 'protected', 'public', 'return', 'static',
@@ -132,7 +132,7 @@ export function quantifiers(root: Node, names: ClauseNames, reject: (message: st
       if (questionDotToken || array === undefined || (name as Identifier).text !== 'length') return undefined;
       const type = names.type(array);
       if (type === undefined) return { variable: false, unknown: node };
-      return typeof type === 'string' && isArray(type) ? { variable: false } : undefined;
+      return isArray(kindOf(type)) ? { variable: false } : undefined;
     }
     const name = nameOf(node);
     if (name === undefined) return undefined;
@@ -191,7 +191,8 @@ export function quantifiers(root: Node, names: ClauseNames, reject: (message: st
               mentions = true;
               if (!uses.has(part)) uses.set(part, false);
             }
-            part.forEachChild((child) => { inside.push(child); });
+            if (part.kind === SyntaxKind.PropertyAccessExpression) inside.push((part as PropertyAccessExpression).expression);
+            else part.forEachChild((child) => { inside.push(child); });
           }
           if (mentions) {
             const file = node.getSourceFile();
@@ -281,7 +282,8 @@ export function quantifiers(root: Node, names: ClauseNames, reject: (message: st
         for (let part = inside.pop(); part; part = inside.pop()) {
           const used = nameOf(part);
           if (used !== undefined && bound.has(used)) uses.set(unwrapped(part), false);
-          part.forEachChild((child) => { inside.push(child); });
+          if (part.kind === SyntaxKind.PropertyAccessExpression) inside.push((part as PropertyAccessExpression).expression);
+          else part.forEachChild((child) => { inside.push(child); });
         }
         const type = checkExpression(context, found.unknown ?? term, depth + 1);
         if (type !== undefined && (found.unknown || type !== 'number')) report(BOUND);

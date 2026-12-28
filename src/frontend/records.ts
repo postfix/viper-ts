@@ -172,6 +172,7 @@ const UNION = 'a union type holds one of bigint, boolean, number, string or stri
 
 // The `null` or `undefined` that a member of a union is, if it is one.
 function nullishMember(part: TypeNode): Nullish | undefined {
+  while (part.kind === SyntaxKind.ParenthesizedType) part = (part as ParenthesizedTypeNode).type;
   if (part.kind === SyntaxKind.UndefinedKeyword) return 'undefined';
   return part.kind === SyntaxKind.LiteralType && (part as LiteralTypeNode).literal.kind === SyntaxKind.NullKeyword
     ? 'null' : undefined;
@@ -286,7 +287,7 @@ async function readMembers(
     const written = type && await followType(type, checker, known, readable);
     members.set(named.name, postfixToken?.kind === SyntaxKind.QuestionToken ? { kind: 'optional' }
 
-      : written?.kind === 'value'
+      : written?.kind === 'value' && (!written.literals || written.literals.length <= MAX_LITERALS)
         ? { kind: 'value', type: written.type, ...(written.literals && { literals: written.literals }),
           ...(written.nullable && { nullable: written.nullable }), readonly: [...modifiers ?? []].some((m) => m.kind === SyntaxKind.ReadonlyKeyword) }
         : { kind: 'other' });

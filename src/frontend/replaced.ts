@@ -247,8 +247,10 @@ function factsOf(file: SourceFile): FileFacts {
     if (statement.kind === SyntaxKind.ExportDeclaration) {
       const { exportClause, isTypeOnly } = statement as ExportDeclaration;
       if (!exportClause) {
-        found.star = first(found.star, statement);
-        if (!isTypeOnly) found.stars.push(statement as ExportDeclaration);
+        if (!isTypeOnly) {
+          found.star = first(found.star, statement);
+          found.stars.push(statement as ExportDeclaration);
+        }
       } else if (exportClause.kind === SyntaxKind.NamespaceExport) {
         found.exported.set((exportClause as NamespaceExport).name.text, exportClause);
       } else {
@@ -409,7 +411,7 @@ export async function replacements(
     let symbol = (await exportsOf(file, checker)).get(exported);
     if (!symbol) continue;
     if (symbol.flags & SymbolFlags.Alias) symbol = await checker.getAliasedSymbol(symbol);
-    if (symbol.id === await own() || (!facts.star && !(symbol.flags & SymbolFlags.Value))) continue;
+    if ((exported === name && symbol.id === await own()) || (!facts.star && !(symbol.flags & SymbolFlags.Value))) continue;
     refuse(node, (where) => exported === name
       ? `the file exports something else as ${name}, at ${where}, so a caller can get another function`
       : `the file exports ${exported === 'then' ? exported : `"${exported}"`}, at ${where}, through which a caller can get another function`);

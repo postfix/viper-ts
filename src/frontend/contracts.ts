@@ -16,7 +16,7 @@ import { clientOptions, type CompilerStart } from '../confine.ts';
 import { watched, type ProjectTarget } from './project.ts';
 import type { SourcePosition } from './snapshot.ts';
 import type { RecordType } from './records.ts';
-import { elementAccesses, MAX_ELEMENT_ACCESSES, TOO_MANY_ACCESSES,
+import { elementAccesses, isRecordArray, MAX_ELEMENT_ACCESSES, TOO_MANY_ACCESSES,
   checkExpression, listed, staticType, objectName, only, type ExpressionContext, type ExpressionType, type LoopCheck, type Parameter, useGlobal,
 } from './subset.ts';
 
@@ -343,10 +343,10 @@ export function checkClauses(
       used,
       checks,
       // A parameter or a local of the name is what the clause means by it.
-      globalUndefined: () => !undefinedHidden && names.type('undefined', insideOld) === undefined,
-      math: () => math === true && names.type('Math', insideOld) === undefined,
+      globalUndefined: () => !undefinedHidden && names.type('undefined', false) === undefined,
+      math: () => math === true && names.type('Math', false) === undefined,
       builtin: ({ expression, name }) => expression.kind === SyntaxKind.Identifier
-        && names.type((expression as Identifier).text, insideOld) === undefined
+        && names.type((expression as Identifier).text, false) === undefined
         && globals?.includes(`${(expression as Identifier).text}.${(name as Identifier).text}`) === true,
       // A clause is not compiled, so no name of the compiler's can change it.
       printsSeparatedLiterals: false,
@@ -374,6 +374,10 @@ export function checkClauses(
         }
         const type = names.type(text, insideOld);
         if (type) return type;
+        if (insideOld && names.type(text, false) !== undefined) {
+          reject(`${text} is not allowed here`);
+          return undefined;
+        }
         if (globals?.includes(text)) {
           // The place of the rules is not needed: a closed gate names the clause.
           return useGlobal({ add: (rule) => used.add(rule) }, text, node);
@@ -397,7 +401,7 @@ export function checkClauses(
         }
         const record = object ?? this.identifier(objectName(node));
         if (!record) return undefined;
-        if (typeof record === 'string') {
+        if (typeof record === 'string' || (object === undefined && isRecordArray(record))) {
           reject(`${root} is not a record`);
           return undefined;
         }

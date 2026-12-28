@@ -484,7 +484,7 @@ const OWN_THIS = new Set([
 // `Object`, whatever the project declares for it.
 function readsConstructor(node: Node): boolean {
   if (node.kind === SyntaxKind.StringLiteral || node.kind === SyntaxKind.NoSubstitutionTemplateLiteral) {
-    return (node as unknown as { text: string }).text === 'constructor';
+    return (node as unknown as { text: string }).text === 'constructor' && isKey(node);
   }
   if (node.kind !== SyntaxKind.Identifier || (node as Identifier).text !== 'constructor') return false;
   const parent = node.parent;

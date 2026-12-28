@@ -18,6 +18,7 @@ import { ruleFor, ruleOn, rules, updateOf, type Update } from '../lower/lower.ts
 import { arrayDomainsOverlap, arrayOf, domainType, elementLiteralsOf, elementNullablesOf, elementOf, elementTypeOf, type ElementType, isArray, MAX_ARRAYS, MAX_RECORD_FIELDS, MAX_RECORD_PARAMETERS, type ArrayKind, type ValueType, baseOf, isTagged, type Nullish, type ScalarType } from '../values.ts';
 import { bare, constantRules, MAX_BIGINT_LITERAL, type Constant, type ConstantUse } from './constants.ts';
 import { numberLiteralProblem } from './number-literal.ts';
+import { hidingDirectiveInSource } from './precheck.ts';
 import { stringLiteralProblem } from './string-literal.ts';
 import type { ProjectTarget } from './project.ts';
 import type { InvariantEntry, TargetContract } from './contracts.ts';
@@ -570,9 +571,10 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
   // `a.f`, or `.length` of a string, which may be any expression.
   function propertyOf(access: PropertyAccessExpression): ExpressionType | undefined {
     const { expression, name } = access;
+    let object: ExpressionType | undefined;
     if (name.kind === SyntaxKind.Identifier && (name as Identifier).text === 'length') {
       only(context, access, [expression, name]);
-      const object = checkExpression(context, expression, depth + 1);
+      object = checkExpression(context, expression, depth + 1);
       if (!object) return undefined;
       const kind = kindOf(object);
       if (isArray(kind)) {
@@ -591,9 +593,11 @@ export function checkExpression(context: ExpressionContext, node: Node, depth: n
       }
     }
     if (recordElementObject(expression)) {
-      only(context, access, [expression, name]);
-      const object = checkExpression(context, expression, depth + 1);
-      if (object === undefined) return undefined;
+      if (object === undefined) {
+        only(context, access, [expression, name]);
+        object = checkExpression(context, expression, depth + 1);
+        if (object === undefined) return undefined;
+      }
       return context.property(access, object);
     }
     return accessOfName(context, access) ? context.property(access) : undefined;
@@ -929,7 +933,10 @@ function checkCall(walk: Walk, node: CallExpression, scope: Scope, depth: number
       record = type;
       fields = new Map(parameter.fields.map((field) => [field.name, field]));
     }
-    for (const name of touched.get(parameter.name) ?? []) {
+    const requiredFields = parameter.type === 'array'
+      ? parameter.fields.map((field) => field.name)
+      : [...touched.get(parameter.name) ?? []];
+    for (const name of requiredFields) {
       const { type: wanted, literals, nullable } = fields.get(name)!;
       const member = record.members.get(name);
       if (member?.kind !== 'value' || domainType(member.type, member.literals, member.nullable) !== domainType(wanted, literals, nullable)) {
@@ -1503,11 +1510,13 @@ async function checkStatement(walk: Walk, node: Statement, scope: Scope, depth: 
       const { expression } = node as ExpressionStatement;
       only(walk, node, [expression]);
       if (expression.kind === SyntaxKind.CallExpression) {
-        // A call of `Math` is checked as the value that it is: what it computes is dropped.
+        // A call of `Math`, `Number` or `Object` is checked as the value that it is: what it computes is dropped.
         const { expression: callee } = expression as CallExpression;
         const object = callee.kind === SyntaxKind.PropertyAccessExpression ? (callee as PropertyAccessExpression).expression : undefined;
-        if (object?.kind === SyntaxKind.Identifier && walk.maths.has(object.pos)) typeOf(walk, expression, scope, depth);
-        else checkCall(walk, expression as CallExpression, scope, depth);
+        if (object?.kind === SyntaxKind.Identifier && (walk.maths.has(object.pos) ||
+          (walk.globals.has(object.pos) && !lookup(scope, (object as Identifier).text)))) {
+          typeOf(walk, expression, scope, depth);
+        } else checkCall(walk, expression as CallExpression, scope, depth);
         return;
       }
       const targets = walk.arraysOpen ? 'to a variable, a field or an element of an array' : 'to a variable or a field';
@@ -1707,10 +1716,10 @@ export async function checkFunction(
   };
 
   // A directive can hide any type error, also one outside the target.
-  const directive = /@ts-(ignore|expect-error|nocheck)/i.exec(file.text);
+  const directive = hidingDirectiveInSource(file.text);
   if (directive) {
-    const range = { start: directive.index, end: directive.index + directive[0].length };
-    found.push({ check: 0, reasonCode: 'UNSUPPORTED_SYNTAX', message: `the file hides type errors with ${directive[0]}`, range });
+    const range = { start: directive.start, end: directive.end };
+    found.push({ check: 0, reasonCode: 'UNSUPPORTED_SYNTAX', message: `the file hides type errors with ${directive.text}`, range });
   }
   for (const { message, range } of await replacements(fn, checker, target)) {
     // What stands inside the function is refused below: the body has no such statement or name.

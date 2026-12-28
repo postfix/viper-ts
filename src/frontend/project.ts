@@ -25,7 +25,7 @@ import { installedPrograms, type Pin } from "../toolchain.ts";
 import { checkProjectCompiler, CompilerError } from "./compiler.ts";
 import { refusal } from "../terminal.ts";
 import { clientOptions, type CompilerStart } from "../confine.ts";
-import { crashesCompiler } from "./precheck.ts";
+import { crashesCompiler, hidingDirectiveInSource } from "./precheck.ts";
 import { replacements, exportsValue } from "./replaced.ts";
 import { count, declaredNames, due, globalTypes, mathChangeIn, turn, type Intrinsic } from "./math.ts";
 import { createTree, procIsOwn, type Tree } from "../cgroup.ts";
@@ -1219,9 +1219,9 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
 
   // Whether the compiled text has an import or an export, as the compiler reads it. A text that would crash
   // the compiler counts as one without.
-  async function hasModuleSyntax(name: string, javascript: string): Promise<boolean> {
+  async function hasModuleSyntax(name: string, javascript: string, jsx = false): Promise<boolean> {
     if (crashesCompiler(javascript)) return false;
-    const lease = await api.createSourceFile(`${name}.emitted.js`, javascript);
+    const lease = await api.createSourceFile(`${name}.emitted${jsx ? ".jsx" : ".js"}`, javascript);
     try {
       return lease.sourceFile.externalModuleIndicator !== undefined;
     } finally {
@@ -1243,11 +1243,11 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
   async function emit(program: Project["program"], name: string, source: SourceFile): Promise<Emitted> {
     const { outputFiles } = await program.getJavaScriptEmit([name]);
     snapshot.check();
-    const [output, file] = [...outputFiles].find(([output]) => /\.m?js$/.test(output)) ?? [];
+    const [output, file] = [...outputFiles].find(([output]) => /\.([cm]?js|jsx)$/.test(output)) ?? [];
     const javascript = file?.text;
     const runsAsScript = !name.endsWith(".mts") && !(javascript === undefined
       ? source.externalModuleIndicator !== undefined
-      : await hasModuleSyntax(name, javascript)) && packageType(name) !== "module";
+      : await hasModuleSyntax(name, javascript, output?.endsWith(".jsx") === true)) && packageType(name) !== "module";
     snapshot.check();
     return { javascript, output, runsAsScript };
   }
@@ -1529,6 +1529,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
       }
       if (added.length > 0) return runs(file);
       for (const statement of loading) {
+        if (!loaded.has(specifierOf(statement))) continue;
         if (!/^\.\.?\//.test(specifierOf(statement))) return runs(file);
         const next = await fileBehind(own, file, statement);
         if ("problem" in next) return { why: next.problem };
@@ -1625,12 +1626,12 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
   // Whether the JavaScript of the file can have the import that the source writes, or undefined when there is no
   // JavaScript to ask. The compiler leaves out an import that only types need.
   async function writtenImports(name: string, file: Loads): Promise<((specifier: string) => boolean) | undefined> {
-    const { javascript } = await emitted(file.own.program, name, file.source);
+    const { javascript, output } = await emitted(file.own.program, name, file.source);
     if (javascript === undefined || crashesCompiler(javascript)) return undefined;
     // Under this option the ending changes, so only what is before it is compared.
     const rewrites = file.own.program.getCompilerOptions().rewriteRelativeImportExtensions === true;
     const stem = (specifier: string) => (rewrites ? specifier.replace(/\.[cm]?[jt]sx?$/, "") : specifier);
-    const lease = await api.createSourceFile(`${name}.emitted.js`, javascript);
+    const lease = await api.createSourceFile(`${name}.emitted${output?.endsWith(".jsx") ? ".jsx" : ".js"}`, javascript);
     try {
       const written = new Set(loadedSpecifiers(lease.sourceFile).map(({ text }) => stem(text)));
       // The strings of each `require(` of the text, collected once for all the imports of the file.
@@ -1693,15 +1694,22 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
       const near = new Set(callers);
       for (const name of near) for (const to of files.get(name)!.edges.keys()) near.add(to);
       let changed = false;
+      let unreadProblem: string | undefined;
       for (const name of [...near].sort()) {
         const file = files.get(name)!;
         if (file.unread.length === 0) continue;
         changed = await dropUnloaded(name, file) || changed;
         const [unread] = file.unread;
         if (unread !== undefined) {
-          return `${written(name)} imports ${JSON.stringify(unread)}, which Viper-TS cannot follow, and which can call ` +
+          unreadProblem ??= `${written(name)} imports ${JSON.stringify(unread)}, which Viper-TS cannot follow, and which can call ` +
             `the function before ${early} has run`;
         }
+      }
+      if (unreadProblem !== undefined) {
+        // Prune erased edges across `near` before rejecting, so unreachable unread files are dropped.
+        for (const name of [...near].sort()) changed = await dropUnloaded(name, files.get(name)!) || changed;
+        if (changed) continue;
+        return unreadProblem;
       }
       let problem: string | undefined;
       for (const cycle of cycles([...callers].sort(), (name) => [...files.get(name)!.edges.keys()].filter((to) => callers.has(to)))) {
@@ -1929,7 +1937,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
       (project.parsedCommandLine.fileNames as readonly string[]).some((entry) => realOf(entry) === real))) {
       return `${written} is listed by another referenced project`;
     }
-    const directive = hidingDirective(file.text);
+    const directive = hidingDirectiveInSource(file.text)?.kind;
     if (directive) return `${written} hides type errors with @ts-${directive}`;
     const clash = await collision(own, name, (await emitted(own.program, name, file)).output);
     if (clash) return clash;

@@ -288,6 +288,10 @@ export class SourceSnapshot {
     for (const [path, directory] of this.#told) {
       if (this.#lookup(path)?.directory !== directory) throw changed(path);
     }
+    for (const [path] of this.#listings) {
+      this.#list(path);
+      if (this.#failure) throw this.#failure;
+    }
     this.checkRefused();
   }
 
