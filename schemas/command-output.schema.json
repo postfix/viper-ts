@@ -165,7 +165,8 @@
                   "required": ["message", "span"],
                   "properties": { "message": { "type": "string" }, "span": { "type": ["object", "null"] } }
                 }
-              }
+              },
+              "caveats": { "type": "array", "minItems": 1, "items": { "type": "object" } }
             }
           }
         }

@@ -37,6 +37,7 @@ const SCHEMAS = {
   "replay.json": loadSchema("replay"),
   "runner-result.json": loadSchema("runner-result"),
   "precondition-result.json": loadSchema("runner-result"),
+  "probe-result.json": loadSchema("runner-result"),
 };
 const checkRedacted = loadSchema("redacted-report");
 

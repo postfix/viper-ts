@@ -452,6 +452,22 @@ Only `PROVED` is a proof. The messages that explain a result are in `diagnostics
 
 A plainly false claim can also be `SOLVER_UNKNOWN`: for `return x;` on `(x, y, z)`, with a `requires` about the cubes, the claim `result !== 987654321n` gets the reason of the arithmetic. With a container, replay runs the function on the inputs that the solver suggests and the answer is `VIOLATION`; without one it is `INCONCLUSIVE`.
 
+### When PROVED says less
+
+A `PROVED` target can have `caveats` in the receipt, in the output of `verify` and in the redacted report. The status and the exit code stay. **A reader that wants a plain proof takes `PROVED` without `caveats`.**
+
+| `code` | Meaning |
+|---|---|
+| `MAY_NOT_END` | A loop of the function, or of a function that it calls (`callee`), is not shown to end. A call may never return, and the contract says nothing of such a call. Every loop counts, also a `for...of`. |
+| `PROVES_FALSE` | `ensures: ["false"]` is proved too, here or in a called function: the proof says nothing. It is tried only when there is a loop. |
+| `PROVES_FALSE_UNCHECKED` | That proof gave no answer. |
+| `CLAUSE_ALWAYS_TRUE` | The clause (`clauseId`) holds for every result and every change that `effects` allows, so it says nothing of the function, as `result === result` on a `bigint`. `a.value === old(a.value)` of a function that may write `a.value` is not such a clause. |
+| `CLAUSE_UNCHECKED` | That proof gave no answer. |
+
+Each has a `span`: of the loop, of the call, of the function or of the clause. `callee` is the index in `claim.callees`; a caller has `MAY_NOT_END` and both `PROVES_FALSE` codes from there, not the clause codes. A probe without an answer is always a mark. No mark does not mean that the contract says all that you mean.
+
+After a proof, Viper-TS starts Silicon once more, with `targets/<n>/probe.vpr`: one method for each clause of `ensures`, which calls a function that is known by its effects alone, and one with `false` for a function with loops. A method that Silicon proves is a mark. It runs when there is a clause or a loop, so most targets take about twice the time. A probe program over 4 MiB, or one that brings those of a run over 32 MiB, is not made, and each of its marks is then `_UNCHECKED`. `invocations.json` names the start `probe`. `reproduce` runs the probes again; a bundle of an earlier build without them does not match a repeat that finds a mark.
+
 ### Reasons for loops and calls
 
 | Status | Reason code | Meaning |
@@ -492,11 +508,11 @@ These checks have limits. A file of yours that is mounted over `/etc/hostname`, 
 
 A rejected or undecided target whose inputs nothing ran, for example without a container program, can have `candidateInputs` in the receipt:
 
-```json
+```jsonc
 "candidateInputs": { "execution": "not_run", "inputs": [[{ "type": "bigint", "value": "-7" }]] }
 ```
 
-Each input is one that Silicon suggested and that meets `requires`, in the form of a witness file: a `bigint` in decimal digits, a `number` as the 16 hexadecimal digits of its 64 bits, a record or an array as `{ "arguments": [...], "objects": [...] }`. At most 4 inputs, whose values together are no longer than 128 KiB. Elements of an array and fields that Silicon does not give have a default value (`0n`, `0`, `true`, `""` or the first literal). A candidate shows nothing: it can be an input for which the function is right, and the status is the one without it. Run it yourself. Not every rejected proof has a candidate; strings and tagged values are not read.
+Each input is one that Silicon suggested and that meets `requires`, in the form of a witness file: a `bigint` in decimal digits, a `number` as the 16 hexadecimal digits of its 64 bits, a record or an array as `{ "arguments": [...], "objects": [...] }`. At most 4 inputs, whose values together are no longer than 16 KiB. Elements of an array and fields that Silicon does not give have a default value (`0n`, `0`, `true`, `""` or the first literal). A candidate shows nothing: it can be an input for which the function is right, and the status is the one without it. Run it yourself. Not every rejected proof has a candidate; strings and tagged values are not read.
 
 ## What is assumed and not checked
 

@@ -18,7 +18,7 @@ import { fitBundle, olderObligations } from "./evidence/fit.ts";
 import { decideConfinement } from "./confine.ts";
 import { probeReplay, replayInContainer, type ReplayRequest, type ReplayResult } from "./evidence/container.ts";
 import type { Input } from "./evidence/input.ts";
-import { explained, explainTarget, exitCode, RECEIPT_VERSION, type Diagnostic, type OlderVersion, type Receipt, type ReasonCode, type Status, type TargetResult } from "./evidence/receipt.ts";
+import { explained, explainTarget, exitCode, RECEIPT_VERSION, type Caveat, type Diagnostic, type OlderVersion, type Receipt, type ReasonCode, type Status, type TargetResult } from "./evidence/receipt.ts";
 import type { replayTarget } from "./evidence/replay.ts";
 import type { CapabilityId } from "./frontend/capabilities.ts";
 import type { parseClauses } from "./frontend/contracts.ts";
@@ -96,7 +96,7 @@ export interface VerifyOutput {
   diagnostics: Receipt["diagnostics"];
   receipt: string | null;
   // `diagnostics` is left out of a target that has none.
-  targets: { file: string; symbol: string; status: Status; reasonCode: ReasonCode | null; diagnostics?: Diagnostic[] }[];
+  targets: { file: string; symbol: string; status: Status; reasonCode: ReasonCode | null; diagnostics?: Diagnostic[]; caveats?: Caveat[] }[];
 }
 
 export const json = (value: unknown) => Buffer.from(`${JSON.stringify(value, null, 2)}\n`);
@@ -406,8 +406,10 @@ function containerFor(
 }
 
 // What is printed for a target. Its diagnostics are already cut and limited, as in receipt.json.
-const summary = ({ target, status, reasonCode, diagnostics }: TargetResult) => ({
+const summary = ({ target, status, reasonCode, diagnostics, caveats }: TargetResult) => ({
   file: target.relativePath, symbol: target.symbol, status, reasonCode, ...(diagnostics.length > 0 && { diagnostics }),
+  // Not of a run that ended for a reason of its own, which replaces the status.
+  ...(status === "PROVED" && caveats && { caveats }),
 });
 
 // The result when there is no receipt.
@@ -427,7 +429,11 @@ async function write(options: VerifyOptions, gathered: Gathered, failure: Failur
   const reason = failure && { status: statusOf(failure.reasonCode), reasonCode: failure.reasonCode };
   // Here for every message of the receipt, also those that a target or the project brings.
   const home = homeOf(options);
-  const targets = gathered.targets.map((target) => ({ ...target, ...reason, diagnostics: receiptDiagnostics(target.diagnostics, home) }));
+  // Such a reason also takes what is said beside a proof.
+  const targets = gathered.targets.map(({ caveats, candidateInputs, ...target }) => ({
+    ...target, ...(!reason && { ...(caveats && { caveats }), ...(candidateInputs && { candidateInputs }) }), ...reason,
+    diagnostics: receiptDiagnostics(target.diagnostics, home),
+  }));
   // Here for the run's diagnostics, so that their size counts below.
   const diagnostics = receiptDiagnostics([...(failure?.diagnostics ?? []), ...gathered.refused], home, ...RUN_DIAGNOSTICS);
   files.set("toolchain.json", json(gathered.toolchain));

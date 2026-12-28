@@ -100,7 +100,7 @@ function exists(path: string): boolean {
   }
 }
 
-const PROGRAM = /^targets\/\d+\/(program|precondition)\.vpr$/;
+const PROGRAM = /^targets\/\d+\/(program|precondition|probe)\.vpr$/;
 const MAP = /^targets\/\d+\/map\.json$/;
 // The files that version 3 adds, which have their own room.
 export const isAdded = (path: string) => /^(invocations\.json|targets\/\d+\/(map|resolved-contract)\.json)$/.test(path);
@@ -519,7 +519,7 @@ async function containerProblem(
 async function checkStarts({ receipt, files }: Bundle): Promise<void> {
   const bytes = files.get("invocations.json");
   if (!bytes) {
-    if ([...files.keys()].some((path) => /^targets\/\d+\/(precondition-)?log\.txt$/.test(path))) {
+    if ([...files.keys()].some((path) => /^targets\/\d+\/(precondition-|probe-)?log\.txt$/.test(path))) {
       throw new BundleError("bundle", "there is a log of the runner and no invocations.json");
     }
     return;

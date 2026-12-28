@@ -75,8 +75,8 @@ test("a target with a backend needs the start of its runner, also without its lo
 });
 
 test("a start is accepted only with what stands for it", () => {
-  // The listed starts have no precondition program.
-  const all = (path: string) => (path.includes("precondition") ? undefined : hash);
+  // The listed starts have no precondition and no probe program.
+  const all = (path: string) => (/precondition|probe/.test(path) ? undefined : hash);
   assert.equal(invocationProblem(file(), judged(), all), null);
   const without = (name: string) => (path: string) => (path === `targets/0/${name}` ? undefined : all(path));
   assert.match(invocationProblem(file(), judged(), (path) => all(path) && "b".repeat(64))!, /not the hash of program\.vpr/);

@@ -95,7 +95,10 @@ function standIn(decide: (program: string, input: RunnerInput) => { outcome?: Ou
     // Silicon does not report a header of a callee, a method without a body.
     const members = [...program.matchAll(/^(?:method|function) (\w+)/gm)].map((found) => found[1]!).filter((name) => !/^m\d+_/.test(name));
     const precondition = program.includes("assert false");
-    const given = decide(program, input);
+    // The probes that follow a proof are refused: tests/unit/caveats.test.ts has the other answers.
+    const probes = members.filter((name) => name.startsWith("p_")).map((member): RunnerError => (
+      { kind: "postcondition.violated", reason: "assertion.false", member, message: "", start: null, end: null }));
+    const given = probes.length > 0 ? { errors: probes } : decide(program, input);
     const errors = given.errors ?? (precondition && given.outcome === undefined
       ? [{ kind: "assert.failed", reason: "assertion.false", member: members.at(-1)!, start: null, end: null, message: "" }]
       : []);
@@ -200,7 +203,8 @@ test("a true contract is PROVED, and the bundle holds what was run", LIMIT, asyn
     0, "PROVED", null, [{ file: "src/abs.ts", symbol: "abs", status: "PROVED", reasonCode: null }],
   ]);
   assert.deepEqual([...bundle!.files.keys()].sort(), [
-    "contracts.json", "invocations.json", "targets/0/log.txt", "targets/0/map.json", "targets/0/obligations.json", "targets/0/program.vpr",
+    "contracts.json", "invocations.json", "targets/0/log.txt", "targets/0/map.json", "targets/0/obligations.json",
+    "targets/0/probe-log.txt", "targets/0/probe-result.json", "targets/0/probe.vpr", "targets/0/program.vpr",
     "targets/0/resolved-contract.json", "targets/0/runner-result.json", "toolchain.json",
   ]);
   // A package.json above the temporary folder is saved too, and then source/ stands for that folder.
@@ -830,7 +834,8 @@ test("the receipt names the paths in the runner's options without a folder, and 
   assert.equal(result.output.status, "PROVED");
   const { options } = result.receipt!.targets[0]!.backend!;
   assert.deepEqual(options, ["--exhaleMode=1", "--z3Exe=<z3Path>", "--tempDirectory=<temporary folder>"]);
-  assert.deepEqual(given, [s.at("z3")]);
+  // Of the proof and of the probes that follow it.
+  assert.deepEqual(given, [s.at("z3"), s.at("z3")]);
 });
 
 test("a path of the configuration that leads outside, with a fallback inside, refuses the project", LIMIT, async (t) => {
@@ -1660,10 +1665,10 @@ test("the bundle lists every compiler and prover that the run started, with no p
   const { command, runs } = JSON.parse(text);
   assert.deepEqual(command, { name: "verify", timeoutMs: s.options.timeoutMs, witnesses: false });
   assert.deepEqual([...new Set(runs.map((one: { target: number | null; tool: string }) => `${one.target} ${one.tool}`))],
-    ["null compiler", "0 runner"]);
+    ["null compiler", "0 runner", "0 probe"]);
   const [compiler] = runs;
   assert.deepEqual([compiler.program, compiler.arguments[0], compiler.environment.VIPER_TS_COMPILER], ["<compiler>", "--api", "<compiler>"]);
-  const proof = runs.at(-1);
+  const proof = runs.findLast((one: { tool: string }) => one.tool === "runner");
   assert.equal(proof.inputSha256, h(bundle!.files.get("targets/0/program.vpr")!.toString()));
   assert.doesNotMatch(text, new RegExp(`${s.at("")}|${installedPrograms().typescriptPlatform}`));
   // An input that no candidate gives is searched for by a proof of its own, with its own program.
@@ -2722,7 +2727,8 @@ test("a work folder that cannot be removed is named, and the result stays", LIMI
       workDir,
       runner: async (input) => {
         kept = join(input.workDir, "kept");
-        mkdirSync(kept);
+        // The probes start the runner once more, which finds the folder there.
+        mkdirSync(kept, { recursive: true });
         writeFileSync(join(kept, "file"), "");
         chmodSync(kept, 0o555);
         return runner(input);

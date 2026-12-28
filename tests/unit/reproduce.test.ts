@@ -41,7 +41,10 @@ function standIn(decide: (program: string) => { outcome?: Outcome; errors?: Runn
   return async (input: RunnerInput): Promise<RunnerRun> => {
     const program = stripNodes(readFileSync(input.programPath, "utf8"));
     const members = [...program.matchAll(/^(?:method|function) (\w+)/gm)].map((found) => found[1]!);
-    const given = decide(program);
+    // The probes that follow a proof are refused: tests/unit/caveats.test.ts has the other answers.
+    const probes = members.filter((name) => name.startsWith("p_")).map((member): RunnerError => (
+      { kind: "postcondition.violated", reason: "assertion.false", member, message: "", start: null, end: null }));
+    const given = probes.length > 0 ? { errors: probes } : decide(program);
     const errors = given.errors ?? (program.includes("assert false") && given.outcome === undefined
       ? [{ kind: "assert.failed", reason: "assertion.false", member: members.at(-1)!, start: null, end: null, message: "" }]
       : []);
@@ -952,7 +955,8 @@ test("--timeout-ms replaces the saved time limit", { timeout: 600_000 }, async (
   const seeing: ReproduceOptions["runner"] = (given) => (limits.push(given.timeoutMs), runner(given));
   await reproduce({ ...repeat, runner: seeing });
   await reproduce({ ...repeat, runner: seeing, timeoutMs: 90_000 });
-  assert.deepEqual(limits, [60_000, 90_000]);
+  // Of each repeat, the proof and the probes that follow it.
+  assert.deepEqual(limits, [60_000, 60_000, 90_000, 90_000]);
 });
 
 test("a bundle without what a proof needs is refused", { timeout: 600_000 }, async () => {

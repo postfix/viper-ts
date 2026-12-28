@@ -13,7 +13,7 @@ import {
 } from "./decision.ts";
 import {
   assumptionsOf, MAX_CANDIDATES, PERMISSION_POLICY, closureOf, contractDigestOf, explainObligation, explainTarget, MAX_TRACE_STATE, obligationsFile, searchNote,
-  type Claim, type ClosureMember, type Diagnostic, type ReasonCode, type ReceiptTrace, type Replay, type SourcePosition,
+  type Caveat, type Claim, type ClosureMember, type Diagnostic, type ReasonCode, type ReceiptTrace, type Replay, type SourcePosition,
   type Status, type TargetResult, type ClaimConstant, type Value,
 } from "./evidence/receipt.ts";
 import { elementTypeOf, isArray, MAX_RECORD_PARAMETERS, numberText, stringText, type ArrayKind } from "./values.ts";
@@ -39,10 +39,12 @@ import { structureOf } from "./json.ts";
 import type { Expression, FunctionIr, Statement } from "./lower/ir.ts";
 import { lowerFunction, rules as enabledRules, type Callee } from "./lower/lower.ts";
 import { indexTermsOf } from "./lower/quantifiers.ts";
-import { emitPrecondition, emitProgram, modelParameters, usesRecordSets, ProgramLimitError, type Program } from "./silver/emit.ts";
+import { loopCaveats, probeCaveats, type Probes } from "./probes.ts";
+import { emitPrecondition, emitProbes, emitProgram, modelParameters, usesRecordSets, ProgramLimitError, type Program } from "./silver/emit.ts";
 import { MapBuilder } from "./silver/map.ts";
 import { resolvedClause, type ResolvedContract } from "./evidence/contract.ts";
 import { textProblem } from "./silver/text.ts";
+import { printStack } from "./terminal.ts";
 import { installedPrograms, type LockFile, type ReplayReason } from "./toolchain.ts";
 import type { CompilerStart } from "./confine.ts";
 import { bareTarget, homeOf, projectRootOf, receiptDiagnostics, type Container, type Gathered, type Tools, type VerifyOptions } from "./verify.ts";
@@ -51,6 +53,14 @@ import { bareTarget, homeOf, projectRootOf, receiptDiagnostics, type Container, 
 const MAX_INPUT_BYTES = 1 << 20;
 // M3 design "Limits of one target". The programs of all targets are kept in memory until the bundle is written.
 const MAX_RUN_PROGRAM_BYTES = 256 * 1024 * 1024;
+// The probe program of one target has its requires once for each clause. A longer one is not made, and each of
+// its probes is without an answer. The probe programs of a run have room of their own, so that they take none
+// from the proofs: a target that was proved before them is still proved.
+const MAX_PROBE_PROGRAM_BYTES = 4 * 1024 * 1024;
+const MAX_RUN_PROBE_BYTES = 32 * 1024 * 1024;
+// The values of the candidate inputs of one target together. They and the caveats take no room of the limits of
+// the receipt, so that no target is refused for them (evidence design "Limits"): the receipt file has that room.
+const MAX_CANDIDATE_TEXT = 16 * 1024;
 // What the targets have in receipt.json together, without the long values of their results. Design "What a run
 // writes and keeps" has the sum: receipt.json may have 185 MiB.
 const MAX_RUN_RECEIPT_BYTES = 80 * 1024 * 1024;
@@ -161,14 +171,12 @@ export function resultBytes(
     backend: { selectedMembers: members, observedMembers: members },
     nonVacuity: { witness },
     replay: { witness, concreteOutcome: { heap: witness.objects, accesses: [...accesses, ...used] } },
-    candidateInputs: { execution: "not_run", inputs: Array.from({ length: MAX_CANDIDATES }, () => witness) },
   });
   const shape = Buffer.byteLength(text);
   const longest = long ? MAX_VALUE_TEXT : 0;
-  // Two witnesses, a heap and a returned value, the input and state of a trace, and the candidates, which have the
-  // values of at most one input together.
+  // Two witnesses, a heap and a returned value, and the input and state of a trace.
   const marks = structureOf(Buffer.from(text)).marks + OTHER_MARKS;
-  return { short: shape + (3 + MAX_CANDIDATES) * values * SHORT_VALUE + OTHER_BYTES, long: (first ? 7 : 5) * longest, marks };
+  return { short: shape + 3 * values * SHORT_VALUE + OTHER_BYTES, long: (first ? 6 : 4) * longest, marks };
 }
 
 // A reason that this file finds itself.
@@ -212,7 +220,7 @@ export async function analyse(
   const { files, targets, invocations } = gathered;
   // Of the targets that have finished, counted from the input alone: what a proof or replay gives decides about no
   // other target.
-  const held = { receipt: 0, marks: 0, programs: 0 };
+  const held = { receipt: 0, marks: 0, programs: 0, probes: 0 };
   const root = projectRootOf(options.projectFile);
   const contractBytes = readInput(options.contracts, root, "INVALID_CONTRACT");
   files.set("contracts.json", contractBytes);
@@ -519,7 +527,7 @@ interface TargetRun {
   // Of contracts.json, where the clauses of the obligations are.
   contractDigest: string;
   // What the targets before this one have in receipt.json and in their programs. A target that is judged adds to it.
-  held: { receipt: number; marks: number; programs: number };
+  held: { receipt: number; marks: number; programs: number; probes: number };
   invocations: Invocations;
   // The targets after this one.
   later: number;
@@ -959,6 +967,8 @@ interface Lowered {
   // The programs as they are written and run, with node IDs in version 3, and their map.
   written: { program: string; precondition: string };
   map?: MapBuilder;
+  // Which probes follow a proof, and their program unless it is over a limit. None for an older receipt.
+  probes?: Probes & { program?: { text: string; members: string[] } };
 }
 
 // The typed form, the two programs and the claim of a checked target, if the limits of the run have room for it.
@@ -1053,6 +1063,11 @@ async function lowerTarget(run: TargetRun, { found, target, check, parsed, used,
   const traced = check.loops.length > 0 || ir.callees.length > 0
     ? [...ir.parameters, ...ir.locals, ...ir.callees.flatMap(({ fn }) => fn.parameters)] : undefined;
   const results = resultBytes(claim.inputDomain, check.returnType!, program.members, traced);
+  // Probed where the answer is not known without it: a function without a loop, also in its callees, returns.
+  const loops = closureOf(index, (at) => (at === index ? { file, symbol, claim: { ...linked, features } }
+    : { file: contracts[at]!.file, symbol: contracts[at]!.symbol, claim: judged[at]!.claim })).loops.length > 0;
+  const probes = options.receiptVersion === undefined && (loops || ir.ensures.length > 0)
+    ? { clauses: ir.ensures.length, never: loops } : undefined;
   // Counted without what version 3 adds, so that no target is refused for it (evidence design "Limits").
   const { permissionPolicy: _, result: __, ...counted } = claim;
   const stated = receiptText({ target, claim: counted, obligations: unjudged });
@@ -1069,6 +1084,9 @@ async function lowerTarget(run: TargetRun, { found, target, check, parsed, used,
   held.receipt += size;
   held.marks += marks;
   held.programs += programs;
+  const probeProgram = probes && probesWithin(ir, probes, Math.min(MAX_PROBE_PROGRAM_BYTES, MAX_RUN_PROBE_BYTES - held.probes));
+  held.probes += probeProgram?.text.length ?? 0;
+  const probed = probes && { ...probes, ...(probeProgram && { program: probeProgram }) };
 
   // The node IDs come last: every limit above counts the programs without them.
   const written = { program: program.text, precondition: precondition.text };
@@ -1090,12 +1108,22 @@ async function lowerTarget(run: TargetRun, { found, target, check, parsed, used,
     if (node === undefined) throw new TypeError(`the obligation ${obligation.id} is on a line without a node`);
     return { ...obligation, nodeId: node };
   });
-  return { ir, program, precondition, obligations: mapped, claim, written, map };
+  return { ir, program, precondition, obligations: mapped, claim, written, map, ...(probed && { probes: probed }) };
+}
+
+// The probe program, or none when it is over a limit or cannot be written: a probe is then without an answer.
+function probesWithin(ir: FunctionIr, probes: Probes, maxBytes: number) {
+  try {
+    return emitProbes(ir, probes, maxBytes);
+  } catch (error) {
+    if (!(error instanceof ProgramLimitError)) printStack(error);
+    return undefined;
+  }
 }
 
 async function proveTarget(
   { options, project, tools, work, files, index, contract, userInputs, container, compiler, start, calls, targets, invocations }: TargetRun,
-  { found, target, check, used }: Checked, { ir, program, precondition, obligations, claim, written, map }: Lowered,
+  { found, target, check, used }: Checked, { ir, program, precondition, obligations, claim, written, map, probes }: Lowered,
 ): Promise<TargetResult> {
   const looped = check.loops.length > 0 || ir.callees.length > 0;
   const method = program.members.at(-1)!;
@@ -1106,12 +1134,12 @@ async function proveTarget(
   const runner = options.runner ?? runRunner;
   // Writes a program and runs it. The files of the run are evidence also when it gives nothing.
   const prove = async (name: string, resultName: string, logName: string,
-    { text, members, preconditionClauses, quantifiedPermissionSites }: Program) => {
+    { text, members, preconditionClauses, quantifiedPermissionSites }: Pick<Program, "text" | "members" | "preconditionClauses" | "quantifiedPermissionSites">) => {
     const programPath = join(folder, name);
     await writeFile(programPath, text);
     save(name, Buffer.from(text));
     const run = await runner({ ...tools, programPath, workDir: work, timeoutMs: options.timeoutMs });
-    const tool = name === "program.vpr" ? "runner" : "precondition";
+    const tool = name === "program.vpr" ? "runner" : name === "probe.vpr" ? "probe" : "precondition";
     if (run.start) invocations.add(tool, { ...run.start, inputSha256: sha256(Buffer.from(text)) });
     save(logName, run.log);
     if (run.resultBytes !== null) save(resultName, run.resultBytes);
@@ -1216,7 +1244,7 @@ async function proveTarget(
     replay = report.replay;
     falseAt = report.falseAt;
     // Without a record no result of any run is known, so what Silicon suggested has shown nothing.
-    if (!report.record && replay.status !== "violation_found") candidateInputs = candidatesOf(report.suggested ?? []);
+    if (options.receiptVersion === undefined && !report.record && replay.status !== "violation_found") candidateInputs = candidatesOf(report.suggested ?? []);
     if (report.start) invocations.add("container", report.start);
     if (report.record) save("replay.json", recordBytes(report.record));
     if (report.problem !== undefined) {
@@ -1231,6 +1259,7 @@ async function proveTarget(
   if (decision.reasonCode === "POSTCONDITION_VIOLATED" && falseAt && replay.status === "violation_found") {
     problems.push({ message: falseAt, span: ir.ensures.find(({ id }) => id === replay.clauseId)!.span });
   }
+  const caveats = decision.status === "PROVED" ? await caveatsOf() : [];
   const { run } = main;
   return {
     ...ended(decision),
@@ -1250,13 +1279,29 @@ async function proveTarget(
     },
     replay,
     ...(candidateInputs && { candidateInputs }),
+    ...(caveats.length > 0 && { caveats }),
   };
+
+  // The marks of a proof: its loops and those of its callees, then what the probes showed.
+  async function caveatsOf(): Promise<Caveat[]> {
+    if (options.receiptVersion !== undefined) return [];
+    const marked = loopCaveats(
+      loweredLoops(ir.body).map(({ span }) => span),
+      ir.callees.map(({ target: of }) => targets[of]!.caveats ?? []),
+      // The first call of each callee.
+      ir.callees.map(({ target: of }) => calls.find((call) => call.index === of)!.span),
+    );
+    if (!probes) return marked;
+    const ran = probes.program && await prove("probe.vpr", "probe-result.json", "probe-log.txt", probes.program);
+    const own = probeCaveats(ir, probes, ran?.run, probes.program?.members ?? []);
+    return [...marked, ...own];
+  }
 }
 
-// The first inputs, as far as their values together are no longer than those of one input may be.
+// The first inputs, as far as their values fit together.
 function candidatesOf(suggested: readonly Input[]): TargetResult["candidateInputs"] {
   const inputs: Input[] = [];
-  let room = MAX_VALUE_TEXT;
+  let room = MAX_CANDIDATE_TEXT;
   for (const input of suggested) {
     const size = inputText(input);
     if (inputs.length === MAX_CANDIDATES || size > room) break;

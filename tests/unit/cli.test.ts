@@ -479,10 +479,13 @@ test("a wrong verify command line gives INVALID_ARGUMENTS and writes nothing", L
 const JAVA = `#!${process.execPath}
 const { readFileSync, writeFileSync } = require("node:fs");
 const value = (name) => process.argv[process.argv.indexOf(name) + 1];
-const checkedMembers = [...readFileSync(value("--input"), "utf8").matchAll(/^(?:method|function) (\\w+)/gm)].map((found) => found[1]);
+const checkedMembers = [...readFileSync(value("--input"), "utf8").matchAll(/^(?:method|function) (\\w+)/gm)].map((found) => found[1]).filter((name) => !/^m\\d+_/.test(name));
 const { siliconOptions: options } = JSON.parse(readFileSync(value("--config"), "utf8"));
-writeFileSync(value("--output"), JSON.stringify(
-  { schemaVersion: 1, outcome: "success", siliconVersion: "1", options, checkedMembers, errors: [], elapsedMs: 1 }));
+// The probes that follow a proof are refused: each contract here says something.
+const errors = checkedMembers.filter((member) => member.startsWith("p_")).map((member) => (
+  { kind: "postcondition.violated", reason: "assertion.false", member, message: "", start: null, end: null }));
+writeFileSync(value("--output"), JSON.stringify({ schemaVersion: 1, outcome: errors.length > 0 ? "verification_failure" : "success",
+  siliconVersion: "1", options, checkedMembers, errors, elapsedMs: 1 }));
 `;
 
 function project(f: ReturnType<typeof folder>) {
@@ -773,7 +776,8 @@ test("reproduce keeps its result when a temporary folder cannot be removed", { t
   const java = JAVA + `const { mkdirSync, chmodSync } = require("node:fs");
 const kept = value("--input").replace(/\\/verify-[^/]+\\/.*$/, "/kept");
 if (kept.includes("/reproduce-")) {
-  mkdirSync(kept);
+  // The probes start Java once more, which finds the folder there.
+  mkdirSync(kept, { recursive: true });
   writeFileSync(kept + "/file", "");
   chmodSync(kept, 0o555);
 }

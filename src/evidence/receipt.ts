@@ -178,6 +178,15 @@ export interface WorkFile { name: string; sha256: string; path?: string }
 // What trace.ts found for a rejected proof. `state` is left out when its text is longer than 128 KiB.
 export type ReceiptTrace = Omit<TraceReport, "first"> & { first?: Omit<FalseClause, "state"> & { state?: FalseClause["state"] } };
 
+// Why a PROVED target is not a plain one. `clauseId` is that of a clause of its ensures; `callee` is the index in
+// claim.callees whose mark the target has from there.
+export interface Caveat {
+  code: "MAY_NOT_END" | "PROVES_FALSE" | "PROVES_FALSE_UNCHECKED" | "CLAUSE_ALWAYS_TRUE" | "CLAUSE_UNCHECKED";
+  clauseId?: string;
+  callee?: number;
+  span: SourcePosition;
+}
+
 export interface CandidateInputs { execution: "not_run"; inputs: FileInput[] }
 export const MAX_CANDIDATES = 4;
 
@@ -200,6 +209,8 @@ export interface TargetResult {
   // Failing inputs of Silicon that meet `requires`, when no result of a run of them is known. They show no
   // violation: nothing is known to have run them.
   candidateInputs?: CandidateInputs;
+  // Only for a PROVED target that has one.
+  caveats?: Caveat[];
   // Only for a target with a loop or a call whose trace ran.
   trace?: ReceiptTrace;
   absent?: Absent;
@@ -648,7 +659,12 @@ function first<T>(items: T[], check: (item: T, index: number) => string | null):
 }
 
 // What the receipt says beside the proof has to fit the claim and the status.
-function checkAside({ status, claim, replay, candidateInputs }: TargetResult): string | null {
+function checkAside({ status, claim, replay, candidateInputs, caveats = [] }: TargetResult): string | null {
+  const ofClaim = ({ code, clauseId, callee }: Caveat) => status === "PROVED" && claim !== undefined &&
+    (clauseId !== undefined) === code.startsWith("CLAUSE_") &&
+    (clauseId === undefined || claim.postconditions.some(({ id }) => id === clauseId)) &&
+    (callee === undefined || (clauseId === undefined && callee < (claim.callees?.length ?? 0)));
+  if (!caveats.every(ofClaim)) return "a caveat that does not fit the target";
   if (candidateInputs === undefined) return null;
   const fits = claim !== undefined && status !== "PROVED" && status !== "VIOLATION" && replay !== undefined &&
     candidateInputs.inputs.every((input) => checkInput(fromFile(input), claim.inputDomain) === null);
@@ -696,8 +712,8 @@ function checkSpans(diagnostics: Diagnostic[]): string | null {
 }
 
 // The files that a bundle may hold (design "Bundle"). Another one could make a statement that nobody checks.
-const NAMED = /^((contracts|toolchain|witnesses|links|invocations)\.json|source\/[\s\S]*\.saved|targets\/(0|[1-9][0-9]*)\/((program|precondition)\.vpr|(map|resolved-contract|obligations|runner-result|precondition-result|replay)\.json|(precondition-)?log\.txt))$/;
-const NEW_IN_3 = /^(invocations\.json|targets\/[0-9]+\/(map|resolved-contract)\.json)$/;
+const NAMED = /^((contracts|toolchain|witnesses|links|invocations)\.json|source\/[\s\S]*\.saved|targets\/(0|[1-9][0-9]*)\/((program|precondition)\.vpr|(map|resolved-contract|obligations|runner-result|precondition-result|probe-result|replay)\.json|(precondition-|probe-)?log\.txt|probe\.vpr))$/;
+const NEW_IN_3 = /^(invocations\.json|targets\/[0-9]+\/((map|resolved-contract|probe-result)\.json|probe-log\.txt|probe\.vpr))$/;
 
 function checkArtifacts(receipt: Receipt, hashes: Map<string, string>): string | null {
   if (hashes.size !== receipt.artifacts.length) return "an artifact is listed twice";

@@ -103,7 +103,7 @@ export interface ToolFailure { reasonCode: "RUNNER_FAILED" | "RESULT_INCONSISTEN
 const inconsistent = (message: string): ToolFailure => ({ reasonCode: "RESULT_INCONSISTENT", message });
 
 // What must hold before a result says anything about the program.
-function unusable({ run, members }: ProgramRun): ToolFailure | null {
+export function unusable({ run, members }: ProgramRun): ToolFailure | null {
   const { outcome, result, failure } = run;
   if (outcome === "internal_error") {
     return { reasonCode: "RUNNER_FAILED", message: withoutFolders(failure ?? result?.errors[0]?.message ?? "Silicon failed") };

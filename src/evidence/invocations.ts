@@ -8,7 +8,7 @@ import type { Receipt } from "./receipt.ts";
 // only such a one can have started the compiler.
 export const NOT_RUN = "Replay does not run this file: ";
 
-export type Tool = "compiler" | "runner" | "precondition" | "container";
+export type Tool = "compiler" | "runner" | "precondition" | "probe" | "container";
 
 // What the code that starts a program says of the start.
 export interface Start {
@@ -50,15 +50,15 @@ export const environment = (more: Record<string, string> = {}) =>
 
 // The only program that a start of each tool names.
 const PROGRAMS: Record<Tool, string> = {
-  compiler: "<compiler>", runner: "<javaPath>", precondition: "<javaPath>", container: "<container program>",
+  compiler: "<compiler>", runner: "<javaPath>", precondition: "<javaPath>", probe: "<javaPath>", container: "<container program>",
 };
 // What a proof was given and what it wrote.
 const PROOF_FILES: Partial<Record<Tool, [program: string, log: string]>> = {
-  runner: ["program.vpr", "log.txt"], precondition: ["precondition.vpr", "precondition-log.txt"],
+  runner: ["program.vpr", "log.txt"], precondition: ["precondition.vpr", "precondition-log.txt"], probe: ["probe.vpr", "probe-log.txt"],
 };
 
 // The files of a target that only a started program writes.
-const WRITTEN = [["log.txt", "runner"], ["precondition-log.txt", "precondition"], ["replay.json", "container"]] as const;
+const WRITTEN = [["log.txt", "runner"], ["precondition-log.txt", "precondition"], ["probe-log.txt", "probe"], ["replay.json", "container"]] as const;
 
 // Every start must be one that the receipt and the files of the bundle account for: its program is that of the
 // tool, a target has one proof, one precondition program and one container at most, each proof was given the
@@ -167,7 +167,9 @@ export function invocationsDiffer(recorded: InvocationFile, repeated: Invocation
     const start = `${tool} ${target}`;
     if (tool === "compiler") return !open && !(target !== null && unfinished.has(target) && !(before.has(start) && after.has(start)));
     return !(target !== null && limited.has(target) && !(before.has(start) && after.has(start))) &&
-      !(tool === "precondition" && !after.has(start));
+      !(tool === "precondition" && !after.has(start)) &&
+      // Only a proof has probes: a run without one differs in its status, and reproduce compares the probe files.
+      !(tool === "probe" && !(before.has(start) && after.has(start)));
   }).map((one) => compared(one, one.target !== null && programDiffers.has(one.target))).sort();
   const compilers = (runs: Invocation[]) => runs.filter(({ tool }) => tool === "compiler");
   const made = new Set(compilers(repeated.runs).map((one) => compared({ ...one, target: null })));

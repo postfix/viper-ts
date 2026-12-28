@@ -112,7 +112,7 @@ function inside({ start, end }: RunnerError, span: ViperPosition): boolean {
 // The reasons with which Z3 says that it stopped looking: it has no method for the arithmetic, or it used up
 // its resources. It gives them for true and for false claims. "(incomplete quantifiers)" is not one of them,
 // as plainly false claims get it too.
-const GIVE_UPS = new Set(['(incomplete (theory arithmetic))', 'canceled']);
+export const GIVE_UPS = new Set(['(incomplete (theory arithmetic))', 'canceled']);
 /**
  * The obligations after the main proof ran. An error in `unmatched` cannot be assigned, which makes
  * the target's result inconsistent.

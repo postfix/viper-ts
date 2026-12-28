@@ -310,6 +310,16 @@ async function compareTarget(
       ? old("precondition-log.txt") === undefined || read<Result>(first)?.outcome !== "verification_failure"
       : !bothHave("precondition-log.txt") || !bothHave("precondition-result.json"));
   }
+  // The probes, which follow a proof. One without an answer ran out on the computer that has it, so it is a
+  // limit of that computer; the files of its run then differ too.
+  const marks = [a, b].flatMap(({ caveats = [] }) => caveats);
+  const unanswered = !isDeepStrictEqual(a.caveats, b.caveats) && marks.some(({ code }) => code.endsWith("_UNCHECKED"));
+  differ("resource_limit", unanswered);
+  if (a.status === "PROVED" && b.status === "PROVED" && !unanswered) {
+    differ("program", !same(old("probe.vpr"), now("probe.vpr")));
+    differ("receipt", !isDeepStrictEqual(a.caveats, b.caveats) || !bothHave("probe-log.txt") ||
+      (!marks.some(({ code }) => code.endsWith("_UNCHECKED")) && result("probe-result.json")));
+  }
   return order(found);
 }
 

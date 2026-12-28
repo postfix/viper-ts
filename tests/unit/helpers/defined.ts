@@ -4,7 +4,9 @@
 // The words of Viper that stand in front of a parenthesis and name nothing.
 const WORDS = new Set(['acc', 'assert', 'assume', 'decreases', 'else', 'elseif', 'ensures', 'exhale', 'exists', 'fold',
   'forall', 'if', 'in', 'inhale', 'interpretation', 'invariant', 'let', 'new', 'old', 'perm', 'requires', 'returns', 'unfold',
-  'unfolding', 'while', 'Map', 'Multiset', 'Seq', 'Set']);
+  'unfolding', 'while', 'Map', 'Multiset', 'Seq', 'Set',
+  // An operator on sets before a bracket.
+  'union']);
 
 /** The functions, predicates, macros, methods, domain functions and fields that `program` uses and does not define. */
 export function undefinedNames(program: string): string[] {
