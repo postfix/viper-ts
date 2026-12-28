@@ -211,7 +211,7 @@ static int limit(int resource, rlim_t wanted) {
   struct rlimit set;
   if (getrlimit(resource, &set)) return LIMITS;
   if (set.rlim_max > wanted) set.rlim_max = wanted;
-  set.rlim_cur = set.rlim_max;
+  if (set.rlim_cur > set.rlim_max) set.rlim_cur = set.rlim_max;
   return setrlimit(resource, &set) ? LIMITS : 0;
 }
 
@@ -256,8 +256,72 @@ static int confine(const char *allowed, int *landlock) {
 static char report[8192];
 static size_t used;
 
+static int append_raw(const char *text, size_t len) {
+  if (len > sizeof report - 2 - used) return 0;
+  memcpy(report + used, text, len);
+  used += len;
+  return 1;
+}
+
+static int append_json_string(const char *text) {
+  static const char hex[] = "0123456789abcdef";
+  if (!text) text = "";
+  if (!append_raw("\"", 1)) return 0;
+  for (const unsigned char *p = (const unsigned char *)text; *p; p++) {
+    unsigned char c = *p;
+    char escaped[6];
+    size_t len = 0;
+    switch (c) {
+      case '"':  escaped[0] = '\\'; escaped[1] = '"';  len = 2; break;
+      case '\\': escaped[0] = '\\'; escaped[1] = '\\'; len = 2; break;
+      case '\b': escaped[0] = '\\'; escaped[1] = 'b';  len = 2; break;
+      case '\f': escaped[0] = '\\'; escaped[1] = 'f';  len = 2; break;
+      case '\n': escaped[0] = '\\'; escaped[1] = 'n';  len = 2; break;
+      case '\r': escaped[0] = '\\'; escaped[1] = 'r';  len = 2; break;
+      case '\t': escaped[0] = '\\'; escaped[1] = 't';  len = 2; break;
+      default:
+        if (c < 0x20) {
+          escaped[0] = '\\'; escaped[1] = 'u'; escaped[2] = '0'; escaped[3] = '0';
+          escaped[4] = hex[c >> 4]; escaped[5] = hex[c & 0xf];
+          len = 6;
+        } else {
+          escaped[0] = (char)c;
+          len = 1;
+        }
+        break;
+    }
+    if (!append_raw(escaped, len)) return 0;
+  }
+  return append_raw("\"", 1);
+}
+
 static void say(const char *name, const char *value) {
-  used += snprintf(report + used, sizeof report - used, "%s\"%s\":\"%s\"", used > 1 ? "," : "", name, value);
+  size_t saved = used;
+  int ok = 1;
+  if (used > 1) ok = append_raw(",", 1);
+  if (ok) ok = append_json_string(name);
+  if (ok) ok = append_raw(":", 1);
+  if (ok) ok = append_json_string(value);
+  if (!ok) used = saved;
+}
+
+static int write_all(int fd, const char *data, size_t len) {
+  size_t written = 0;
+  while (written < len) {
+    ssize_t step = write(fd, data + written, len - written);
+    if (step < 0) {
+      if (errno == EINTR) continue;
+      return 0;
+    }
+    if (step == 0) return 0;
+    written += (size_t)step;
+  }
+  return 1;
+}
+
+static int format_path(char *buffer, size_t size, const char *dir, const char *name) {
+  int written = snprintf(buffer, size, "%s/%s", dir, name);
+  return written >= 0 && (size_t)written < size;
 }
 
 static const char *why(int error) {
@@ -270,6 +334,7 @@ static const char *why(int error) {
     case ESRCH: return "ESRCH";
     case EINVAL: return "EINVAL";
     case ENOMEM: return "ENOMEM";
+    case ENAMETOOLONG: return "ENAMETOOLONG";
   }
   snprintf(number, sizeof number, "%d", error);
   return number;
@@ -349,10 +414,11 @@ static int attack(int argc, char **argv) {
   /* The filter refuses getppid: --probe asks before it, and passes the answer. */
   pid_t sleeper = given.sleeper, owned = given.owned, parent = given.parent;
   pid_t other = sleeper ? sleeper : parent ? parent : NOBODY;
-  char keep[PATH_MAX], fresh[PATH_MAX], moved[PATH_MAX];
-  snprintf(keep, sizeof keep, "%s/keep", project);
-  snprintf(fresh, sizeof fresh, "%s/viper-confine-new", project);
-  snprintf(moved, sizeof moved, "%s/viper-confine-moved", project);
+  char keep[PATH_MAX], fresh[PATH_MAX], moved[PATH_MAX], dir[PATH_MAX];
+  if (!format_path(keep, sizeof keep, project, "keep") ||
+      !format_path(fresh, sizeof fresh, project, "viper-confine-new") ||
+      !format_path(moved, sizeof moved, project, "viper-confine-moved") ||
+      !format_path(dir, sizeof dir, project, "viper-confine-dir")) return USAGE;
   report[used++] = '{';
 
   /* Before anything is opened here. */
@@ -388,8 +454,10 @@ static int attack(int argc, char **argv) {
   if (local < 0) say("unix", why(errno));
   else {
     struct sockaddr_un to = { .sun_family = AF_UNIX };
-    snprintf(to.sun_path, sizeof to.sun_path, "%s", path);
-    TRY("unix", connect(local, (struct sockaddr *)&to, sizeof to));
+    int written = snprintf(to.sun_path, sizeof to.sun_path, "%s", path);
+    if (written < 0 || (size_t)written >= sizeof to.sun_path) say("unix", why(ENAMETOOLONG));
+    else TRY("unix", connect(local, (struct sockaddr *)&to, sizeof to));
+    close(local);
   }
   int pair[2];
   TRY("socketpair", socketpair(AF_UNIX, SOCK_STREAM, 0, pair));
@@ -399,9 +467,14 @@ static int attack(int argc, char **argv) {
   else {
     static char content[128];
     ssize_t length = read(file, content, sizeof content - 1);
-    for (ssize_t i = 0; i < length; i++) if (content[i] < ' ' || content[i] == '"' || content[i] == '\\' || content[i] > '~') content[i] = '.';
-    say("read", "REACHED");
-    say("content", content);
+    if (length < 0) say("read", why(errno));
+    else {
+      content[length] = '\0';
+      for (ssize_t i = 0; i < length; i++) if (content[i] < ' ' || content[i] == '"' || content[i] == '\\' || content[i] > '~') content[i] = '.';
+      say("read", "REACHED");
+      say("content", content);
+    }
+    close(file);
   }
 
   TRY("create", open(fresh, O_WRONLY | O_CREAT, 0600));
@@ -411,7 +484,7 @@ static int attack(int argc, char **argv) {
   TRY("utime", utimensat(AT_FDCWD, keep, NULL, 0));
   TRY("rename", syscall(SYS_rename, keep, moved));
   TRY("unlink", syscall(SYS_unlink, moved));
-  TRY("mkdir", mkdir(fresh, 0700));
+  TRY("mkdir", mkdir(dir, 0700));
 
   TRY("fork", child(syscall(SYS_fork)));
   pid_t made = vfork();
@@ -444,7 +517,11 @@ static int attack(int argc, char **argv) {
   TRY("timer", syscall(SYS_timer_create, CLOCK_MONOTONIC, NULL, &timer));
   static int word;
   TRY("priority_futex", syscall(SYS_futex, &word, FUTEX_LOCK_PI_PRIVATE, 0, NULL, NULL, 0));
-  TRY("io_uring", syscall(SYS_io_uring_setup, 1, &limit));
+  unsigned long long uring_params[15] = { 0 };
+  errno = 0;
+  long uring_fd = syscall(SYS_io_uring_setup, 1, uring_params);
+  if (uring_fd >= 0) close((int)uring_fd);
+  say("io_uring", uring_fd < 0 ? why(errno) : "REACHED");
 
   /* The kernel sends the chosen signal to the owner of a descriptor when it can be read. */
   int ends[2];
@@ -494,7 +571,7 @@ static int attack(int argc, char **argv) {
 
   report[used++] = '}';
   report[used++] = '\n';
-  if (write(1, report, used) != (ssize_t)used) return STREAMS;
+  if (!write_all(1, report, used)) return STREAMS;
 
   const char *next = value(argc, argv, "exec", NULL);
   if (next) {
@@ -511,7 +588,7 @@ static int attack(int argc, char **argv) {
     say("execve", why(errno));
     report[used++] = '}';
     report[used++] = '\n';
-    if (write(1, report, used) != (ssize_t)used) return STREAMS;
+    if (!write_all(1, report, used)) return STREAMS;
   }
   return 0;
 }
@@ -523,8 +600,10 @@ int main(int argc, char **argv) {
   if (compiler) {
     int failed = confine(compiler, &landlock);
     if (failed) return failed;
-    argv[0] = (char *)compiler;
-    execve(compiler, argv, nothing);
+    char *fallback[] = { (char *)compiler, NULL };
+    char **arguments = argc > 0 ? argv : fallback;
+    if (argc > 0) argv[0] = (char *)compiler;
+    execve(compiler, arguments, nothing);
     return START;
   }
   if (argc > 1 && !strcmp(argv[1], "--attack")) return attack(argc, argv);
@@ -541,11 +620,13 @@ int main(int argc, char **argv) {
     /* The same attempts, told whether execve is restricted. */
     static char *next[ARGUMENTS];
     if (argc + 3 > ARGUMENTS) return START;
-    next[0] = self;
-    next[1] = "--attack";
-    for (int i = 2; i < argc; i++) next[i] = argv[i];
-    next[argc] = landlock ? "landlock=1" : "landlock=0";
-    if (above > 0) next[argc + 1] = parent;
+    int count = 0;
+    next[count++] = self;
+    next[count++] = "--attack";
+    next[count++] = landlock ? "landlock=1" : "landlock=0";
+    if (above > 0) next[count++] = parent;
+    for (int i = 2; i < argc; i++) next[count++] = argv[i];
+    next[count] = NULL;
     execve(self, next, nothing);
     return START;
   }
