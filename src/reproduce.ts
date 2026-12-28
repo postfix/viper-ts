@@ -122,8 +122,9 @@ const preconditionRanOut = (bytes: Buffer | undefined) => {
   return bytes === undefined || outcome === "timeout" || outcome === "out_of_memory";
 };
 
-const sameResult = (a: Buffer, b: Buffer) => {
+const sameResult = (a: Buffer, b: Buffer, allowTruncated = false) => {
   const [first, second] = [read<Result>(a), read<Result>(b)];
+  if (allowTruncated && first === undefined && second === undefined) return true;
   return first !== undefined && second !== undefined && first !== null && second !== null &&
     first.outcome === second.outcome && isDeepStrictEqual(first.checkedMembers, second.checkedMembers);
 };
@@ -205,6 +206,13 @@ async function compareTarget(
 
   const [before, after] = [endedByCallees(a), endedByCallees(b)];
   differ("bundle", before && [...recorded.files.keys()].some((path) => path.startsWith(`targets/${index}/`)));
+  // The recorded identity of the execution is that of replay.json (R-SEC-04). Also a replay that did not finish
+  // has one, and the comparison of replay below does not look at it then.
+  const identity = a.replay?.executionIdentity;
+  const saved = await readReplay(old("replay.json"));
+  // A file without the schema's form is not the same as no file.
+  differ("bundle", (saved === undefined) !== (old("replay.json") === undefined) || !isDeepStrictEqual(identity, saved?.executionIdentity));
+  differ("bundle", saved !== undefined && !runsFit(saved.runs, a));
   const ending = ({ status, reasonCode, diagnostics }: TargetResult) => [status, reasonCode, spans(diagnostics)];
   if ((before || after) && !isDeepStrictEqual(ending(a), ending(b))) {
     const made = calls[index] ?? [];
@@ -231,13 +239,6 @@ async function compareTarget(
   // The same limit in both runs.
   const ranOut = !limit && limitOf(a) !== undefined;
 
-  // The recorded identity of the execution is that of replay.json (R-SEC-04). Also a replay that did not finish
-  // has one, and the comparison of replay below does not look at it then.
-  const identity = a.replay?.executionIdentity;
-  const saved = await readReplay(old("replay.json"));
-  // A file without the schema's form is not the same as no file.
-  differ("bundle", (saved === undefined) !== (old("replay.json") === undefined) || !isDeepStrictEqual(identity, saved?.executionIdentity));
-  differ("bundle", saved !== undefined && !runsFit(saved.runs, a));
   differ("receipt", identity !== undefined && b.replay?.executionIdentity !== undefined &&
     !isDeepStrictEqual(identity, b.replay.executionIdentity));
   differ("replay", replay && !limit);
@@ -295,11 +296,12 @@ async function compareTarget(
   }
 
   differ("receipt", !bothHave("log.txt") || (!ranOut && !bothHave("runner-result.json")));
-  const result = (name: string) => {
+  const bothInternalError = a.backend?.decision === "internal_error" && b.backend?.decision === "internal_error";
+  const result = (name: string, allowTruncated = false) => {
     const [first, second] = [old(name), now(name)];
-    return first !== undefined && second !== undefined && !sameResult(first, second);
+    return first !== undefined && second !== undefined && !sameResult(first, second, allowTruncated);
   };
-  differ("receipt", (!ranOut && result("runner-result.json")) || (!(ranPrecondition && oldRanOut) && result("precondition-result.json")));
+  differ("receipt", (!ranOut && result("runner-result.json", bothInternalError)) || (!(ranPrecondition && oldRanOut) && result("precondition-result.json")));
   if (!ranPrecondition) {
     // The recorded input of Silicon is tried first, so the precondition program does not run again.
     const skipped = a.nonVacuity?.method === "silicon" && now("precondition-log.txt") === undefined;
@@ -350,9 +352,10 @@ async function notCompared(recorded: Bundle, repeated: Bundle, slowEngine: boole
   const [a, b] = [await startsOf(recorded), await startsOf(repeated)];
   if (!a || !b) return undefined;
   const left = new Set<string>();
+  const unfinished = unfinishedIn(recorded.receipt, repeated.receipt);
   // Such a start is accepted from one run only (invocationsDiffer).
   const compiled = [a, b].map(({ runs }) => new Set(runs.flatMap(({ target, tool }) => (tool === "compiler" ? [target] : []))));
-  for (const index of unfinishedIn(recorded.receipt, repeated.receipt)) {
+  for (const index of unfinished) {
     if (compiled[0]!.has(index) !== compiled[1]!.has(index)) {
       left.add(`the compiler start of the replay of targets/${index}, which only one of the two runs has`);
     }
@@ -360,7 +363,7 @@ async function notCompared(recorded: Bundle, repeated: Bundle, slowEngine: boole
   for (const { target, tool } of a.runs) {
     if (tool === "container") {
       const has = b.runs.some((one) => one.tool === tool && one.target === target);
-      if (!has && unfinishedIn(recorded.receipt, repeated.receipt).has(target!)) {
+      if (!has && unfinished.has(target!)) {
         left.add(`the container start of targets/${target}, whose replay finished in neither run`);
       }
       if (slowEngine) {
@@ -374,6 +377,11 @@ async function notCompared(recorded: Bundle, repeated: Bundle, slowEngine: boole
     }
     if (tool === "precondition" && !proofFor(b, target)) {
       left.add(`the precondition start of targets/${target}, as this computer started no proof`);
+    }
+  }
+  for (const { target, tool } of b.runs) {
+    if (tool === "container" && unfinished.has(target!) && !a.runs.some((one) => one.tool === tool && one.target === target)) {
+      left.add(`the container start of targets/${target}, whose replay finished in neither run`);
     }
   }
   return left.size > 0 ? `Not compared: ${[...left].join("; ")}` : undefined;

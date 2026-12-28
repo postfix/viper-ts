@@ -227,11 +227,11 @@ function command(
   engine: ContainerEngine,
   folder: string,
   args: string[],
-  { stdin, timeoutMs = ENGINE_LIMIT_MS }: { stdin?: Uint8Array; timeoutMs?: number } = {},
+  { stdin, timeoutMs = ENGINE_LIMIT_MS, signal }: { stdin?: Uint8Array; timeoutMs?: number; signal?: AbortSignal } = {},
 ): RunOptions {
   const { path: program, env } = engine;
   // What the engine starts, such as Podman's helpers, serves other containers too and is left running.
-  return { program, args, cwd: folder, env, stdin, timeoutMs, maxOutputBytes: MAX_OUTPUT_BYTES, contain: "group" };
+  return { program, args, cwd: folder, env, stdin, timeoutMs, maxOutputBytes: MAX_OUTPUT_BYTES, contain: "group", ...(signal && { signal }) };
 }
 
 // Stopping the client does not stop the container, so it is removed by its name.
@@ -254,13 +254,18 @@ function limitProgram(engine: ContainerEngine, folder: string, name: string, tim
   let seen = false;
   let removal: Promise<void> | undefined;
   let timer: NodeJS.Timeout;
+  let inspecting: AbortController | undefined;
   const look = async () => {
     let running = false;
+    const controller = new AbortController();
+    inspecting = controller;
     try {
       const inspect = ["inspect", "--type=container", "--format={{.State.Status}}", name];
-      running = (await run(command(engine, folder, inspect))).stdout.toString().trim() === "running";
+      running = (await run(command(engine, folder, inspect, { signal: controller.signal }))).stdout.toString().trim() === "running";
     } catch {
       // Asked again. The limit of the client still holds.
+    } finally {
+      if (inspecting === controller) inspecting = undefined;
     }
     seen ||= running;
     if (done) return;
@@ -272,6 +277,7 @@ function limitProgram(engine: ContainerEngine, folder: string, name: string, tim
   return () => {
     done = true;
     clearTimeout(timer);
+    inspecting?.abort();
     return { seen, removal };
   };
 }

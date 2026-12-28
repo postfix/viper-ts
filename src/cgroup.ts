@@ -40,8 +40,9 @@ export interface Tree {
   // Whether the kernel keeps the group to the memory limit: only with the memory controller.
   memory: boolean;
   // Calls start(), which starts the program before it returns, with the variables that
-  // the program must get.
-  spawn<T extends { pid?: number }>(start: (env: Record<string, string>) => T): T;
+  // the program must get. When `hold` is true, the child must wait for fd 3 to close
+  // before exec'ing the target program so the memory limit is set first.
+  spawn<T extends { pid?: number; stdio?: readonly unknown[] }>(start: (env: Record<string, string>, hold?: boolean) => T): T;
   // Takes a program that was started without spawn(), such as one that a library starts, and puts the memory
   // limit on it. What it used before stays outside the limit. Only the "cgroup" way has a limit.
   adopt(pid: number): void;
@@ -280,20 +281,33 @@ function cgroupTree(root: string, memoryLimitBytes: number | undefined, searchab
       // starts the program and leaves again, all before anything else of it can run.
       enter(group);
       let child: ReturnType<typeof start> | undefined;
+      const release = () => {
+        const gate = child?.stdio?.[3] as { end?: () => void; destroy?: () => void } | undefined;
+        attempt(() => gate?.end?.());
+        attempt(() => gate?.destroy?.());
+      };
       try {
-        child = start(search.env);
+        child = start(search.env, limited);
       } finally {
         try {
           enter(home);
           filled = true;
         } catch (error) {
           abandon(child?.pid);
+          if (limited) release();
           // Without a process ID nothing started, and the caller learns why from the child.
           if (child === undefined || child.pid !== undefined) throw error;
         }
       }
       began(child.pid);
-      setLimit();
+      try {
+        setLimit();
+      } catch (error) {
+        kill();
+        if (limited) release();
+        throw error;
+      }
+      if (limited) release();
       return child;
     },
     ended: search.ended,

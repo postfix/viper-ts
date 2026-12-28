@@ -1,4 +1,7 @@
 import { spawn } from "node:child_process";
+import type { ChildProcess, StdioOptions } from "node:child_process";
+import { accessSync, constants, statSync } from "node:fs";
+import { resolve as resolvePath } from "node:path";
 import { setImmediate as turn } from "node:timers/promises";
 import { createTree, type Tree } from "./cgroup.ts";
 import { sendSignal } from "./signal.ts";
@@ -19,6 +22,8 @@ export interface RunOptions {
   // A hard limit on the memory of all processes of the program together. It is set only
   // where a cgroup allows it: the result says whether it was.
   memoryLimitBytes?: number;
+  // When aborted, stops the started program and clears its timeout timer.
+  signal?: AbortSignal;
 }
 
 // A process that was not stopped (see contain) can hold the output open after the
@@ -207,20 +212,72 @@ export function run(options: RunOptions): Promise<RunResult> {
   return isInterrupted() ? new Promise<never>(() => {}) : start(options);
 }
 
+function checkExecutable(program: string, cwd: string, pathEnv: string | undefined): void {
+  const check = (candidate: string) => {
+    accessSync(candidate, constants.X_OK);
+    if (statSync(candidate).isDirectory()) {
+      throw Object.assign(new Error(`spawn ${program} EACCES`), { code: "EACCES" });
+    }
+  };
+  if (program.includes("/")) {
+    check(resolvePath(cwd, program));
+    return;
+  }
+  let eacces: unknown;
+  for (const dir of (pathEnv ?? "").split(":")) {
+    try {
+      check(resolvePath(cwd, dir || ".", program));
+      return;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "EACCES") eacces ??= error;
+    }
+  }
+  throw eacces ?? Object.assign(new Error(`spawn ${program} ENOENT`), { code: "ENOENT" });
+}
+
 function start(options: RunOptions): Promise<RunResult> {
   const { stdin } = options;
   return new Promise((resolve, reject) => {
     const started = performance.now();
+    if (options.signal?.aborted) {
+      resolve({
+        exitCode: null,
+        signal: null,
+        stdout: Buffer.alloc(0),
+        stderr: Buffer.alloc(0),
+        ended: "exit",
+        elapsedMs: performance.now() - started,
+        containment: options.contain ?? "group",
+        ...(options.memoryLimitBytes === undefined ? {} : { memory: { enforced: false, reached: false } }),
+      });
+      return;
+    }
     const tree = options.contain === "group" ? undefined : createTree(options.contain, options.memoryLimitBytes);
-    const launch = (more: Record<string, string>) => spawn(options.program, options.args, {
-      cwd: options.cwd,
-      env: { ...baseEnvironment(process.env.TMPDIR), ...options.env, ...more },
-      // A new session and process group, so that children of the program can be stopped with it.
-      detached: true,
-      stdio: [stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"],
-    });
+    const baseEnv = { ...baseEnvironment(process.env.TMPDIR), ...options.env };
+    const launch = (more: Record<string, string>, hold = false): ChildProcess => {
+      const env = { ...baseEnv, ...more };
+      const stdio: StdioOptions = [stdin === undefined ? "ignore" : "pipe", "pipe", "pipe", ...(hold ? ["pipe" as const] : [])];
+      const child = hold
+        ? spawn("/bin/sh", ["-c", 'read _ <&3; exec 3<&-; exec "$@"', "_", options.program, ...options.args], {
+            cwd: options.cwd,
+            env,
+            // A new session and process group, so that children of the program can be stopped with it.
+            detached: true,
+            stdio,
+          })
+        : spawn(options.program, options.args, {
+            cwd: options.cwd,
+            env,
+            // A new session and process group, so that children of the program can be stopped with it.
+            detached: true,
+            stdio,
+          });
+      if (hold) child.stdio[3]?.on("error", () => {});
+      return child;
+    };
     let child: ReturnType<typeof launch>;
     try {
+      if (tree?.memory) checkExecutable(options.program, options.cwd, baseEnv.PATH);
       child = tree === undefined ? launch({}) : tree.spawn(launch);
     } catch (error) {
       tree?.close();
@@ -256,12 +313,19 @@ function start(options: RunOptions): Promise<RunResult> {
       timedOut = true;
       stop(job);
     }, options.timeoutMs);
+    const onAbort = () => {
+      clearTimeout(timer);
+      stop(job);
+    };
+    options.signal?.addEventListener("abort", onAbort, { once: true });
+    if (options.signal?.aborted) onAbort();
     let drain: NodeJS.Timeout | undefined;
     let last: NodeJS.Immediate | undefined;
     // Something still held the output open when the drain time was over.
     let heldOpen = false;
     child.on("exit", () => {
       clearTimeout(timer);
+      options.signal?.removeEventListener("abort", onAbort);
       killGroup(job.pid);
       job.pid = undefined;
       job.tree?.ended();
@@ -281,6 +345,7 @@ function start(options: RunOptions): Promise<RunResult> {
     if (stdin instanceof Uint8Array) child.stdin!.end(stdin);
     child.on("close", (exitCode, signal) => {
       clearTimeout(timer);
+      options.signal?.removeEventListener("abort", onAbort);
       clearTimeout(drain);
       clearImmediate(last);
       const reached = job.tree?.close(heldOpen).memoryLimitReached;
