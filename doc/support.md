@@ -458,7 +458,7 @@ A `PROVED` target can have `caveats` in the receipt, in the output of `verify` a
 
 | `code` | Meaning |
 |---|---|
-| `MAY_NOT_END` | A loop of the function, or of a function that it calls (`callee`), is not shown to end. A call may never return, and the contract says nothing of such a call. Every loop counts, also a `for...of`. |
+| `MAY_NOT_END` | A loop of the function, or of a function that it calls (`callee`), is not shown to end. A call may never return, and the contract says nothing of such a call. |
 | `PROVES_FALSE` | `ensures: ["false"]` is proved too, here or in a called function: the proof says nothing. It is tried only when there is a loop. |
 | `PROVES_FALSE_UNCHECKED` | That proof gave no answer. |
 | `CLAUSE_ALWAYS_TRUE` | The clause (`clauseId`) holds for every result and every change that `effects` allows, so it says nothing of the function, as `result === result` on a `bigint`. `a.value === old(a.value)` of a function that may write `a.value` is not such a clause. |
@@ -473,6 +473,15 @@ A `PROVED` target with `ensures` also has `clauseAnswers`, one for each clause i
 | `unknown` | Neither (`CLAUSE_UNCHECKED`). |
 
 The witness is searched among small values, so a clause that only a rare value makes false is `unknown`.
+
+A loop is shown to end, and gets no `MAY_NOT_END`, only in this form:
+
+- The condition is `i < B` or `i <= B`, or an `&&` chain with that at its left end.
+- The only write to `i` in the loop is one step of 1 up: the update of a `for`, or a statement directly in the body of a `while`. Down likewise, with `>`, `>=` and a step of 1 down.
+- A `bigint`: `B` is a literal, or a variable that nothing assigns while the loop runs (a parameter that nothing assigns, or a variable with one assignment outside the loop).
+- A `number`: `B`, and the value of `i` when the loop is entered, are integer literals within 2^53 - 1, or the `.length` of such an array or string, also with a literal of at most 1000 added or subtracted. A `number` variable never counts, since it can be `Infinity`. The value on entry is that of the last assignment before the loop, and counts only when no other loop stands between them.
+
+Every other loop is marked, also one that does end.
 
 Each has a `span`: of the loop, of the call, of the function or of the clause. `callee` is the index in `claim.callees`; a caller has `MAY_NOT_END` and both `PROVES_FALSE` codes from there, not the clause codes. A probe without an answer is always a mark. No mark does not mean that the contract says all that you mean.
 

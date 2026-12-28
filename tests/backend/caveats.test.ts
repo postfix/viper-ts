@@ -59,7 +59,8 @@ test("Silicon marks what proves too much, and only that", { timeout: 900_000 }, 
     ["ofNever", "PROVED", null, [["MAY_NOT_END", 0], ["PROVES_FALSE", 0]]],
     // Here `false` does not prove and yet no call returns: only the mark of the loop says it.
     ["blind", "PROVED", null, [["MAY_NOT_END", null]]],
-    ["counted", "PROVED", null, [["MAY_NOT_END", null]]],
+    // A counter that steps to a bound that holds still ends.
+    ["counted", "PROVED", null, []],
     ["same", "PROVED", null, [["CLAUSE_ALWAYS_TRUE", "ensures[0]"], ["CLAUSE_ALWAYS_TRUE", "ensures[2]"]]],
     ["frame", "PROVED", null, []],
     // Without a write effect nothing can change the field.

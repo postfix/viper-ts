@@ -45,6 +45,7 @@ import { emitPrecondition, emitProbes, emitProgram, modelParameters, usesRecordS
 import { MapBuilder } from "./silver/map.ts";
 import { resolvedClause, type ResolvedContract } from "./evidence/contract.ts";
 import { textProblem } from "./silver/text.ts";
+import { unendingLoops } from "./termination.ts";
 import { printStack } from "./terminal.ts";
 import { installedPrograms, type LockFile, type ReplayReason } from "./toolchain.ts";
 import type { CompilerStart } from "./confine.ts";
@@ -1293,7 +1294,7 @@ async function proveTarget(
   async function caveatsOf(): Promise<Caveat[]> {
     if (options.receiptVersion !== undefined) return [];
     const marked = loopCaveats(
-      loweredLoops(ir.body).map(({ span }) => span),
+      unendingLoops(ir),
       ir.callees.map(({ target: of }) => targets[of]!.caveats ?? []),
       // The first call of each callee.
       ir.callees.map(({ target: of }) => calls.find((call) => call.index === of)!.span),

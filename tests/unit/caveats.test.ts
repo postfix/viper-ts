@@ -10,7 +10,7 @@ import { membersOf, refuseEnsures, run, setup, standIn, type Answer, type Target
 const LIMIT = { timeout: 600_000 };
 
 const SOURCE = `export function id(x: bigint): bigint { return x; }
-export function count(n: bigint): bigint { let i = 0n; while (i < n) { i = i + 1n; } return i; }
+export function count(n: bigint): bigint { let i = 0n; while (i !== n) { i = i + 1n; } return i; }
 export function twice(n: bigint): bigint { return count(n); }
 export function top(n: bigint): bigint { return id(n); }
 `;
