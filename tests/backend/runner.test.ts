@@ -118,13 +118,13 @@ test("Java that runs out of memory without a result file is out_of_memory", asyn
   await invalid("heap", "process.exit(3);", "out_of_memory", 3);
 });
 
-test("after exit code 3 a complete result counts and a partial one does not", async () => {
+test("after exit code 3 a complete result counts and a partial one is out_of_memory", async () => {
   const body = `${writes({ ...failure, errors: [error] })} process.exit(3);`;
   const got = await run(java("heap-complete", body), "/p/program.vpr");
   assert.equal(got.outcome, "verification_failure");
   assert.deepEqual(got.result?.errors, [error]);
   assert.equal(got.exitCode, 3);
-  await invalid("heap-partial", `fs.writeFileSync(output, '{"schemaVersion":1,'); process.exit(3);`, "internal_error", 3);
+  await invalid("heap-partial", `fs.writeFileSync(output, '{"schemaVersion":1,'); process.exit(3);`, "out_of_memory", 3);
 });
 
 test("a result is not used when the runner crashed or wrote too much", async () => {
@@ -170,13 +170,20 @@ test("a runner that fails for another reason than its start does not name javaPa
   assert.equal(got.failure, "The runner could not run: EMFILE");
 });
 
-test("a runner that reaches the process limit is stopped and gives timeout", async () => {
-  // The result is complete, but a stopped runner counts as a timeout.
-  const got = await run(java("slow", `${writes(answer)} setInterval(() => {}, 1000);`), "/p/program.vpr", 1000);
-  assert.equal(got.outcome, "timeout");
-  assert.equal(got.result, null);
-  assert.equal(got.exitCode, null);
-  assert.ok(got.elapsedMs >= 31_000);
+test("a runner that reaches the process limit is stopped and keeps a valid result or gives timeout", async () => {
+  const timedOut = await run(java("slow-no-result", `setInterval(() => {}, 1000);`), "/p/program.vpr", 1000);
+  assert.equal(timedOut.outcome, "timeout");
+  assert.equal(timedOut.result, null);
+  assert.equal(timedOut.exitCode, null);
+  assert.ok(timedOut.elapsedMs >= 31_000);
+  assert.deepEqual(readdirSync(work), []);
+
+  const finished = await run(java("slow-with-result", `${writes(answer)} setInterval(() => {}, 1000);`), "/p/program.vpr", 1000);
+  assert.equal(finished.outcome, "success");
+  assert.deepEqual(finished.result, { ...answer, options: finished.options });
+  assert.equal(finished.failure, null);
+  assert.equal(finished.exitCode, null);
+  assert.ok(finished.elapsedMs >= 31_000);
   assert.deepEqual(readdirSync(work), []);
 });
 

@@ -1,10 +1,10 @@
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { environment, type Start } from "../evidence/invocations.ts";
 import { JsonInputError, loadSchema, parseJson } from "../json.ts";
 import { run, type RunResult } from "../process.ts";
-import { portableMessage, refusal } from "../terminal.ts";
+import { portableMessage, refusal, removeFolderOrName } from "../terminal.ts";
 
 export interface RunnerInput {
   javaPath: string;
@@ -108,10 +108,14 @@ async function readResult(path: string, options: string[]): Promise<ResultFile> 
   }
 }
 
-// A result counts only if the runner ended by itself and normally. Exit code 3 is Java's for a full heap.
+// A result counts if the runner ended normally or wrote a complete valid result before a shutdown timeout.
+// Exit code 3 is Java's for a full heap.
 function judge(ran: RunResult, file: ResultFile): Pick<RunnerRun, "outcome" | "result" | "failure"> {
   const unusable = (outcome: Outcome, failure: string) => ({ outcome, result: null, failure });
-  if (ran.ended === "timeout") return unusable("timeout", "The runner was stopped at its time limit");
+  if (ran.ended === "timeout") {
+    if (file.result !== null) return { outcome: file.result.outcome, result: file.result, failure: null };
+    return unusable("timeout", "The runner was stopped at its time limit");
+  }
   if (ran.ended === "output_limit") return unusable("internal_error", "The runner wrote too much output");
   const how = ran.exitCode === null ? `signal ${ran.signal}` : `exit code ${ran.exitCode}`;
   const refused = () => refusal(Buffer.concat([ran.stdout, ran.stderr]));
@@ -120,9 +124,9 @@ function judge(ran: RunResult, file: ResultFile): Pick<RunnerRun, "outcome" | "r
     return unusable("internal_error", `The runner ended with ${how}${why ? `: ${why}` : ""}`);
   }
   if (file.result !== null) return { outcome: file.result.outcome, result: file.result, failure: null };
-  // Exit code 3 without a result file is Java's full heap, also where the output names a refusal that Java
+  // Exit code 3 without a valid result file is Java's full heap, also where the output names a refusal that Java
   // survived: an uncaught one ends it with exit code 1.
-  if (ran.exitCode === 3 && file.bytes === null) return unusable("out_of_memory", file.problem!);
+  if (ran.exitCode === 3) return unusable("out_of_memory", file.problem!);
   const why = refused();
   return unusable("internal_error", why ? `The runner ended with ${how}: ${why}` : file.problem!);
 }
@@ -204,7 +208,7 @@ export async function runRunner(input: RunnerInput): Promise<RunnerRun> {
       start,
     };
   } finally {
-    await rm(folder, { recursive: true, force: true });
+    removeFolderOrName(folder);
   }
 }
 
@@ -233,6 +237,7 @@ export async function probeRunner(
         return `${name}: ${refusal(error) ?? portableMessage(error)}`;
       }
       if (ran.ended === "timeout") return `${name}: no end within ${timeoutMs / 1000} s`;
+      if (ran.ended === "output_limit") return `${name}: wrote too much output`;
       if (good(ran)) return undefined;
       const how = ran.exitCode === null ? `signal ${ran.signal}` : `exit code ${ran.exitCode}`;
       const said = ran.stderr.toString().split("\n").find((line) => line.trim() !== "");
@@ -243,6 +248,6 @@ export async function probeRunner(
       (ran) => ran.exitCode === 1 && ran.stderr.includes("requirement failed: usage: --input "))
       ?? await why("Z3 does not start", z3Path, ["--version"], (ran) => ran.exitCode === 0);
   } finally {
-    await rm(folder, { recursive: true, force: true });
+    removeFolderOrName(folder);
   }
 }
