@@ -87,23 +87,37 @@ const MAX_ARRAY_LENGTH = 4294967295n;
 const ELEMENT = readFileSync(new URL('../../semantics/element.vpr', import.meta.url), 'utf8');
 const RECORD_ELEMENT = readFileSync(new URL('../../semantics/element-record.vpr', import.meta.url), 'utf8');
 const TAGGED_ELEMENT = readFileSync(new URL('../../semantics/element-tagged.vpr', import.meta.url), 'utf8');
+type SemanticsFile = (typeof SEMANTICS_FILES)[number];
+interface HelperDefinition { file: SemanticsFile; text: string; startUtf16: number; startByte: number }
+
 // One file on a line, so that a new one is one new line.
-const HELPER_TEXTS = [
-  semantics,
-  BIGINT_SHIFT,
-  POWER,
-  NARROWING,
-  MATH,
-  BITS,
-  REMAINDER.slice(0, AXIOM_AT),
-  BUILTINS,
-  ELEMENT,
-  TAGGED_ELEMENT,
-  RECORD_ELEMENT,
-  QUANTIFIER_PRELUDE,
+const HELPER_SOURCES: readonly [file: SemanticsFile, full: string, search?: string][] = [
+  ['semantics/bigint.vpr', semantics],
+  ['semantics/bigint-shift.vpr', BIGINT_SHIFT],
+  ['semantics/power.vpr', POWER],
+  ['semantics/tagged.vpr', NARROWING],
+  ['semantics/math.vpr', MATH],
+  ['semantics/bits.vpr', BITS],
+  ['semantics/remainder.vpr', REMAINDER, REMAINDER.slice(0, AXIOM_AT)],
+  ['semantics/builtins.vpr', BUILTINS],
+  ['semantics/element.vpr', ELEMENT],
+  ['semantics/element-tagged.vpr', TAGGED_ELEMENT],
+  ['semantics/element-record.vpr', RECORD_ELEMENT],
+  ['semantics/quantifier.vpr', QUANTIFIER_PRELUDE],
 ];
-const HELPERS = new Map([...HELPER_TEXTS.join('').matchAll(/^function (\w+)\([^]*?^}\n/gm)].map((found) => [found[1]!, found[0]]));
-HELPERS.set('js_num_rem', REMAINDER.slice(AXIOM_AT));
+const HELPERS = new Map<string, HelperDefinition>();
+for (const [file, full, search = full] of HELPER_SOURCES) {
+  for (const found of search.matchAll(/^function (\w+)\([^]*?^}\n/gm)) {
+    const startUtf16 = found.index!;
+    HELPERS.set(found[1]!, { file, text: found[0], startUtf16, startByte: Buffer.byteLength(full.slice(0, startUtf16)) });
+  }
+}
+HELPERS.set('js_num_rem', {
+  file: 'semantics/remainder.vpr',
+  text: REMAINDER.slice(AXIOM_AT),
+  startUtf16: AXIOM_AT,
+  startByte: Buffer.byteLength(REMAINDER.slice(0, AXIOM_AT)),
+});
 
 // The prefixes v, c, m_, r_ and l_ keep every name away from Viper's reserved words.
 const plain = (name: string) => name.replace(/[^A-Za-z0-9_]/gu, '_');
@@ -440,6 +454,23 @@ function withArguments(e: Expression, args: Expression[]): Expression {
   }
 }
 
+// The tagged/record elements and element-fields reached directly or through conditional branches.
+function slotOperands(operands: readonly Expression[]): { elements: Element[]; fields: ElementField[] } {
+  const flat: Expression[] = [];
+  const collect = (e: Expression): void => {
+    if (e.kind === 'conditional') {
+      collect(e.whenTrue);
+      collect(e.whenFalse);
+    } else flat.push(e);
+  };
+  operands.forEach(collect);
+  const elements = [...new Set(flat.flatMap((e) =>
+    e.kind === 'element-field' ? [e.object]
+      : e.kind === 'element' && (isTagged(e.type) || e.type === 'record') ? [e] : []))];
+  const fields = [...new Set(flat.filter((e): e is ElementField => e.kind === 'element-field'))];
+  return { elements, fields };
+}
+
 // The one place that makes a new object. Every other value of type Ref is a parameter or a copy of one:
 // the check of an access relies on it (design "Permissions and checks").
 const newRef = (fields: string[]) => `new(${fields.join(', ')})`;
@@ -692,9 +723,7 @@ class Writer {
 
   // Bind a direct tagged element once so that both of its fields use the same checked location.
   private withElementSlots(operands: readonly Expression[], clauseId: string | undefined, write: () => number): number {
-    const elements = [...new Set(operands.flatMap((e) =>
-      e.kind === 'element-field' ? [e.object]
-        : e.kind === 'element' && (isTagged(e.type) || e.type === 'record') ? [e] : []))];
+    const { elements, fields } = slotOperands(operands);
     if (elements.length === 0) return write();
     if (clauseId === undefined) throw new TypeError('a tagged element of a clause has no clause');
     this.usesArrays = true;
@@ -718,7 +747,6 @@ class Writer {
       this.write(') in ');
       this.boundSlots.set(e, name);
     }
-    const fields = [...new Set(operands.filter((e): e is ElementField => e.kind === 'element-field'))];
     for (const field of fields) {
       const name = `js_checked_record_${this.nextCheckedSlot++}`;
       this.write(`let ${name} == (`);
@@ -911,7 +939,7 @@ class Writer {
       if (clauseId !== undefined) this.record({ kind: 'contract_range', clauseId, sourceSpan: e.span, start, end: this.text.length });
     } else if (e.kind === 'literal' && e.type === 'number') {
       const start = this.text.length;
-      this.write(`js_ix_bound(${numberLiteral(numberBits(e.value as number))})`);
+      this.write(`js_ix_bound(${this.atom(e)})`);
       this.usesNumber = true;
       this.helpers.add('js_ix_bound');
       if (clauseId !== undefined) this.record({ kind: 'contract_range', clauseId, sourceSpan: e.span, start, end: this.text.length });
@@ -1511,7 +1539,8 @@ class Writer {
         if (domain) this.line('declared_type', loop.span, domain, 0, indent);
       } else if (line.kind === 'record-element-read') {
         const { roots, made } = this.elementAccess(line.array, 'read');
-        this.line('loop_frame', loop.span, `(${[...roots, `(${made})`].join(' || ')})`, 1, indent);
+        const condition = roots.length === 0 ? made : [...roots, `(${made})`].join(' || ');
+        this.line('loop_frame', loop.span, `(${condition})`, 1, indent);
       } else if (line.kind === 'record-member') {
         const name = viperName(line.variable);
         this.line('loop_frame', loop.span, `${name} != null`, 0, indent);
@@ -1662,8 +1691,12 @@ class Writer {
       this.record({ ...found, start: facts, end: this.text.length });
       return;
     }
-    const form = e.kind === 'element' || e.kind === 'element-field' || e.kind === 'variable' || e.kind === 'allocate' || e.kind === 'array-literal' || e.kind === 'call' || e.kind === 'wrap' || e.kind === 'narrow' ? ''
-: e.kind === 'quantifier' || isTaggedEquality(e) || comparesLengths(e) ? '()' : formOf(e).viper;
+    const wrappedBySlots = found.kind !== 'narrowing'
+      && (e.kind === 'narrow' || (e.kind === 'unary' && e.operator.startsWith('Number.') && isTagged(e.operand.type)))
+      && slotOperands([e.operand]).elements.length > 0;
+    const form = wrappedBySlots || e.kind === 'quantifier' || isTaggedEquality(e) || comparesLengths(e) ? '()'
+      : e.kind === 'element' || e.kind === 'element-field' || e.kind === 'variable' || e.kind === 'allocate' || e.kind === 'array-literal' || e.kind === 'call' || e.kind === 'wrap' || e.kind === 'narrow' ? ''
+      : formOf(e).viper;
     const inner = form.startsWith('(') && form.endsWith(')') ? 1 : 0;
     this.record({ ...found, start, end: this.text.length - inner });
   }
@@ -1757,7 +1790,9 @@ class Writer {
         this.usesArrays = true;
         this.from(s.span, 'access-check');
         const step = indexStep.operator === '-' ? 'js_ix_sub' : 'js_ix_add';
-        this.write(`${indent}assert js_ix_literal(${indexStep.by}) && ${step}(${viperName(indexStep.from)}, ${indexStep.by})\n`);
+        this.write(indent);
+        this.fact(s.span, () => this.write(`js_ix_literal(${indexStep.by}) && ${step}(${viperName(indexStep.from)}, ${indexStep.by})`));
+        this.write('\n');
       }
       const counter = s.kind === 'assign' ? this.counters?.values.get(s) : undefined;
       if (counter && s.kind === 'assign') {
@@ -1915,7 +1950,7 @@ class Writer {
   program(method: string): Program & { offset: number } {
     // A helper brings the helpers that it calls: the iteration also visits the names that it adds.
     for (const name of this.helpers) {
-      for (const other of HELPERS.keys()) if (HELPERS.get(name)!.includes(`${other}(`)) this.helpers.add(other);
+      for (const other of HELPERS.keys()) if (HELPERS.get(name)!.text.includes(`${other}(`)) this.helpers.add(other);
     }
     // The facts of semantics/index.vpr are about numbers, and speak of the length through js_num_u and of whole
     // numbers through js_math_trunc.
@@ -1935,7 +1970,7 @@ class Writer {
       + (this.usesRemainder ? `${REMAINDER_PRELUDE}\n` : '')
       + (this.usesBuiltins ? `${BUILTINS_PRELUDE}\n` : '')
       + (this.usesArrays ? `${ARRAY_PRELUDE}\n${INDEX_PRELUDE}\n` : '')
-      + used.map(([, text]) => `${text}\n`).join('') + this.fields
+      + used.map(([, { text }]) => `${text}\n`).join('') + this.fields
       + [...this.initialisers].sort().join('');
     const members = [...used.map(([name]) => name).filter((name) => name !== 'js_num_rem'), method];
     if (prefix.length + this.text.length > this.limit) throw new ProgramLimitError(this.limit);
@@ -1943,10 +1978,10 @@ class Writer {
     const lines: (Origin | undefined)[] = [];
     const headers: { name: string; line: number; callee?: number }[] = [];
     // A block of semantics/ keeps its text: its node stands on the empty line behind it.
-    const block = (text: string, file: (typeof SEMANTICS_FILES)[number]) => {
+    const block = (text: string, file: SemanticsFile, startUtf16 = 0, startByte = 0) => {
       const count = text.split('\n').length - 1;
       for (let i = 0; i < count; i++) lines.push(undefined);
-      const span = { file, startByte: 0, endByte: Buffer.byteLength(text), startUtf16: 0, endUtf16: text.length };
+      const span = { file, startByte, endByte: startByte + Buffer.byteLength(text), startUtf16, endUtf16: startUtf16 + text.length };
       lines.push({ span, origin: 'generated', reason: 'prelude' });
     };
     // The blocks in the order of the prefix.
@@ -1961,18 +1996,9 @@ class Writer {
       block(ARRAY_PRELUDE, 'semantics/array.vpr');
       block(INDEX_PRELUDE, 'semantics/index.vpr');
     }
-    for (const [name, text] of used) {
+    for (const [name, helper] of used) {
       headers.push({ name, line: lines.length + 1 });
-      block(text, NARROWING.includes(text) ? 'semantics/tagged.vpr' : MATH.includes(text) ? 'semantics/math.vpr'
-: BITS.includes(text) ? 'semantics/bits.vpr'
-        : REMAINDER.includes(text) ? 'semantics/remainder.vpr'
-        : BIGINT_SHIFT.includes(text) ? 'semantics/bigint-shift.vpr'
-        : POWER.includes(text) ? 'semantics/power.vpr'
-        : BUILTINS.includes(text) ? 'semantics/builtins.vpr'
-        : ELEMENT.includes(text) ? 'semantics/element.vpr'
-        : TAGGED_ELEMENT.includes(text) ? 'semantics/element-tagged.vpr'
-        : RECORD_ELEMENT.includes(text) ? 'semantics/element-record.vpr'
-        : text === QUANTIFIER_PRELUDE ? 'semantics/quantifier.vpr' : 'semantics/bigint.vpr');
+      block(helper.text, helper.file, helper.startUtf16, helper.startByte);
     }
     const declared = [...this.target.fields.flatMap(({ name }) => this.parts(name)), ...elementTypesOf(this.target).flatMap(elementFields)];
     for (const _ of declared) lines.push({ span: this.target.span, origin: 'generated', reason: 'field-declaration' });

@@ -412,6 +412,7 @@ export function elementTypesOf(fn: FunctionIr): ElementType[] {
   for (const parameter of fn.parameters) {
     if (isArray(parameter.type) && (parameter.literals || parameter.nullable)) types.add(elementTypeOf(parameter.type));
   }
+  if ([...fn.parameters, ...fn.locals].some(({ type }) => type === 'record[]')) types.add('record');
   for (const type of allocatedTypes(fn.body)) types.add(type);
   visit(fn.body, (node) => {
     if (node.kind === 'element' || node.kind === 'write-element') {
