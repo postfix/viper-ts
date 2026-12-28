@@ -168,4 +168,14 @@ class SiliconRunTest extends AnyFunSuite {
       assert(report.outcome == "success" && report.checkedMembers == Seq("m") && report.errors.isEmpty)
     }
   }
+
+  test("stopBounded returns after the timeout when shutdown hangs") {
+    val latch = new java.util.concurrent.CountDownLatch(1)
+    try {
+      val start = System.nanoTime()
+      SiliconRun.stopBounded(latch.await(), timeoutMs = 100L)
+      val elapsedMs = (System.nanoTime() - start) / 1000000L
+      assert(elapsedMs >= 80L && elapsedMs < 2000L)
+    } finally latch.countDown()
+  }
 }

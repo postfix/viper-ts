@@ -1,6 +1,6 @@
 package viperts.runner
 
-import java.nio.file.{Files, Path}
+import java.nio.file.{FileSystemLoopException, Files, LinkOption, Path}
 import java.util.concurrent.TimeUnit
 
 import scala.jdk.CollectionConverters._
@@ -62,7 +62,7 @@ class MainTest extends AnyFunSuite {
     }
   }
 
-  test("an old result is gone before the run, and closing standard input stops the runner and its prover") {
+  test("an old result is cleared before the run, and closing standard input stops the runner and its prover") {
     withFolder { folder =>
       val input = file(folder, "p.vpr", "method m() {}")
       file(folder, "result.json", """{"outcome": "success"}""")
@@ -73,10 +73,10 @@ class MainTest extends AnyFunSuite {
       try {
         assert(eventually(Files.exists(pid)), "the prover did not start")
         val prover = ProcessHandle.of(Files.readString(pid).trim.toLong)
-        assert(!Files.exists(folder.resolve("result.json")))
+        assert(Files.size(folder.resolve("result.json")) == 0)
         process.getOutputStream.close()
         assert(exitCode(process) == 1)
-        assert(!Files.exists(folder.resolve("result.json")))
+        assert(Files.size(folder.resolve("result.json")) == 0)
         assert(eventually(!prover.map[Boolean](_.isAlive).orElse(false)), "the prover is still running")
       } finally { process.destroyForcibly(); () }
     }
@@ -114,6 +114,57 @@ class MainTest extends AnyFunSuite {
       assert(exitCode(process) == 0)
       assert(result(folder)("outcome") == JsString("internal_error"))
       assert(Files.size(folder.resolve("stdout")) == 0)
+    }
+  }
+
+  test("writing through a chained symlink updates the target and preserves the symlinks") {
+    withFolder { folder =>
+      val input = file(folder, "p.vpr", "method m() {}")
+      val config = file(folder, "config.json", """{"schemaVersion": 1, "siliconOptions": [], "extra": 1}""")
+      val target = file(folder, "real-result.json", """{"outcome": "success"}""")
+      val link2 = Files.createSymbolicLink(folder.resolve("link2.json"), target.getFileName)
+      val link1 = Files.createSymbolicLink(folder.resolve("link1.json"), link2.getFileName)
+      assert(exitCode(launch(folder, input, config, link1)) == 0)
+      assert(Files.isSymbolicLink(link1) && Files.isSymbolicLink(link2))
+      assert(Files.readString(target).parseJson.asJsObject.fields("outcome") == JsString("internal_error"))
+    }
+  }
+
+  test("writing through a chained dangling symlink creates the target and preserves the symlinks") {
+    withFolder { folder =>
+      val target = folder.resolve("missing-result.json")
+      val link2 = Files.createSymbolicLink(folder.resolve("link2.json"), target.getFileName)
+      val link1 = Files.createSymbolicLink(folder.resolve("link1.json"), link2.getFileName)
+      val resolved = Main.resolveOutputTarget(link1)
+      assert(resolved == target.toAbsolutePath.normalize())
+      Main.writeOutput(resolved, """{"outcome":"success"}""" + "\n")
+      assert(Files.isSymbolicLink(link1) && Files.isSymbolicLink(link2))
+      assert(Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS))
+      assert(Files.readString(target) == """{"outcome":"success"}""" + "\n")
+    }
+  }
+
+  test("resolveOutputTarget rejects symlink cycles and normalizes relative paths") {
+    assert(Main.resolveOutputTarget(Path.of("result.json")).getParent != null)
+    withFolder { folder =>
+      val a = folder.resolve("a")
+      val b = folder.resolve("b")
+      Files.createSymbolicLink(a, b.getFileName)
+      Files.createSymbolicLink(b, a.getFileName)
+      assertThrows[FileSystemLoopException](Main.resolveOutputTarget(a))
+    }
+  }
+
+  test("writeOutput writes directly to a non-regular device file") {
+    val devNull = Path.of("/dev/null")
+    if (Files.exists(devNull, LinkOption.NOFOLLOW_LINKS) && !Files.isRegularFile(devNull, LinkOption.NOFOLLOW_LINKS)) {
+      withFolder { folder =>
+        val link = Files.createSymbolicLink(folder.resolve("null-link"), devNull)
+        val resolved = Main.resolveOutputTarget(link)
+        assert(resolved == devNull)
+        Main.writeOutput(resolved, "{}\n")
+        assert(Files.isSymbolicLink(link))
+      }
     }
   }
 }
