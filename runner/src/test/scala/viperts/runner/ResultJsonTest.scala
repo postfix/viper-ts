@@ -104,6 +104,19 @@ class ResultJsonTest extends AnyFunSuite {
     assert(withReason(None) == None)
   }
 
+  test("finds reasonUnknown in a later SiliconFailureContext when an earlier context has none") {
+    for (earlier <- Seq(None, Some(null))) {
+      val error = errors.AssertFailed(ast.Assert(ast.FalseLit()())(), reasons.AssertionFalse(ast.FalseLit()()))
+      error.failureContexts = Seq(
+        SiliconFailureContext(Nil, None, earlier),
+        SiliconFailureContext(Nil, None, Some("(incomplete (theory arithmetic))"))
+      )
+      val rendered = ResultJson.render("verification_failure", "1.1", Nil, Nil, Seq(error), 1)
+        .fields("errors").asInstanceOf[JsArray].elements.head.asJsObject.fields.get("reasonUnknown")
+      assert(rendered == Some(JsString("(incomplete (theory arithmetic))")))
+    }
+  }
+
   // Silicon can report a missing permission without a query, and then holds the reason of an earlier one.
   test("leaves out the reason for an error that Silicon can report without asking Z3") {
     val access = ast.FieldAccess(ast.LocalVar("a", ast.Ref)(), ast.Field("v", ast.Int)())()

@@ -32,6 +32,8 @@ final case class RunnerError(readableMessage: String) extends AbstractError {
 object SiliconRun {
   final case class Report(outcome: String, checkedMembers: Seq[String], errors: Seq[AbstractError])
 
+  private val StopTimeoutMs = 5000L
+
   private def silent = ViperStdOutLogger("viperts", "OFF").get
 
   /** Calls `write` once with the result, before Silicon is stopped, so that a slow stop loses nothing. */
@@ -94,7 +96,19 @@ object SiliconRun {
       }
       write(Report(ResultJson.outcome(result), checked.asScala.toSeq.distinct, errors))
     } finally {
-      if (started) try api.stop() catch { case NonFatal(e) => e.printStackTrace() }
+      if (started) stopBounded(api.stop())
+    }
+  }
+
+  private[runner] def stopBounded(stop: => Unit, timeoutMs: Long = StopTimeoutMs): Unit = {
+    val stopper = new Thread(() => {
+      try stop catch { case NonFatal(e) => e.printStackTrace() }
+    }, "viperts-silicon-stop")
+    stopper.setDaemon(true)
+    stopper.start()
+    try stopper.join(timeoutMs)
+    catch {
+      case _: InterruptedException => Thread.currentThread().interrupt()
     }
   }
 }

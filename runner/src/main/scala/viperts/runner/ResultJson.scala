@@ -41,7 +41,7 @@ object ResultJson {
   // With --reportReasonUnknown: why Z3 answered neither yes nor no.
   private def reasonUnknown(e: AbstractError): Option[String] = e match {
     case v: VerificationError if reportedAfterOwnQuery(v.reason.id) =>
-      v.failureContexts.collectFirst { case c: SiliconFailureContext => c.reasonUnknown.flatMap(Option(_)) }.flatten
+      v.failureContexts.collect { case c: SiliconFailureContext => c.reasonUnknown.flatMap(Option(_)) }.flatten.headOption
     case _ => None
   }
 
