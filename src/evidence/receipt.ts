@@ -14,6 +14,7 @@ export type Status = "PROVED" | "VIOLATION" | "NOT_PROVED" | "INCONCLUSIVE" | "U
 
 export type ReasonCode =
   | "UNSUPPORTED_COMPILER_VERSION" | "UNSUPPORTED_COMPILER_OPTIONS" | "UNSUPPORTED_SYNTAX" | "UNSUPPORTED_TYPE"
+  | "BUILTIN_MAY_CHANGE" | "CALL_MAY_BE_EARLY"
   | "MISSING_RETURN" | "INVALID_ARGUMENTS" | "INVALID_PROJECT" | "INVALID_CONTRACT" | "INVALID_WITNESS_FILE"
   | "TARGET_NOT_FOUND" | "TYPE_ERROR" | "VACUOUS_CONTRACT" | "PATH_NOT_ALLOWED" | "SOURCE_CHANGED"
   | "INPUT_TOO_LARGE" | "OUTPUT_EXISTS" | "RUNTIME_ERROR" | "POSTCONDITION_VIOLATED"
@@ -77,6 +78,8 @@ export interface Claim {
   callees?: ClaimCallee[];
   // In every claim of version 3.
   permissionPolicy?: typeof PERMISSION_POLICY;
+  // The files that the searches for replaced built-ins and early calls read (project.ts), sorted by path.
+  searchedFiles?: { path: string; sha256: string }[];
 }
 
 export interface ClaimResult { type: ValueType; nullable?: Nullish[] }
@@ -367,7 +370,7 @@ function parameterAssumptions(
 // What the closure of a target, the target with the functions that it calls, adds to its assumptions
 // (M4 design "Assumptions"). `loops` names each loop by file and line, and `more` counts those not named.
 // Design "A changed Math": what the search of the project leaves open.
-const INTRINSIC_MATH = "`Math` and the functions that the target takes from it are those of ECMAScript whenever the target runs. If other code replaces one of them, the proof does not hold. The TypeScript source files that the compiler loads for the project, without those in `node_modules`, were searched for uses of `Math` and of the global object by name or by type. Not searched: JavaScript files, packages, files that the compiler does not load, code made from text (`eval`, `Function`), values of type `any` or `unknown`, the global object where its type does not say so, such as `this` in a function or the target of an event, and the program that loads the project.";
+const INTRINSIC_MATH = "`Math` and the functions that the target takes from it are those of ECMAScript whenever the target runs. If other code replaces one of them, the proof does not hold. The TypeScript and JavaScript source files that the compiler loads for the project, and every other JavaScript file of the project folder, without those in `node_modules`, were searched for uses of `Math` and of the global object by name or by type. Not searched: packages, TypeScript files that the compiler does not load, code made from text (`eval`, `Function`), values of type `any` or `unknown`, the global object where its type does not say so, such as `this` in a function or the target of an event, and the program that loads the project.";
 // The same for `Number`, whose constructor can be reached without its name.
 const INTRINSIC_NUMBER = INTRINSIC_MATH.replaceAll("`Math`", "`Number`")
   .replace("values of type `any` or `unknown`", "values of type `any` or `unknown`, through which the constructor can be reached, a property read by a computed key");
@@ -459,6 +462,11 @@ function closureAssumptions({ loops, more = 0, imports, constants, called, math,
       `call it before ${called ? "the file of the constant or of the called function" : "the constant's file"} has run`;
     own("module-resolution", "at run time each import leads to the JavaScript that the compiler writes for the file that it found, " +
       `and nothing changes how modules are loaded${constants || called ? early : ""}`);
+  }
+  if (math || number || object || constants || called) {
+    own("search.not-searched", "the files in searchedFiles are those that were read. Not searched: folders named node_modules " +
+      "and .git, files outside the project folder, links, declaration files, TypeScript files that the compiler does not load, " +
+      "files of other kinds (such as .html), code made from text, and code that the program loading the project brings in");
   }
   if (math) own("intrinsic.math", INTRINSIC_MATH);
   if (number) own("intrinsic.number", INTRINSIC_NUMBER);
@@ -1390,6 +1398,7 @@ function checkTarget(result: TargetResult, index: number, receipt: Receipt, dige
     return "the assumptions are not those of the claim";
   }
   if (claim.features.some((feature, i) => i > 0 && feature <= claim.features[i - 1]!)) return "features are not sorted, or one is listed twice";
+  if (claim.searchedFiles?.some(({ path }, i, all) => i > 0 && path <= all[i - 1]!.path)) return "searchedFiles are not sorted by path, each once";
   const wrongEffects = effectsProblem(claim);
   if (wrongEffects !== null) return wrongEffects;
   const wrongConstants = constantsProblem(claim);

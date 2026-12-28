@@ -15,6 +15,10 @@ export interface SourcePosition { file: string; startByte: number; endByte: numb
 // Design limit "Source files in the snapshot". The compiler's library files are not source files.
 const MAX_SOURCE_BYTES = 64 * 1024 * 1024;
 
+// The most JavaScript files, and the most entries of folders, that a search of the project walks.
+const MAX_JAVASCRIPT_FILES = 5_000;
+const MAX_WALKED = 500_000;
+
 // Design limit "Paths that were not read, kept for one run".
 const MAX_REFUSED = 10_000;
 const MAX_REFUSED_BYTES = 4096;
@@ -210,6 +214,31 @@ export class SourceSnapshot {
     const out = this.#saved ? this.#savedOutside.has(path) : leads(path, this.root);
     if (out) this.#outside.add(path);
     return out;
+  }
+
+  // The JavaScript files of the project folder, also those that the compiler does not load. Folders named
+  // node_modules and .git are left out, and links are not followed. Undefined when a folder cannot be listed
+  // or there are too many. The walk is not recorded: what a caller reads of it is.
+  javascriptFiles(): string[] | undefined {
+    const source = this.#from(this.root);
+    const found: string[] = [];
+    const folders = [this.root];
+    let walked = 0;
+    try {
+      for (let folder = folders.pop(); folder !== undefined; folder = folders.pop()) {
+        for (const name of source.names(folder, folder)) {
+          if (++walked > MAX_WALKED) return undefined;
+          const path = join(folder, name);
+          if (name === 'node_modules' || name === '.git' || source.isLink(path)) continue;
+          const stats = source.stat(path, path);
+          if (stats?.directory) folders.push(path);
+          else if (stats && /\.(?:[cm]?js|jsx)$/.test(name) && found.push(path) > MAX_JAVASCRIPT_FILES) return undefined;
+        }
+      }
+    } catch {
+      return undefined;
+    }
+    return found.sort();
   }
 
   check(): void {

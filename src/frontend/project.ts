@@ -90,7 +90,7 @@ export interface ProjectTarget {
   // Whether a file of the program is a library file of the compiler. Inside analyze().
   isLibrary(path: string): Promise<boolean>;
   // The first place in the TypeScript sources of the project that can change `Math`. Inside analyze().
-  changeOf(name: Intrinsic): Promise<{ file: string; line: number } | undefined>;
+  changeOf(name: Intrinsic): Promise<{ file: string; line: number; blocked?: string } | undefined>;
   // By the position of its name, each identifier of the function that names a variable of the own file: the
   // constant, or why it is none. Inside analyze().
   constants(functionValues?: boolean): Promise<ReadonlyMap<number, ConstantUse>>;
@@ -104,6 +104,8 @@ export interface ProjectTarget {
    * run (design "Value at the time of the call"), or nothing.
    */
   calledEarly(files: readonly string[], functionValues?: boolean): Promise<string | undefined>;
+  /** The files that the searches for replaced built-ins and for early calls read, by path, with their hashes. */
+  searchedFiles(searches: { builtins: boolean; calls: boolean }): Promise<{ path: string; sha256: string }[]>;
   // The compile target is missing or below ES2021: see numberLiteralProblem.
   printsSeparatedLiterals: boolean;
 }
@@ -1111,9 +1113,16 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
   }
   // Before the snapshot shortens a path for a message.
   snapshot.written = (path) => unrooted(snapshot.root, library, path, true);
+  // A configuration that only the compiler process sees: it loads the JavaScript that the project does not.
+  const searchConfig = { path: join(snapshot.root, "tsconfig.viper-ts-search.json"), text: "" };
+  const virtual = (path: string) => searchConfig.text !== "" && resolve(path) === searchConfig.path;
   const api = new API({
     cwd: snapshot.root,
-    fs: snapshot.callbacks,
+    fs: {
+      ...snapshot.callbacks,
+      readFile: (path) => (virtual(path) ? searchConfig.text : (snapshot.callbacks as unknown as Files).readFile(path)),
+      fileExists: (path) => virtual(path) || (snapshot.callbacks as unknown as Files).fileExists(path),
+    },
     ...clientOptions(options.start, options.compiler ?? join(approved, "lib", "tsc")),
     // The project must not start programs through its configuration.
     runExternalCode: false,
@@ -1348,20 +1357,61 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     return found;
   }
 
-  // Design "A changed Math": every TypeScript source file of every program of the run that is no declaration file
-  // and is in no package. The same answer for every target, so it is found once.
-  const searched = new Map<Intrinsic, Promise<{ file: string; line: number } | undefined>>();
-  async function searchFor(intrinsic: Intrinsic) {
-    const sources = new Map<string, { own: Project; source: SourceFile | undefined }>();
+  // The sources that the search for a replaced built-in reads: every TypeScript and JavaScript source file of
+  // every program of the run that is no declaration file and is in no package, and every other JavaScript file of
+  // the project folder. Found once. `blocked` names what cannot be searched.
+  interface Searched { sources: Map<string, { own: Project; source: SourceFile | undefined }>; projects: Project[]; blocked?: string }
+  let searchable: Promise<Searched> | undefined;
+  async function searchedSources(): Promise<Searched> {
+    const sources: Searched["sources"] = new Map();
     for (const own of projects) {
       for (const name of await own.program.getSourceFileNames()) {
-        if (sources.has(name) || installed(name) || !/\.[cm]?tsx?$/.test(name) || /\.d(\.[^./]+)?\.[cm]?ts$/.test(name)) continue;
+        if (sources.has(name) || installed(name) || !/\.([cm]?[tj]s|[tj]sx)$/.test(name) || /\.d(\.[^./]+)?\.[cm]?ts$/.test(name)) continue;
+        if (await isLibrary(own, name)) continue;
         sources.set(name, { own, source: snapshot.own(() => readable(name)) ? await own.program.getSourceFile(name) : undefined });
       }
     }
+    const javascript = snapshot.javascriptFiles();
+    if (javascript === undefined) return { sources, projects, blocked: "the JavaScript files of the project folder cannot all be listed" };
+    const unloaded = javascript.filter((name) => !sources.has(name));
+    // A text that would crash the compiler is not given to it, and one that cannot be read cannot be searched.
+    const given = unloaded.filter((name) => snapshot.own(() => files.readFile(name) !== undefined && readable(name)));
+    for (const name of unloaded) if (!given.includes(name)) sources.set(name, { own: projects[0]!, source: undefined });
+    snapshot.check();
+    if (given.length === 0) return { sources, projects };
+    searchConfig.text = JSON.stringify({
+      compilerOptions: { allowJs: true, noEmit: true, noResolve: true, jsx: "preserve", target: "esnext", module: "esnext", types: [] },
+      files: given,
+    });
+    const extra = (await api.createSnapshot({ openProjects: [searchConfig.path] })).getConfiguredProject(searchConfig.path);
+    for (const name of given) {
+      sources.set(name, { own: extra ?? projects[0]!, source: await extra?.program.getSourceFile(name) });
+    }
+    snapshot.check();
+    return { sources, projects: extra ? [...projects, extra] : projects };
+  }
+
+  async function searchedFiles({ builtins, calls }: { builtins: boolean; calls: boolean }) {
+    const names = new Set([
+      ...(builtins ? (await (searchable ??= searchedSources())).sources.keys() : []),
+      ...(calls ? (await (graph ??= loadGraph())).keys() : []),
+    ]);
+    const contents = snapshot.contents();
+    const hashes = new Map(contents.files.map(({ path, sha256 }) => [path, sha256]));
+    return [...names].flatMap((name) => {
+      const hash = hashes.get(join(contents.projectPath, relative(snapshot.root, name)));
+      return hash === undefined ? [] : [{ path: relative(snapshot.root, name).split(sep).join("/"), sha256: hash }];
+    }).sort((a, b) => (a.path < b.path ? -1 : 1));
+  }
+
+  // Design "A changed Math": the same answer for every target, so it is found once.
+  const searched = new Map<Intrinsic, Promise<{ file: string; line: number; blocked?: string } | undefined>>();
+  async function searchFor(intrinsic: Intrinsic) {
+    const { sources, projects: all, blocked } = await (searchable ??= searchedSources());
+    if (blocked !== undefined) return { file: ".", line: 1, blocked };
     // By program, what tells the types and the declared names of its sources.
     const searches = new Map<Project, Parameters<typeof mathChangeIn>[0]>();
-    const declared = new Map<Project, Set<number>>(projects.map((own) => [own, new Set<number>()]));
+    const declared = new Map<Project, Set<number>>(all.map((own) => [own, new Set<number>()]));
     for (const { own, source } of sources.values()) {
       const names = source ? await declaredNames(source) : [];
       for (const symbol of names.length > 0 ? await own.checker.getSymbolAtLocation(names) : []) {
@@ -1489,7 +1539,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
         if (!found) searched.set(name, found = searchFor(name));
         return found;
       },
-      ...constantsFor(own, source, node, printsSeparatedLiterals), calledEarly,
+      ...constantsFor(own, source, node, printsSeparatedLiterals), calledEarly, searchedFiles,
       ...(javascript === undefined ? {} : { javascript }),
     };
     origins.set(opened, { own, name });

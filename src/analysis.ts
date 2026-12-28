@@ -936,7 +936,7 @@ async function checkTargetSource(run: TargetRun): Promise<Ended | Checked> {
       held = true;
       problem = await early(true);
     }
-    if (problem !== undefined) return { ended: rejected(target, "UNSUPPORTED_SYNTAX", [{ message: problem, span: null }]) };
+    if (problem !== undefined) return { ended: rejected(target, "CALL_MAY_BE_EARLY", [{ message: problem, span: null }]) };
   }
   if (held || used.includes("function-value")) judged[index]!.held = true;
   if (held && !used.includes("function-value")) {
@@ -951,7 +951,8 @@ async function checkTargetSource(run: TargetRun): Promise<Ended | Checked> {
   for (const [name, needed] of [["Math", judged[index]!.math], ["Number", judged[index]!.number], ["Object", judged[index]!.object]] as const) {
     const change = needed ? await project.analyze(() => found.changeOf(name)) : undefined;
     if (change) {
-      return { ended: rejected(target, "UNSUPPORTED_SYNTAX", [{ message: `${name} may be changed at ${change.file}:${change.line}`, span: null }]) };
+      const where = change.blocked !== undefined ? `, as ${change.blocked}` : ` at ${change.file}:${change.line}`;
+      return { ended: rejected(target, "BUILTIN_MAY_CHANGE", [{ message: `${name} may be changed${where}`, span: null }]) };
     }
   }
   const problem = checkWitnesses(userInputs, check.parameters);
@@ -1013,6 +1014,9 @@ async function lowerTarget(run: TargetRun, { found, target, check, parsed, used,
     }),
   };
   const features = [...used, ...needs.capabilities].sort();
+  const searches = { builtins: !!(judged[index]!.math || judged[index]!.number || judged[index]!.object), calls: !!judged[index]!.reads };
+  const searchedFiles = options.receiptVersion === undefined && (searches.builtins || searches.calls)
+    ? await project.analyze(() => found.searchedFiles(searches)) : [];
   const member = (at: number): ClosureMember | undefined => (at === index ? { file, symbol, claim: { ...linked, features } }
     : { file: contracts[at]!.file, symbol: contracts[at]!.symbol, claim: judged[at]!.claim });
   const claim: Claim = {
@@ -1033,6 +1037,7 @@ async function lowerTarget(run: TargetRun, { found, target, check, parsed, used,
     postconditions: texts(contract.ensures),
     effects: claimEffects,
     ...linked,
+    ...(searchedFiles.length > 0 && { searchedFiles }),
     ...(options.receiptVersion !== 2 && { permissionPolicy: PERMISSION_POLICY }),
   };
   // Also when the target is over a limit below: its callers are judged by the input alone.
