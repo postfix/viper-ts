@@ -1,4 +1,5 @@
-// Runs `verify`: the checks of the tools, then the analysis, then the receipt and the bundle.
+// Runs `verify`: the checks of the tools, then the analysis, then the receipt and the bundle. `analyze` is the
+// same without the proofs and without a bundle.
 // Nothing of the `typescript` package may be loaded before the tools have passed their check, so this
 // file imports no module that reaches it. Those are loaded with analysis.ts, after requireTools.
 import { environment, Invocations, withoutPaths } from "./evidence/invocations.ts";
@@ -82,6 +83,9 @@ export interface VerifyOptions {
   // Only reproduce sets this, when it repeats a bundle of version 2: the run then writes that version. No
   // caller of the command line can set it.
   receiptVersion?: OlderVersion;
+  // Only analyzeProject sets this: no proof is started, and it gets, for each caller that its callees ended,
+  // the places of those in contracts.json.
+  blocked?: Map<number, number[]>;
   // By the place of the target in contracts.json.
   recorded?: readonly (Recorded | undefined)[];
 }
@@ -232,6 +236,12 @@ export async function verify(options: VerifyOptions): Promise<{ output: VerifyOu
   if (exists(resolve(options.out))) {
     return without({ reasonCode: "OUTPUT_EXISTS", diagnostics: [{ message: `${options.out} exists`, span: null }] }, [], homeOf(options));
   }
+  const { gathered, failure } = await gather(options);
+  return conclude(options, gathered, failure);
+}
+
+// Everything before the receipt: the checks of the tools and the targets.
+async function gather(options: VerifyOptions): Promise<{ gathered: Gathered; failure: Failure | undefined }> {
   const gathered: Gathered = { files: new Map(), targets: [], toolchain: toolchainUsed({}), refused: [], invocations: new Invocations() };
   let failure: Failure | undefined;
   let work: string | undefined;
@@ -254,8 +264,65 @@ export async function verify(options: VerifyOptions): Promise<{ output: VerifyOu
     await removeWork();
     forget();
   }
-  return conclude(options, gathered, failure);
+  return { gathered, failure };
 }
+
+// From the least to the most that stands between a target and a proof.
+const SUPPORT = ["SUPPORTED", "MISSING_INVARIANT", "UNSUPPORTED", "INPUT_ERROR", "TOOL_ERROR"] as const;
+export type Support = (typeof SUPPORT)[number];
+
+export interface AnalyzeOutput {
+  status: Support;
+  reasonCode: ReasonCode | null;
+  diagnostics: Diagnostic[];
+  // `blockedBy` is of a caller that its callees keep from a proof: its `support` is the worst of theirs.
+  targets: {
+    file: string; symbol: string; support: Support; reasonCode: ReasonCode | null; diagnostics?: Diagnostic[];
+    blockedBy?: { file: string; symbol: string }[];
+  }[];
+}
+
+export type AnalyzeOptions = Pick<VerifyOptions,
+  "projectFile" | "contracts" | "lockPath" | "host" | "workDir" | "configPath" | "installed" | "compiler" | "openCapabilities" | "runner">;
+
+// What `verify` would refuse of each target before its proof. No proof runs, so a SUPPORTED target can still
+// be rejected, run out of time or need a stronger invariant.
+export async function analyzeProject(options: AnalyzeOptions): Promise<{ output: AnalyzeOutput; exitCode: 0 | 2 | 3 }> {
+  const blocked = new Map<number, number[]>();
+  // Nothing is written, so there is no folder for it. The time limit is that of proofs.
+  const given: VerifyOptions = { ...options, out: "", timeoutMs: 60_000, blocked };
+  const { gathered, failure } = await gather(given);
+  const home = homeOf(given);
+  const results = gathered.targets;
+  const supports: Support[] = [];
+  const supportOf = (index: number): Support => supports[index] ??= (() => {
+    if (failure) return statusOf(failure.reasonCode) as Support;
+    const callees = blocked.get(index);
+    // A callee is on no cycle with its caller: a recursive call is refused at the caller's own check.
+    if (callees) return worst(callees.map(supportOf));
+    const { status, reasonCode } = results[index]!;
+    if (status === "PROVED") return "SUPPORTED";
+    return reasonCode === "MISSING_INVARIANT" ? "MISSING_INVARIANT" : status as Support;
+  })();
+  const targets = results.map((result, index) => {
+    const { target: { relativePath, symbol } } = result;
+    const reasonCode = failure ? failure.reasonCode : result.reasonCode;
+    const diagnostics = failure ? [] : receiptDiagnostics(result.diagnostics, home);
+    const by = failure ? undefined : blocked.get(index);
+    return {
+      file: relativePath, symbol, support: supportOf(index), reasonCode,
+      ...(diagnostics.length > 0 && { diagnostics }),
+      ...(by && { blockedBy: by.map((at) => ({ file: results[at]!.target.relativePath, symbol: results[at]!.target.symbol })) }),
+    };
+  });
+  const status = failure ? statusOf(failure.reasonCode) as Support : worst(targets.map(({ support }) => support));
+  const reasonCode = failure ? failure.reasonCode : targets.find(({ support }) => support === status)!.reasonCode;
+  const diagnostics = receiptDiagnostics([...(failure?.diagnostics ?? []), ...gathered.refused], home, ...RUN_DIAGNOSTICS);
+  const exit = status === "SUPPORTED" ? 0 : status === "TOOL_ERROR" ? 3 : 2;
+  return { output: { status, reasonCode, diagnostics, targets }, exitCode: exit };
+}
+
+const worst = (all: readonly Support[]): Support => all.reduce((a, b) => (SUPPORT.indexOf(b) > SUPPORT.indexOf(a) ? b : a), "SUPPORTED");
 
 // The real folder of the file, such as the project folder. Undefined when there is none: openProject reports that in its turn.
 export function projectRootOf(projectFile: string): string | undefined {

@@ -62,6 +62,7 @@ It prints one JSON object with `"status":"PROVED"`, exits with code 0 and writes
 |---|---|
 | `check-env` | Says whether the tools are installed and match the pinned versions, and whether Viper-TS can stop the programs that it starts. |
 | `verify --project <tsconfig.json> --contracts <file> --out <folder>` | Checks the targets. Optional: `--witnesses <file>`, `--timeout-ms <n>`. `--out` must not exist yet. |
+| `analyze --project <tsconfig.json> --contracts <file>` | Says for each target whether `verify` would start its proof, and starts none. It writes no folder. See "Analyze without a proof". |
 | `reproduce --bundle <folder>` | Proves a saved bundle again and compares. Optional: `--timeout-ms <n>`. It prints `match` (exit 0), or `mismatch` or `undecided` (neither confirmed nor refuted) with exit code 3. When the bundle cannot be read or its own files contradict each other, it also prints `status` `TOOL_ERROR` with `reasonCode` `CORRUPT_EVIDENCE`. A bundle of a run that ended before any proof, such as one of a refused project, has nothing to repeat: `reproduce` prints `mismatch` and a `message` with the reason code of that run. When a tool fails, it prints `status` and `reasonCode` without `result` and exits with 3. An unsupported platform or an old receipt version gives `UNSUPPORTED` and exit code 2. |
 | `report --bundle <folder> --out <file>` | Writes a redacted report of a bundle: the statuses, the obligations and the toolchain, without the source, the contract, the inputs, the programs and the logs. It is not independently reproducible and says so, and `reproduce` answers `UNSUPPORTED` / `REDACTED_REPORT` for it. It keeps the request ID and the file and symbol names of the targets. `<file>` must not exist yet and must not be inside the bundle, and only you can read it. It is written whole or not at all, so its file system must allow hard links. It prints `status` `WRITTEN`. It needs the host configuration, and uses only the TypeScript package of the pinned tools. It refuses a `<file>` that exists with `OUTPUT_EXISTS` and one inside the bundle with `PATH_NOT_ALLOWED` (exit 2), a bundle that it cannot read with `CORRUPT_EVIDENCE` (exit 3), and a bundle of version 1 with `UNSUPPORTED_RECEIPT_VERSION` (exit 2). |
 
@@ -81,6 +82,24 @@ It prints one JSON object with `"status":"PROVED"`, exits with code 0 and writes
 | `not_confined` | The test run saw from inside that the container does not confine it. `replayDetail` names what it did not expect, when that was the cause. | Remove that setting, for example `env` or `volumes` in `containers.conf`. See "When a failing input can be shown". |
 
 Put `verify` or `reproduce` before its options. Give each option once. Write a value that starts with `-` as `--option=value`. Only `check-env` accepts `--json`. A wrong command line gives `INVALID_ARGUMENTS` and exit code 2.
+
+### Analyze without a proof
+
+```sh
+viper-ts analyze --project ./tsconfig.json --contracts ./contracts.json
+```
+
+It does what `verify` does before the first proof of a target: the check of the tools and the project, of the function and its contract, and the translation. It prints `status`, `reasonCode`, `diagnostics` and `targets`, each with `file`, `symbol`, `support`, `reasonCode` and, when there are any, `diagnostics` with positions. `status` is the worst `support` of the targets:
+
+| `support` | Meaning | Exit code of the run |
+|---|---|---|
+| `SUPPORTED` | `verify` would start the proof. | 0 |
+| `MISSING_INVARIANT` | Nothing else is refused, but a loop of the function, or of a function that it calls, has no invariant. What needs the invariant is not checked yet, so more can be refused after you add it. | 2 |
+| `UNSUPPORTED` | The function, or one that it calls, is outside the supported subset. | 2 |
+| `INPUT_ERROR` | The contract, the project or the name of the target is wrong. | 2 |
+| `TOOL_ERROR` | A tool failed. | 3 |
+
+A caller that a function it calls keeps from a proof has that `reasonCode` (`INVALID_CALLEE`, `UNSUPPORTED_CALL` or `CALLEE_FAILED`), the worst `support` of those callees, and their names in `blockedBy`. `SUPPORTED` says nothing about whether the proof succeeds.
 
 ### Checking someone else's result
 

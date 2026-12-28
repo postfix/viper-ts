@@ -542,6 +542,13 @@ const TARGET_REASONS: ReasonCode[] = [
   "PATH_NOT_ALLOWED", "TARGET_NOT_FOUND", "UNSUPPORTED_SYNTAX", "UNSUPPORTED_COMPILER_OPTIONS",
 ];
 
+// byCallees, and for `analyze` the callees that are not ready: theirs is what stands in the way.
+function endedByCallees({ options, index, calls, targets }: TargetRun, target: TargetResult["target"]): TargetResult | undefined {
+  const ended = byCallees(target, calls, targets);
+  if (ended) options.blocked?.set(index, [...new Set(calls.flatMap((call) => (targets[call.index]!.status === "PROVED" ? [] : [call.index])))]);
+  return ended;
+}
+
 // A target that ends at a check before the Viper program is written.
 const rejected = (target: TargetResult["target"], reasonCode: ReasonCode, diagnostics: Diagnostic[]): TargetResult =>
   ({ target, status: statusOf(reasonCode), reasonCode, diagnostics, obligations: [] });
@@ -863,7 +870,7 @@ async function checkTargetSource(run: TargetRun): Promise<Ended | Checked> {
   }
   // A result type that is not written and that only a refused callee would give: nothing else can be judged.
   if (check.returnType === null) {
-    const ended = byCallees(target, calls, run.targets);
+    const ended = endedByCallees(run, target);
     if (!ended) throw new TypeError("a function without a result type calls only PROVED functions");
     return { ended };
   }
@@ -1268,14 +1275,18 @@ async function verifyTarget(run: TargetRun): Promise<{ result: TargetResult; cou
   if ("ended" in checked) return uncounted(checked.ended);
   // A callee without a typed form, for which there is nothing to lower a call of.
   if (calls.some(({ index }) => judged[index]!.ir === undefined)) {
-    const ended = byCallees(checked.target, calls, targets);
+    const ended = endedByCallees(run, checked.target);
     if (!ended) throw new TypeError("a callee without a typed form is PROVED");
     return uncounted(ended);
   }
   const lowered = await lowerTarget(run, checked);
   if ("ended" in lowered) return uncounted(lowered.ended);
   // No proof rests on a function that is not proved in this run.
-  const ended = byCallees(checked.target, calls, targets);
+  const ended = endedByCallees(run, checked.target);
   if (ended) return { result: ended, counted: true };
+  // `analyze` starts no proof. The status stands for "ready" and is never written into a receipt.
+  if (run.options.blocked) {
+    return { result: { target: checked.target, status: "PROVED", reasonCode: null, diagnostics: [], obligations: [] }, counted: true };
+  }
   return { result: await proveTarget(run, checked, lowered), counted: true };
 }
