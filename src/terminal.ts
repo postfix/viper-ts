@@ -16,13 +16,20 @@ export const withoutFolders = (text: string) => text.replace(/(?<![\w.~-])\/(?=[
 // A message can repeat names of the project, which can be of any length. Its start and its end say most, so the
 // middle is left out. In one receipt 100 targets can have 101 messages each.
 const MAX_MESSAGE = 500;
+const isHighSurrogate = (code: number) => code >= 0xd800 && code <= 0xdbff;
+const isLowSurrogate = (code: number) => code >= 0xdc00 && code <= 0xdfff;
+
 export function shortened(text: string): string {
   if (text.length <= MAX_MESSAGE) return text;
   const mark = (left: number) => ` [... ${left} characters left out ...] `;
   const keep = MAX_MESSAGE - mark(text.length).length;
   const end = keep >> 1;
+  let head = keep - end;
+  if (head > 0 && isHighSurrogate(text.charCodeAt(head - 1)) && isLowSurrogate(text.charCodeAt(head))) head--;
+  let tail = text.length - end;
+  if (tail > 0 && tail < text.length && isHighSurrogate(text.charCodeAt(tail - 1)) && isLowSurrogate(text.charCodeAt(tail))) tail++;
   // Copied: a part of a string can keep the whole one in memory.
-  return Buffer.from(text.slice(0, keep - end) + mark(text.length - keep) + text.slice(-end)).toString();
+  return Buffer.from(text.slice(0, head) + mark(tail - head) + text.slice(tail)).toString();
 }
 
 // For an error whose text Viper-TS did not write. Node's text of a system error names the path, so only the

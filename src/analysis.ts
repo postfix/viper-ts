@@ -16,7 +16,7 @@ import {
   type Claim, type ClosureMember, type Diagnostic, type ReasonCode, type ReceiptTrace, type Replay, type SourcePosition,
   type Status, type TargetResult, type ClaimConstant, type Value,
 } from "./evidence/receipt.ts";
-import { elementTypeOf, isArray, numberText, stringText, type ArrayKind } from "./values.ts";
+import { elementTypeOf, isArray, MAX_RECORD_PARAMETERS, numberText, stringText, type ArrayKind } from "./values.ts";
 import { elementTypesOf, madeInMethod } from "./lower/loops.ts";
 import { MAX_CONTENT_MARKS, MAX_FILE_MARKS, MAX_TOTAL_BYTES } from "./evidence/bundle.ts";
 import { fitBundle } from "./evidence/fit.ts";
@@ -91,7 +91,7 @@ const OTHER_BYTES = 64 * 1024;
 // and the final heap, accesses and returned value of a replay. The claim gives the shape of all of them.
 // `long` is what bigint and string values can add: at most 512 KiB for a target, and 768 KiB for one with a loop or a call.
 // `traced` has, for such a target, the types and names of everything that the state of a trace can list.
-function resultBytes(
+export function resultBytes(
   domain: Claim["inputDomain"], returned: string, members: readonly string[], traced?: readonly { name: string; type: string }[],
 ): { short: number; long: number; marks: number } {
   let values = 0;
@@ -103,10 +103,45 @@ function resultBytes(
     long ||= isLong(type);
     return { type, value: "" };
   };
-  const given = domain.map((parameter, i) => (parameter.type === "record" ? { type: "record", ref: `o${i}` } : value(parameter.type)));
+  const given = domain.map((parameter, i) => (parameter.type === "record" || parameter.type === "array"
+    ? { type: "record", ref: `o${i}` } : value(parameter.type)));
   const objects = domain.flatMap((parameter, i) => (parameter.type === "record"
     ? [{ id: `o${i}`, fields: Object.fromEntries(parameter.fields.map(({ name, type }) => [name, value(type)])) }] : []));
-  const accesses = objects.flatMap(({ id, fields }) => Object.keys(fields)
+  // Record arrays: element record objects are distinct objects bounded by MAX_RECORD_PARAMETERS and heapText <= MAX_VALUE_TEXT.
+  const recordArrays = domain.filter((parameter): parameter is Extract<Claim["inputDomain"][number], { type: "array"; element: "record" }> =>
+    parameter.type === "array" && parameter.element === "record");
+  const elementRecords: { id: string; fields: Record<string, { type: string; value: string }> }[] = [];
+  if (recordArrays.length > 0) {
+    const fieldSets = recordArrays.map(({ fields }) => fields);
+    if (recordArrays.length > 1) {
+      const union = new Map<string, { name: string; type: string }>();
+      for (const fields of fieldSets) {
+        for (const field of fields) {
+          const prev = union.get(field.name);
+          if (!prev || (!isLong(prev.type) && isLong(field.type))) union.set(field.name, field);
+        }
+      }
+      fieldSets.push([...union.values()] as typeof fieldSets[number]);
+    }
+    const maxRecords = Math.max(0, MAX_RECORD_PARAMETERS - objects.length - 1);
+    let best: { fields: readonly { name: string; type: string }[]; count: number; bytes: number } = { fields: [], count: 0, bytes: -1 };
+    for (const fields of fieldSets) {
+      const weight = 100 + fields.reduce((sum, { name }) => sum + name.length + 100, 0);
+      const count = Math.min(maxRecords, Math.floor(MAX_VALUE_TEXT / weight));
+      const sample = {
+        object: { id: "o255", fields: Object.fromEntries(fields.map(({ name, type }) => [name, { type, value: "" }])) },
+        accesses: fields.flatMap(({ name }) => ["read", "write"].map((operation) => ({ operation, object: "o255", field: name }))),
+      };
+      const bytes = count * Buffer.byteLength(JSON.stringify(sample));
+      if (bytes > best.bytes) best = { fields, count, bytes };
+    }
+    for (let j = 0; j < best.count; j++) {
+      const id = `o${objects.length + 1 + j}`;
+      elementRecords.push({ id, fields: Object.fromEntries(best.fields.map(({ name, type }) => [name, value(type)])) });
+    }
+  }
+  const allObjects = [...objects, ...elementRecords];
+  const accesses = allObjects.flatMap(({ id, fields }) => Object.keys(fields)
     .flatMap((field) => ["read", "write"].map((operation) => ({ operation, object: id, field }))));
   // Arrays: an input has at most this many elements in all, so one array with each of them bounds them together.
   const elements = domain.some(({ type }) => type === "array")
@@ -114,7 +149,7 @@ function resultBytes(
   long ||= elements.length > 0;
   const arrays = elements.length > 0 ? [{ id: "o0", length: MAX_ELEMENTS, elements }] : [];
   const used = elements.flatMap((_, i) => ["read", "write"].map((operation) => ({ operation, object: "o0", field: String(i) })));
-  const witness = { arguments: given, objects: [...objects, ...arrays] };
+  const witness = { arguments: given, objects: [...allObjects, ...arrays] };
   const state = traced?.filter(({ type }) => type !== "record").map(({ name, type }) => ({ name, value: value(type) }));
   // The longest names that the fields of a trace can have.
   const first = state && {

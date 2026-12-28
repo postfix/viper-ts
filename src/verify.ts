@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import { lstatSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { mkdtemp } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { RunnerInput, RunnerRun } from "./backend/runner.ts";
 import { runDecision, statusOf } from "./decision.ts";
@@ -122,8 +122,9 @@ export function receiptDiagnostics(
   let bytes = 0;
   for (const one of diagnostics) {
     const next = { ...one, message: shortened(withoutHome(one.message, home)) };
-    bytes += Buffer.byteLength(JSON.stringify(next, null, 2)) + 100;
-    if (kept.length === max || bytes > maxBytes) break;
+    const size = Buffer.byteLength(JSON.stringify(next, null, 2)) + 100;
+    if (kept.length === max || bytes + size > maxBytes) break;
+    bytes += size;
     kept.push(next);
   }
   if (kept.length === diagnostics.length) return kept;
@@ -137,19 +138,24 @@ export function receiptDiagnostics(
   return [...kept, { message: `${left} more diagnostics are not listed`, span: null }];
 }
 
-// What can follow a folder in a message: the rest of a path, or what ends it in a sentence. Before any other
-// character, such as in /home/me2 or /home/me.bak, the name is that of another folder.
+// What can precede or follow a folder in a message: the start of a path, the rest of a path, or what ends it
+// in a sentence. Before any other character, such as in /home/me2 or /home/me.bak, the name is that of another
+// folder; after a path character such as in /mnt/home/me, it is an interior segment.
+const NAME_START = "(?<=^|['\"`\\s:,;()\\[\\]{}<>=])";
 const NAME_END = "(?=$|[/'\"`\\s:,;()\\[\\]{}<>]|\\.(?:\\s|$))";
 
 // The last guard for what goes into the receipt, which is made to be passed on, and into the output. No message
 // names a tool by its path, but a text can still name a file: the home folder is then written as ~.
 export function withoutHome(text: string, home: string): string {
+  if (!isAbsolute(home)) return text;
   let shortened = text;
   // As given, and as it is when its links are followed. "/" as a home folder would replace every separator.
   for (const folder of [home, projectRootOf(join(home, "x"))]) {
-    if (folder === undefined || folder.length <= 1) continue;
-    const literal = join(folder, ".").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    shortened = shortened.replace(new RegExp(literal + NAME_END, "g"), "~");
+    if (folder === undefined) continue;
+    const normalized = join(folder, ".");
+    if (!isAbsolute(normalized) || normalized.length <= 1) continue;
+    const literal = normalized.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    shortened = shortened.replace(new RegExp(NAME_START + literal + NAME_END, "g"), "~");
   }
   return shortened;
 }
@@ -223,7 +229,7 @@ function requestedTargets(contracts: string): TargetResult[] {
 }
 
 export async function verify(options: VerifyOptions): Promise<{ output: VerifyOutput; exitCode: 0 | 1 | 2 | 3 }> {
-  if (exists(options.out)) {
+  if (exists(resolve(options.out))) {
     return without({ reasonCode: "OUTPUT_EXISTS", diagnostics: [{ message: `${options.out} exists`, span: null }] }, [], homeOf(options));
   }
   const gathered: Gathered = { files: new Map(), targets: [], toolchain: toolchainUsed({}), refused: [], invocations: new Invocations() };

@@ -1,13 +1,13 @@
 // `viper-ts report` (R-EVD-01): writes the redacted report of a bundle. It is the only export.
 import { randomUUID } from "node:crypto";
 import { linkSync, rmSync, writeFileSync } from "node:fs";
-import { realpath } from "node:fs/promises";
+import { realpath, stat } from "node:fs/promises";
 import { basename, dirname, join, sep } from "node:path";
 import { BundleError, readBundle } from "./evidence/bundle.ts";
 import { redacted } from "./evidence/redacted.ts";
 import { onInterrupt, type HostEnvironment } from "./process.ts";
 import { escaped, shortened, TERMINAL } from "./terminal.ts";
-import { checkPlatform, checkTools, hostConfigPath, loadHostConfig, loadLockFile, requireTools, ToolError } from "./toolchain.ts";
+import { checkPlatform, installedPrograms, loadLockFile, requireTools, ToolError, typescriptDigest, type LockFile, type ToolState } from "./toolchain.ts";
 
 export interface ReportOptions {
   bundle: string;
@@ -40,14 +40,34 @@ function writeNew(path: string, text: string): void {
   }
 }
 
+async function checkTypeScript(lock: LockFile): Promise<ToolState> {
+  const pin = lock.tools.typescript;
+  const installed = installedPrograms();
+  try {
+    for (const folder of [installed.typescript, installed.typescriptPlatform]) await stat(folder);
+  } catch (error) {
+    if (!(error instanceof Error && "code" in error)) throw error;
+    return { name: "typescript", state: "missing", version: pin.version };
+  }
+  try {
+    const found = await typescriptDigest(installed.typescript, installed.typescriptPlatform);
+    return { name: "typescript", state: found === pin.sha256 ? "ok" : "mismatch", version: pin.version, sha256: found };
+  } catch (error) {
+    if (!(error instanceof Error && "code" in error)) throw error;
+    return { name: "typescript", state: "mismatch", version: pin.version };
+  }
+}
+
 export async function report(options: ReportOptions): Promise<Written> {
   try {
     checkPlatform();
     const lock = loadLockFile(options.lockPath);
     // Reading a bundle parses its JSON with the TypeScript package, which runs only once its hash is checked. No
     // other tool is used.
-    const tools = await checkTools(lock, loadHostConfig(options.configPath ?? hostConfigPath(options.host)));
-    requireTools(tools.filter(({ name }) => name === "typescript"));
+    requireTools([await checkTypeScript(lock)]);
+    if (options.out.endsWith(sep)) {
+      return refused("INPUT_ERROR", "INVALID_ARGUMENTS", `${options.out} names a folder, not a file`);
+    }
     const value = redacted((await readBundle(options.bundle)).receipt);
     // A file in the bundle would make it one that cannot be read. By real paths, as a link can lead there.
     // The path is not resolved as text first: a ".." behind a link leads up from the folder that the link names.
@@ -60,7 +80,9 @@ export async function report(options: ReportOptions): Promise<Written> {
     writeNew(join(folder, basename(options.out)), `${escaped(JSON.stringify(value, null, 2), TERMINAL)}\n`);
     return { output: { status: "WRITTEN", report: options.out }, exitCode: 0 };
   } catch (error) {
-    if (error instanceof ToolError) return refused("TOOL_ERROR", error.reasonCode, error.message);
+    if (error instanceof ToolError) {
+      return refused(error.reasonCode === "UNSUPPORTED_PLATFORM" ? "UNSUPPORTED" : "TOOL_ERROR", error.reasonCode, error.message);
+    }
     if (error instanceof BundleError) {
       return error.reasonCode === "version"
         ? refused("UNSUPPORTED", "UNSUPPORTED_RECEIPT_VERSION", error.message)
