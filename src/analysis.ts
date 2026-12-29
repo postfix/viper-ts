@@ -336,7 +336,7 @@ interface Resolved { found?: ProjectTarget; refused?: ProjectError; calls: Call[
 // What the callers of a target need of it. `ir` is there when it was lowered, which depends on the input alone.
 // `math`: the target, or a function that it calls, uses `Math`. `reads`: it, or a function that it calls, reads
 // a module constant. `files`: those of the target and of what it calls.
-interface Judged { signature?: Omit<CalleeSignature, "target">; ir?: FunctionIr; claim?: Claim; digest?: string; math?: boolean; number?: boolean; object?: boolean; reads?: boolean; held?: boolean; files?: ReadonlySet<string>; imported?: ReadonlySet<string> }
+interface Judged { signature?: Omit<CalleeSignature, "target">; ir?: FunctionIr; claim?: Claim; digest?: string; math?: boolean; number?: boolean; object?: boolean; reads?: boolean; held?: boolean; files?: ReadonlySet<string>; imported?: ReadonlySet<string>; openKey?: SourcePosition }
 
 // The capabilities whose gate is judged before everything that a loop or a call can bring.
 const LOOPS_AND_CALLS: readonly CapabilityId[] = ["control.loop", "call.closed"];
@@ -972,6 +972,7 @@ async function checkTargetSource(run: TargetRun): Promise<Ended | Checked> {
       const where = change.blocked !== undefined ? `, as ${change.blocked}` : ` at ${change.file}:${change.line}`;
       return { ended: rejected(target, "BUILTIN_MAY_CHANGE", [{ message: `${name} may be changed${where}`, span: null }]) };
     }
+    if (needed) judged[index]!.openKey ??= found.unfollowedKeyOf(name);
   }
   const problem = checkWitnesses(userInputs, check.parameters);
   if (problem !== null) return { ended: rejected(target, "INVALID_WITNESS_FILE", [{ message: problem, span: null }]) };
@@ -1040,7 +1041,8 @@ async function lowerTarget(run: TargetRun, { found, target, check, parsed, used,
   const searchedFiles = options.receiptVersion !== undefined ? []
     : searches.builtins || searches.calls ? await project.analyze(() => found.searchedFiles(searches))
     : judged[index]!.held ? [{ path: file, sha256: found.sourceSha256 }] : [];
-  const member = (at: number): ClosureMember | undefined => (at === index ? { file, symbol, claim: { ...linked, features } }
+  const member = (at: number): ClosureMember | undefined => (at === index
+    ? { file, symbol, claim: { ...linked, features, ...(searchedFiles.length > 0 && { searchedFiles }) } }
     : { file: contracts[at]!.file, symbol: contracts[at]!.symbol, claim: judged[at]!.claim });
   const claim: Claim = {
     kind: contract.ensures.length > 0 ? "functional" : "safety-only",
@@ -1065,6 +1067,7 @@ async function lowerTarget(run: TargetRun, { found, target, check, parsed, used,
   };
   // Also when the target is over a limit below: its callers are judged by the input alone.
   if (judged[index]!.math) ir.math = true;
+  if (judged[index]!.openKey) ir.openKey = judged[index]!.openKey;
   Object.assign(judged[index]!, { ir, claim });
 
   const emit = options.emit ?? { program: emitProgram, precondition: emitPrecondition };
@@ -1332,6 +1335,7 @@ async function proveTarget(
       // The first call of each callee.
       ir.callees.map(({ target: of }) => calls.find((call) => call.index === of)!.span),
     );
+    if (ir.openKey) marked.push({ code: "KEY_NOT_FOLLOWED", span: ir.openKey });
     if (!probes) return marked;
     const ran = probes.program && await prove("probe.vpr", "probe-result.json", "probe-log.txt", probes.program);
     const own = probeCaveats(ir, probes, ran?.run, probes.program?.members ?? []);

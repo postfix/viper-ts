@@ -5,7 +5,7 @@ import { createScanner } from 'typescript/ast/scanner';
 import {
   NodeFlags, SyntaxKind, type BinaryExpression, type BindingElement, type ComputedPropertyName, type ElementAccessExpression,
   type Expression, type Identifier, type Node, type PostfixUnaryExpression, type PrefixUnaryExpression,
-  type PropertyAccessExpression, type PropertyAssignment, type ShorthandPropertyAssignment, type SourceFile,
+  type PropertyAccessExpression, type PropertyAssignment, type ShorthandPropertyAssignment, type SourceFile, type Statement,
 } from 'typescript/ast';
 import {
   isConditionalType, isIndexedAccessType, isSubstitutionType, isTypeParameter, isTypeReference, isUnionType, SymbolFlags, TypeFlags,
@@ -464,6 +464,8 @@ export interface Search {
   isGlobalType: (type: Type) => Promise<boolean>;
   /** The global that is searched for. */
   name: Intrinsic;
+  /** Set to the first value read by a computed key of unknown value that goes where the search does not follow. */
+  unfollowed?: Node;
   /** The symbols that some searched file declares without JavaScript. */
   declared: ReadonlySet<number>;
 }
@@ -560,21 +562,61 @@ async function fixedKey(type: Type): Promise<boolean> {
   return !!(type.flags & TypeFlags.StringLiteral) && !LEADING_KEYS.has(String((type as unknown as { value: string }).value));
 }
 
+// The methods of `Reflect` that give what a key names.
+const REFLECT_READS = new Set(['get', 'getOwnPropertyDescriptor']);
+
+// Where the value of its operand or condition goes no further.
+const CONSUMING = new Set([
+  SyntaxKind.TypeOfExpression, SyntaxKind.VoidExpression, SyntaxKind.PrefixUnaryExpression, SyntaxKind.PostfixUnaryExpression,
+  SyntaxKind.DeleteExpression, SyntaxKind.TemplateSpan, SyntaxKind.ExpressionStatement, SyntaxKind.IfStatement,
+  SyntaxKind.WhileStatement, SyntaxKind.DoStatement, SyntaxKind.ForStatement, SyntaxKind.SwitchStatement,
+  SyntaxKind.CaseClause, SyntaxKind.ElementAccessExpression, SyntaxKind.ComputedPropertyName,
+]);
+
 /**
- * The first write that can reach a member of the searched built-in through a computed key whose value is not known
- * to be harmless. What is read by such a key can be the built-in itself, whatever its type says. It is followed
- * into the variables that take it; a write of a member of it, or a call that can write one, is the change.
+ * What reaches a built-in through a computed key whose value is not known to be harmless. What is read by such a key
+ * can be the built-in itself, whatever its type says. It is followed into the variables that take it. `write` is the
+ * first write of a member of it, or the first call that can write one. `escape` is the first such value that goes
+ * where it is not followed: into a member of an object, out of a function, to a function, or out of the file.
  */
-async function writtenThroughKeys(checker: Checker, nodes: readonly Node[], members: ReadonlySet<string>): Promise<Node | undefined> {
-  // The compiler's own helpers copy members under keys that they are given.
-  const accesses = nodes.filter((node): node is ElementAccessExpression =>
-    node.kind === SyntaxKind.ElementAccessExpression && !inEmittedHelper(node));
-  if (accesses.length === 0) return undefined;
-  const keys = accesses.map((access) => access.argumentExpression);
-  const types = await checker.getTypeAtLocation(keys);
-  const open: ElementAccessExpression[] = [];
-  for (const [i, access] of accesses.entries()) if (!types[i] || !await fixedKey(types[i]!)) open.push(access);
-  if (open.length === 0) return undefined;
+async function writtenThroughKeys(
+  checker: Checker, nodes: readonly Node[], members: ReadonlySet<string>,
+): Promise<{ write?: Node; escape?: Node }> {
+  // The type of a key as it is before the casts around it.
+  const keyType = async (key: Node) => {
+    let at = key;
+    while (at.kind === SyntaxKind.ParenthesizedExpression || at.kind === SyntaxKind.AsExpression
+      || at.kind === SyntaxKind.TypeAssertionExpression || at.kind === SyntaxKind.NonNullExpression) {
+      at = (at as unknown as { expression: Node }).expression;
+    }
+    return checker.getTypeAtLocation(at);
+  };
+  const harmless = async (key: Node) => {
+    const type = await keyType(key);
+    return !!type && await fixedKey(type);
+  };
+  let escape: Node | undefined;
+  const open: Node[] = [];
+  for (const node of nodes) {
+    if (due()) await turn();
+    count();
+    if (node.kind === SyntaxKind.ElementAccessExpression) {
+      if (await harmless((node as ElementAccessExpression).argumentExpression)) continue;
+      // The compiler's own helpers copy members under keys that they are given. What has their form is not judged.
+      if (inEmittedHelper(node)) escape ??= node;
+      else open.push(node);
+    } else if (node.kind === SyntaxKind.Identifier && (node as Identifier).text === 'Reflect') {
+      const parent = node.parent as unknown as { kind: SyntaxKind; expression?: Node; name?: Identifier; parent: Node };
+      // `Reflect` under another name, or taken apart.
+      if (parent.kind !== SyntaxKind.PropertyAccessExpression || parent.expression !== node) escape ??= node;
+      else if (REFLECT_READS.has(parent.name!.text)) {
+        const call = parent.parent as unknown as { kind: SyntaxKind; arguments?: readonly Node[] };
+        if (call.kind !== SyntaxKind.CallExpression) escape ??= node;
+        else if (!call.arguments?.[1] || !await harmless(call.arguments[1])) open.push(parent.parent);
+      }
+    }
+  }
+  if (open.length === 0) return { escape };
 
   // The names that are bound to what was read, by their symbol.
   const taken = new Set<number>();
@@ -587,7 +629,10 @@ async function writtenThroughKeys(checker: Checker, nodes: readonly Node[], memb
     const parts: Node[] = [target];
     for (let part = parts.pop(); part; part = parts.pop()) {
       // What is stored in a member of an object is not followed.
-      if (part.kind === SyntaxKind.PropertyAccessExpression || part.kind === SyntaxKind.ElementAccessExpression) continue;
+      if (part.kind === SyntaxKind.PropertyAccessExpression || part.kind === SyntaxKind.ElementAccessExpression) {
+        escape ??= part;
+        continue;
+      }
       if (part.kind !== SyntaxKind.Identifier) {
         part.forEachChild((child) => { parts.push(child); });
         continue;
@@ -595,13 +640,13 @@ async function writtenThroughKeys(checker: Checker, nodes: readonly Node[], memb
       const symbol = symbolOf.get(part);
       if (symbol === undefined || taken.has(symbol)) continue;
       taken.add(symbol);
-      todo.push(...names.filter((name) => symbolOf.get(name) === symbol));
+      todo.push(...names.filter((name) => symbolOf.get(name) === symbol && name !== part));
     }
   };
   // Whether the member that the access names can be one of the built-in.
   const named = async (access: Node): Promise<boolean> => {
     if (access.kind === SyntaxKind.PropertyAccessExpression) return members.has(((access as PropertyAccessExpression).name as Identifier).text);
-    const type = await checker.getTypeAtLocation((access as ElementAccessExpression).argumentExpression);
+    const type = await keyType((access as ElementAccessExpression).argumentExpression);
     if (!type || !await fixedKey(type)) return true;
     return !!(type.flags & TypeFlags.StringLiteral) && members.has(String((type as unknown as { value: string }).value));
   };
@@ -621,51 +666,70 @@ async function writtenThroughKeys(checker: Checker, nodes: readonly Node[], memb
     const parent = value.parent;
     switch (parent.kind) {
       case SyntaxKind.BinaryExpression: {
-        const { left, right, operatorToken } = parent as BinaryExpression;
-        if (ASSIGNED(operatorToken.kind)) {
+        const { left, right, operatorToken: { kind } } = parent as BinaryExpression;
+        const either = kind === SyntaxKind.BarBarToken || kind === SyntaxKind.AmpersandAmpersandToken
+          || kind === SyntaxKind.QuestionQuestionToken || kind === SyntaxKind.CommaToken;
+        if (ASSIGNED(kind)) {
           if (value === left) {
-            if (member && await named(member)) return parent;
-          } else follow(left);
-        } else if (operatorToken.kind === SyntaxKind.BarBarToken || operatorToken.kind === SyntaxKind.AmpersandAmpersandToken
-          || operatorToken.kind === SyntaxKind.QuestionQuestionToken || operatorToken.kind === SyntaxKind.CommaToken) {
+            if (member && await named(member)) return { write: parent };
+          } else if (value === right && (kind === SyntaxKind.EqualsToken || kind === SyntaxKind.BarBarEqualsToken
+            || kind === SyntaxKind.AmpersandAmpersandEqualsToken || kind === SyntaxKind.QuestionQuestionEqualsToken)) {
+            follow(left);
+          }
+        } else if (either) {
           todo.push(parent);
         }
         break;
       }
       case SyntaxKind.ConditionalExpression:
-        todo.push(parent);
+        if ((parent as unknown as { condition: Node }).condition !== value) todo.push(parent);
         break;
       case SyntaxKind.DeleteExpression:
       case SyntaxKind.PostfixUnaryExpression:
-        if (member && await named(member)) return parent;
+        if (member && await named(member)) return { write: parent };
         break;
       case SyntaxKind.PrefixUnaryExpression: {
         const { operator } = parent as PrefixUnaryExpression;
-        if (member && (operator === SyntaxKind.PlusPlusToken || operator === SyntaxKind.MinusMinusToken) && await named(member)) return parent;
+        if (member && (operator === SyntaxKind.PlusPlusToken || operator === SyntaxKind.MinusMinusToken) && await named(member)) {
+          return { write: parent };
+        }
         break;
       }
       case SyntaxKind.VariableDeclaration: {
         const { name, initializer } = parent as unknown as { name: Node; initializer?: Node };
-        if (initializer === value) follow(name);
+        if (initializer !== value) break;
+        const statement = parent.parent.parent;
+        if (statement.kind === SyntaxKind.VariableStatement
+          && modifiersOf(statement as Statement).some((one) => one.kind === SyntaxKind.ExportKeyword)) escape ??= node;
+        follow(name);
         break;
       }
       case SyntaxKind.CallExpression:
       case SyntaxKind.NewExpression: {
         const call = parent as unknown as { expression: Node; arguments?: readonly Node[] };
         const at = [...call.arguments ?? []].indexOf(value);
-        if (at < 0) break;
+        if (at < 0) {
+          // What a method of the value gives can be the value again, as of valueOf().
+          if (member) todo.push(parent);
+          break;
+        }
         const callee = call.expression;
         if (at === 0 && callee.kind === SyntaxKind.PropertyAccessExpression
-          && WRITING_CALLS.has(((callee as PropertyAccessExpression).name as Identifier).text)) return parent;
+          && WRITING_CALLS.has(((callee as PropertyAccessExpression).name as Identifier).text)) return { write: parent };
         // Handed to code that takes anything: what it writes is not typed.
         const type = await checker.getTypeAtLocation(value);
         const given = await checker.getContextualType(value as Expression);
-        if (!type || type.flags & (TypeFlags.Any | TypeFlags.Unknown) || (given && given.flags & (TypeFlags.Any | TypeFlags.Unknown))) return parent;
+        if (!type || type.flags & (TypeFlags.Any | TypeFlags.Unknown) || (given && given.flags & (TypeFlags.Any | TypeFlags.Unknown))) {
+          return { write: parent };
+        }
+        escape ??= node;
         break;
       }
+      default:
+        if (!CONSUMING.has(parent.kind)) escape ??= node;
     }
   }
-  return undefined;
+  return { escape };
 }
 
 /**
@@ -696,7 +760,9 @@ export async function mathChangeIn(search: Search, file: SourceFile): Promise<No
   const unnamed = await writtenByCompiler(options, searched, file, nodes);
   if (unnamed) return unnamed;
   const computed = await writtenThroughKeys(checker, nodes, MEMBERS_OF[searched]);
-  if (computed) return computed;
+  if (computed.write) return computed.write;
+  // No key of an object leads to `Math`.
+  if (searched !== 'Math') search.unfollowed ??= computed.escape;
 
   // A declaration of the project itself, which the JavaScript has: not one of a library or of a package, and one
   // that surely writes the name, for a bare name in this file.

@@ -184,7 +184,7 @@ export type ReceiptTrace = Omit<TraceReport, "first"> & { first?: Omit<FalseClau
 // Why a PROVED target is not a plain one. `clauseId` is that of a clause of its ensures; `callee` is the index in
 // claim.callees whose mark the target has from there.
 export interface Caveat {
-  code: "MAY_NOT_END" | "PROVES_FALSE" | "PROVES_FALSE_UNCHECKED" | "CLAUSE_ALWAYS_TRUE" | "CLAUSE_UNCHECKED";
+  code: "MAY_NOT_END" | "PROVES_FALSE" | "PROVES_FALSE_UNCHECKED" | "CLAUSE_ALWAYS_TRUE" | "CLAUSE_UNCHECKED" | "KEY_NOT_FOLLOWED";
   clauseId?: string;
   callee?: number;
   span: SourcePosition;
@@ -392,10 +392,11 @@ const BIT_FEATURES: ReadonlySet<string> = new Set(["scalar.number-bits", "scalar
 export interface Closure {
   loops: readonly string[]; more?: number; imports: boolean; constants?: boolean; called?: boolean; math?: boolean;
   bits?: boolean; remainder?: boolean; number?: boolean; object?: boolean; quantifiers?: boolean; recordArrays?: boolean;
+  replaced?: boolean;
 }
 const MAX_LOOPS_NAMED = 100;
 
-export interface ClosureMember { file: string; symbol: string; claim?: Pick<Claim, "constants" | "invariants" | "callees"> & { features?: readonly string[] } | undefined }
+export interface ClosureMember { file: string; symbol: string; claim?: Pick<Claim, "constants" | "invariants" | "callees" | "searchedFiles"> & { features?: readonly string[] } | undefined }
 
 // The closure of target `index`, the target first and then its callees in the order of their first call, each
 // once. A receipt that has not passed its checks can name anything, and a cycle.
@@ -444,7 +445,9 @@ export function closureOf(index: number, member: (index: number) => ClosureMembe
     for (const { target } of found.claim?.callees ?? []) walk(target);
   };
   walk(index);
-  return { loops, more, imports, ...(constants ? { constants } : {}), ...(called ? { called } : {}), ...(math ? { math } : {}),
+  // Whether the project was searched for what would replace an import of the target.
+  const replaced = imports && member(index)?.claim?.searchedFiles !== undefined;
+  return { loops, more, imports, ...(replaced ? { replaced } : {}), ...(constants ? { constants } : {}), ...(called ? { called } : {}), ...(math ? { math } : {}),
     ...(bits ? { bits } : {}), ...(remainder ? { remainder } : {}), ...(number ? { number } : {}), ...(object ? { object } : {}),
     ...(quantifiers ? { quantifiers } : {}), ...(recordArrays ? { recordArrays } : {}) };
 }
@@ -453,7 +456,7 @@ export function closureOf(index: number, member: (index: number) => ClosureMembe
 export const contractDigestOf = ({ inputDomain, preconditions, postconditions, effects, constants }: Claim) =>
   sha256(Buffer.from(stableStringify({ inputDomain, preconditions, postconditions, effects, ...(constants && { constants }) })));
 
-function closureAssumptions({ loops, more = 0, imports, constants, called, math, number, object }: Closure): Assumption[] {
+function closureAssumptions({ loops, more = 0, imports, constants, called, math, number, object, replaced }: Closure): Assumption[] {
   const found: Assumption[] = [];
   const own = (id: string, text: string) => found.push({ id, text, source: "viper-ts", origin: "verifier" });
   if (loops.length > 0) {
@@ -468,10 +471,12 @@ function closureAssumptions({ loops, more = 0, imports, constants, called, math,
     own("module-resolution", "at run time each import leads to the JavaScript that the compiler writes for the file that it found, " +
       `and nothing changes how modules are loaded${constants || called ? early : ""}`);
   }
-  if (math || number || object || constants || called) {
+  if (math || number || object || constants || called || replaced) {
     own("search.not-searched", "the files in searchedFiles are those that were read. Not searched: folders named node_modules " +
       "and .git, files outside the project folder, links, declaration files, " +
-      "files of other kinds (such as .html), code made from text, and code that the program loading the project brings in");
+      "files of other kinds (such as .html), code made from text, and code that the program loading the project brings in" + (replaced ? ". For what the target takes from another file, " +
+      "only writes of a member of what require() gives are looked for: not a module that is passed to code which writes to it, " +
+      "a write to a member of a member, or a require() of the compiled file" : ""));
   }
   if (math) own("intrinsic.math", INTRINSIC_MATH);
   if (number) own("intrinsic.number", INTRINSIC_NUMBER);

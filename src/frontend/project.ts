@@ -107,6 +107,8 @@ export interface ProjectTarget {
   calledEarly(files: readonly string[], functionValues?: boolean): Promise<string | undefined>;
   /** The files that the searches for replaced built-ins and for early calls read, by path, with their hashes. */
   searchedFiles(searches: { builtins: boolean; calls: boolean }): Promise<{ path: string; sha256: string }[]>;
+  // After changeOf: where a value that a computed key reads, and that can be the built-in, is not followed.
+  unfollowedKeyOf(name: Intrinsic): SourcePosition | undefined;
   // Where an import of one of the modules `read` can be replaced through require().
   importWrite(read: readonly string[]): Promise<{ file: string; line: number; blocked?: string } | undefined>;
   // The compile target is missing or below ES2021: see numberLiteralProblem.
@@ -1462,6 +1464,8 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
 
   // Design "A changed Math": the same answer for every target, so it is found once.
   const searched = new Map<Intrinsic, Promise<{ file: string; line: number; blocked?: string } | undefined>>();
+  // By built-in, where a value that can be it goes where its search does not follow.
+  const unfollowed = new Map<Intrinsic, SourcePosition>();
   async function searchFor(intrinsic: Intrinsic) {
     const { sources, projects: all, blocked } = await (searchable ??= searchedSources());
     if (blocked !== undefined) return { file: ".", line: 1, blocked };
@@ -1486,6 +1490,10 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
         searches.set(own, search = { name: intrinsic, options: own.program.getCompilerOptions(), checker: own.checker, isLibrary: library, isGlobalType: globalTypes(own.checker, library), declared: declared.get(own)! });
       }
       const found = await mathChangeIn(search, source);
+      if (search.unfollowed && !unfollowed.has(intrinsic)) {
+        unfollowed.set(intrinsic, snapshot.position(name, search.unfollowed.getStart(source), search.unfollowed.end));
+      }
+      search.unfollowed = undefined;
       if (found) return { file: written, line: source.text.slice(0, found.getStart(source)).split(/\r\n|[\r\n\u2028\u2029]/).length };
     }
     return undefined;
@@ -1596,6 +1604,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
         return found;
       },
       ...constantsFor(own, source, node, printsSeparatedLiterals), calledEarly, searchedFiles, importWrite,
+      unfollowedKeyOf: (name) => unfollowed.get(name),
       ...(javascript === undefined ? {} : { javascript }),
     };
     origins.set(opened, { own, name });

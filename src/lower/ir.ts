@@ -152,5 +152,7 @@ export interface FunctionIr extends Node {
   callees: Callee[];
   /** The target, or a function that it calls, uses `Math`: replay then tries more numbers. */
   math?: true;
+  // Where a value that can be a built-in goes where the search for its replacement does not follow.
+  openKey?: SourcePosition;
   body: Statement[];
 }
