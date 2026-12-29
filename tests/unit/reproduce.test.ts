@@ -923,6 +923,22 @@ const BUNDLE = {
   status: "TOOL_ERROR", reasonCode: "CORRUPT_EVIDENCE", result: "mismatch", differences: [{ target: null, item: "bundle" }],
 };
 
+test("reproduce says that another build made the bundle, and judges nothing", { timeout: 600_000 }, async () => {
+  const { out, repeat } = await proved();
+  const receipt = JSON.parse(readFileSync(join(out, "receipt.json"), "utf8"));
+  receipt.toolchain.codeDigest = "0".repeat(64);
+  writeFileSync(join(out, "receipt.json"), JSON.stringify(receipt));
+  resave(out, "toolchain.json", JSON.stringify({ schemaVersion: 2, ...receipt.toolchain }));
+  const { output, exitCode } = await reproduce(repeat);
+  assert.equal(exitCode, 3);
+  assert.deepEqual(output, {
+    result: "undecided", differences: [{ target: null, item: "toolchain" }],
+    message: "the bundle was made by another build of Viper-TS, whose checks differ from those of this one: nothing was repeated, " +
+      "so its results are neither confirmed nor refuted here. Repeat it with the build that made it, or verify the source again.",
+  });
+  assert.equal(loadSchema("command-output")(output), null);
+});
+
 test("a bundle whose file was changed is a tool error for corrupt evidence, with exit code 3", { timeout: 600_000 }, async () => {
   const { out, repeat } = await proved();
   writeFileSync(join(out, "contracts.json"), "{}");
@@ -1456,7 +1472,9 @@ async function storedBundles(folder: string) {
     const bundle = fileURLToPath(new URL(`fixtures/${folder}/${name}`, import.meta.url));
     await readBundle(bundle);
     const { output, exitCode } = await reproduce({ ...options, bundle });
-    assert.deepEqual([output, exitCode], [{ result: "undecided", differences: [item(null, "toolchain")] }, 3], name);
+    const { message, ...found } = output as { message?: string };
+    assert.deepEqual([found, exitCode], [{ result: "undecided", differences: [item(null, "toolchain")] }, 3], name);
+    assert.match(String(message), /^the bundle was made (by another build of Viper-TS|with other tools)/, name);
   }
 }
 

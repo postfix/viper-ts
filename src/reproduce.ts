@@ -592,7 +592,12 @@ export async function reproduce(options: ReproduceOptions): Promise<Reproduced> 
   const { absoluteBase } = links;
   if (absoluteBase === undefined || resolve(absoluteBase) !== absoluteBase) return only("bundle");
   const { containerEngine: _, ...then } = receipt.toolchain;
-  if (!isDeepStrictEqual(then, installed)) return only("toolchain");
+  if (!isDeepStrictEqual(then, installed)) {
+    const made = then.codeDigest !== installed.codeDigest ? "by another build of Viper-TS, whose checks differ from those of this one"
+      : "with other tools than this computer has";
+    return ended([{ target: null, item: "toolchain" }], `the bundle was made ${made}: nothing was repeated, so its results are ` +
+      "neither confirmed nor refuted here. Repeat it with the build that made it, or verify the source again.");
+  }
 
   let work: string | undefined;
   try {
