@@ -169,6 +169,74 @@ test("the pinned zig builds the launcher of the lock file, the same from two fol
   for (const to of ["a", "b/deeper"]) assert.equal(sha256(readFileSync(build(zig, join(dir, to)))), pin.sha256);
 });
 
+// The next tests give --attack no `sleeper` and no `owned`, so it sends no signal to a process: the IDs that it
+// then names are above the highest one that Linux gives out.
+
+async function confined(t: TestContext, args: string[]) {
+  const dir = folder(t);
+  const compiler = join(dir, "compiler");
+  copyFileSync(launcher(), compiler);
+  chmodSync(compiler, 0o700);
+  return await start(launcher(), ["--attack", ...args], { VIPER_TS_COMPILER: compiler });
+}
+
+async function unconfined(t: TestContext, args: string[]) {
+  const dir = folder(t);
+  const free = join(dir, "free");
+  copyFileSync(launcher(), free);
+  chmodSync(free, 0o700);
+  return await start(free, ["--attack", ...args], {});
+}
+
+test("the report escapes what it was given", LIMIT, async (t) => {
+  const value = 'a"b\\c\nd\u0001e';
+  const { code, reports } = await confined(t, [`landlock=${value}`]);
+  assert.equal(code, 0);
+  assert.equal(reports[0]!.landlock, value);
+});
+
+test("a value that does not fit in the report is left out of it, and the report stays whole", LIMIT, async (t) => {
+  const { code, reports } = await confined(t, [`landlock=${"x".repeat(20_000)}`]);
+  assert.equal(code, 0);
+  assert.equal(reports[0]!.landlock, undefined);
+  assert.match(reports[0]!.limits!, LIMITS);
+});
+
+test("a project path that does not fit is refused, and is not cut short", LIMIT, async (t) => {
+  const { code, reports } = await confined(t, [`project=/${"p".repeat(5000)}`]);
+  assert.deepEqual([code, reports], [103, []]);
+});
+
+test("a socket path that does not fit is reported, and is not cut short", LIMIT, async (t) => {
+  const { reports } = await unconfined(t, [`unix=/${"u".repeat(200)}`]);
+  assert.equal(reports[0]!.unix, "ENAMETOOLONG");
+});
+
+test("a file that cannot be read is not reported as read", LIMIT, async (t) => {
+  const { reports } = await unconfined(t, [`read=${folder(t)}`]);
+  assert.notEqual(reports[0]!.read, "REACHED");
+  assert.equal(reports[0]!.content, undefined);
+});
+
+test("the attempts of mkdir and of io_uring test the call and not their own arguments", LIMIT, async (t) => {
+  const project = folder(t);
+  writeFileSync(join(project, "keep"), "kept");
+  const { reports } = await unconfined(t, [`project=${project}`]);
+  assert.equal(reports[0]!.mkdir, "REACHED");
+  // EPERM where the computer forbids io_uring.
+  assert.match(reports[0]!.io_uring!, /^(REACHED|EPERM)$/);
+});
+
+test("a lower limit that holds already stays", LIMIT, async () => {
+  const { reports } = await start("/usr/bin/prlimit", ["--stack=4194304:8388608", "--nofile=256:4096", "--", launcher(), "--probe"], {});
+  assert.match(reports[0]!.limits!, / stack=4194304 files=256 /);
+});
+
+test("--probe takes no word of its command line over what it found itself", LIMIT, async () => {
+  const { reports } = await start(launcher(), ["--probe", "landlock=7"], {});
+  assert.match(reports[0]!.landlock!, /^[01]$/);
+});
+
 // The numbers of --attack name what it sends a signal to, and `kill` of 0 or -1 reaches every process of the
 // user. So the reading is built alone, from the same source: that program has no call that takes an ID. The
 // launcher itself is never started with such a number.
