@@ -525,13 +525,27 @@ These checks have limits. A file of yours that is mounted over `/etc/hostname`, 
 
 ### Candidate inputs
 
-A rejected or undecided target whose inputs nothing ran, for example without a container program, can have `candidateInputs` in the receipt:
+Without a run on a container engine, every rejected (`NOT_PROVED`) or undecided (`INCONCLUSIVE`) target with a claim that reached its own proof has `candidateInputs` in the receipt:
 
 ```jsonc
 "candidateInputs": { "execution": "not_run", "inputs": [[{ "type": "bigint", "value": "-7" }]] }
+"candidateInputs": { "execution": "not_run", "inputs": [], "unavailable": "NO_COUNTEREXAMPLE" }
 ```
 
-Each input is one that Silicon suggested and that meets `requires`, in the form of a witness file: a `bigint` in decimal digits, a `number` as the 16 hexadecimal digits of its 64 bits, a record or an array as `{ "arguments": [...], "objects": [...] }`. At most 4 inputs, whose values together are no longer than 16 KiB. Elements of an array and fields that Silicon does not give have a default value (`0n`, `0`, `true`, `""` or the first literal). A candidate shows nothing: it can be an input for which the function is right, and the status is the one without it. Run it yourself. Not every rejected proof has a candidate; strings and tagged values are not read.
+Each input is one that Silicon suggested and that meets `requires`, in the form of a witness file: a `bigint` in decimal digits, a `number` as the 16 hexadecimal digits of its 64 bits, a string as 4 hexadecimal digits for each UTF-16 code unit (`"0061"` is `"a"`), `null` and `undefined` by their type, a record or an array as `{ "arguments": [...], "objects": [...] }`. A discriminated value has the literal of its tag among its fields. At most 4 inputs, whose values together are no longer than 16 KiB. Elements of an array and fields that Silicon does not give have a default value (`0n`, `0`, `true`, `""` or the first literal). A candidate shows nothing: it can be an input for which the function is right, and the status is the one without it. Run it yourself.
+
+When there is no input, `unavailable` says why:
+
+| `unavailable` | Meaning |
+| --- | --- |
+| `NOT_SEARCHED` | The target ended without a failing input to look for, for example on a timeout or a fault of the prover, or a false invariant. |
+| `NO_COUNTEREXAMPLE` | Silicon gave no counterexample. |
+| `VALUE_NOT_READ` | A value of the counterexample is missing, or in a form that is not read, such as a string of more than 131,072 code units. |
+| `PRECONDITION_NOT_MET` | No suggested input meets `requires`. |
+| `NOT_CHECKED` | Checking `requires` needs more than the limit of evaluation work. |
+| `TOO_LARGE` | Each input is longer than the limit. |
+
+A target that is rejected only because a function that it calls is, has no claim of its own inputs to fail and no `candidateInputs`: see the callee.
 
 ## What is assumed and not checked
 

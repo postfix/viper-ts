@@ -432,7 +432,7 @@ test("every reason code has the status that the receipt schema gives it", () => 
       count += 1;
     }
   }
-  assert.equal(count, 46);
+  assert.equal(count, 48);
 });
 
 test("the run's status comes from the first target with the highest exit code", () => {

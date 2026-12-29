@@ -14,14 +14,14 @@ import {
 import {
   assumptionsOf, MAX_CANDIDATES, PERMISSION_POLICY, closureOf, contractDigestOf, explainObligation, explainTarget, MAX_TRACE_STATE, obligationsFile, searchNote,
   type Caveat, type Claim, type ClauseWitness, type ClosureMember, type Diagnostic, type ReasonCode, type ReceiptTrace, type Replay, type SourcePosition,
-  type Status, type TargetResult, type ClaimConstant, type Value,
+  type Status, type TargetResult, type ClaimConstant, type Value, type CandidateInputs,
 } from "./evidence/receipt.ts";
 import { elementTypeOf, isArray, MAX_RECORD_PARAMETERS, numberText, stringText, type ArrayKind } from "./values.ts";
 import { elementTypesOf, madeInMethod } from "./lower/loops.ts";
 import { MAX_CONTENT_MARKS, MAX_FILE_MARKS, MAX_TOTAL_BYTES } from "./evidence/bundle.ts";
 import { fitBundle } from "./evidence/fit.ts";
 import type { ReplayRequest } from "./evidence/container.ts";
-import { replayTarget, type ReplayReport } from "./evidence/replay.ts";
+import { replayTarget, type ReplayReport, type Unsuggested } from "./evidence/replay.ts";
 import { canonicalInput, fromFile, inputText, toFile, type Input, MAX_ELEMENTS } from "./evidence/input.ts";
 import { traceTarget, type TraceReport } from "./evidence/trace.ts";
 import { checkWitnesses, findInput, readWitnesses, satisfiesInTurns } from "./evidence/witness.ts";
@@ -1202,11 +1202,18 @@ async function proveTarget(
     save("resolved-contract.json", recordBytes(resolvedContract(ir, claim, contract.file, contract.symbol)));
   }
   let trace: Facts["trace"];
+  // A rejected or undecided target says what failing inputs there are, or why there is none. None after a run
+  // on a container engine, which has run the inputs.
+  let candidateInputs: TargetResult["candidateInputs"] = options.receiptVersion === undefined
+    ? { execution: "not_run", inputs: [], unavailable: "NOT_SEARCHED" } : undefined;
+  const candidatesFor = (status: TargetResult["status"]) =>
+    ((status === "NOT_PROVED" || status === "INCONCLUSIVE") && candidateInputs ? { candidateInputs } : {});
   const ended = (decision: Decision): TargetResult => {
     save("obligations.json", obligationsFile(decision.obligations, options.receiptVersion));
     const { status, reasonCode, diagnostics } = decision;
     return {
       target, status, reasonCode, diagnostics, claim, obligations: decision.obligations, nonVacuity: search.nonVacuity,
+      ...candidatesFor(status),
       ...(trace && !("inconsistent" in trace) && { trace: receiptTrace(trace) }),
     };
   };
@@ -1227,7 +1234,6 @@ async function proveTarget(
   let replay: Replay = { status: "not_needed" };
   let confinementFailure: string | undefined;
   let falseAt: string | undefined;
-  let candidateInputs: TargetResult["candidateInputs"];
   if (proof.replayDue) {
     const available = await container();
     const replayFolder = join(folder, "replay");
@@ -1255,7 +1261,7 @@ async function proveTarget(
     replay = report.replay;
     falseAt = report.falseAt;
     // Without a record no result of any run is known, so what Silicon suggested has shown nothing.
-    if (options.receiptVersion === undefined && !report.record && replay.status !== "violation_found") candidateInputs = candidatesOf(report.suggested ?? []);
+    if (candidateInputs) candidateInputs = report.record ? undefined : candidatesOf(report.suggested ?? [], report.unsuggested);
     if (report.start) invocations.add("container", report.start);
     if (report.record) save("replay.json", recordBytes(report.record));
     if (report.problem !== undefined) {
@@ -1289,7 +1295,6 @@ async function proveTarget(
         .replace(/^--tempDirectory=[\s\S]*/, "--tempDirectory=<temporary folder>")),
     },
     replay,
-    ...(candidateInputs && { candidateInputs }),
     ...(caveats.length > 0 && { caveats }),
     ...(decision.status === "PROVED" && options.receiptVersion === undefined && ir.ensures.length > 0 &&
       { clauseAnswers: clauseAnswers(ir, witnesses, caveats) }),
@@ -1312,7 +1317,7 @@ async function proveTarget(
 }
 
 // The first inputs, as far as their values fit together.
-function candidatesOf(suggested: readonly Input[]): TargetResult["candidateInputs"] {
+function candidatesOf(suggested: readonly Input[], why: Unsuggested = "NO_COUNTEREXAMPLE"): CandidateInputs {
   const inputs: Input[] = [];
   let room = MAX_CANDIDATE_TEXT;
   for (const input of suggested) {
@@ -1321,7 +1326,8 @@ function candidatesOf(suggested: readonly Input[]): TargetResult["candidateInput
     inputs.push(input);
     room -= size;
   }
-  return inputs.length > 0 ? { execution: "not_run", inputs: inputs.map(toFile) } : undefined;
+  if (inputs.length > 0) return { execution: "not_run", inputs: inputs.map(toFile) };
+  return { execution: "not_run", inputs: [], unavailable: suggested.length > 0 ? "TOO_LARGE" : why };
 }
 
 // The steps of one target (M4 design "Order of a run"). `counted` says that what the run holds has its share of

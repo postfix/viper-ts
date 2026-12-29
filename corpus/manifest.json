@@ -15998,7 +15998,7 @@
   {
    "id": "reject-math-changed",
    "origin": "written",
-   "mark": "UNSUPPORTED_SYNTAX",
+   "mark": "BUILTIN_MAY_CHANGE",
    "group": "rejected",
    "categories": [
     "floating-point"
@@ -16006,12 +16006,12 @@
    "rules": [],
    "expected": {
     "status": "UNSUPPORTED",
-    "reasonCode": "UNSUPPORTED_SYNTAX",
+    "reasonCode": "BUILTIN_MAY_CHANGE",
     "targets": [
      {
       "symbol": "f",
       "status": "UNSUPPORTED",
-      "reasonCode": "UNSUPPORTED_SYNTAX"
+      "reasonCode": "BUILTIN_MAY_CHANGE"
      }
     ]
    },
@@ -16025,7 +16025,7 @@
   {
    "id": "reject-math-global",
    "origin": "written",
-   "mark": "UNSUPPORTED_SYNTAX",
+   "mark": "BUILTIN_MAY_CHANGE",
    "group": "rejected",
    "categories": [
     "floating-point"
@@ -16033,12 +16033,12 @@
    "rules": [],
    "expected": {
     "status": "UNSUPPORTED",
-    "reasonCode": "UNSUPPORTED_SYNTAX",
+    "reasonCode": "BUILTIN_MAY_CHANGE",
     "targets": [
      {
       "symbol": "f",
       "status": "UNSUPPORTED",
-      "reasonCode": "UNSUPPORTED_SYNTAX"
+      "reasonCode": "BUILTIN_MAY_CHANGE"
      }
     ]
    },
@@ -16635,17 +16635,17 @@
   {
    "id": "reject-constant-cycle",
    "origin": "written",
-   "mark": "UNSUPPORTED_SYNTAX",
+   "mark": "CALL_MAY_BE_EARLY",
    "group": "rejected",
    "rules": [],
    "expected": {
     "status": "UNSUPPORTED",
-    "reasonCode": "UNSUPPORTED_SYNTAX",
+    "reasonCode": "CALL_MAY_BE_EARLY",
     "targets": [
      {
       "symbol": "f",
       "status": "UNSUPPORTED",
-      "reasonCode": "UNSUPPORTED_SYNTAX"
+      "reasonCode": "CALL_MAY_BE_EARLY"
      }
     ]
    },

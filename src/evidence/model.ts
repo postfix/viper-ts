@@ -40,6 +40,70 @@ function numberDigits(text: string): string | undefined {
   return ((sign << 63n) | (exponent << 52n) | fraction).toString(16).padStart(16, "0");
 }
 
+// The longest string that is read, in code units.
+const MAX_UNITS = 128 * 1024;
+const TOKEN = /\s*([()]|[^\s()]+)/y;
+
+// The string of an SMT sequence of 16-bit units as Z3 writes it: empty, units, joins of them and `let`. A loop
+// over a stack, as joins nest freely.
+function unitsOf(text: string): string | null {
+  if (text.length > 64 * MAX_UNITS) return null;
+  type Term = string | Term[];
+  const open: Term[][] = [[]];
+  TOKEN.lastIndex = 0;
+  for (let found = TOKEN.exec(text); found; found = TOKEN.exec(text)) {
+    const token = found[1]!;
+    if (token === "(") open.push([]);
+    else if (token === ")") {
+      const list = open.pop()!;
+      if (open.length === 0) return null;
+      open.at(-1)!.push(list);
+    } else open.at(-1)!.push(token);
+  }
+  if (open.length !== 1 || open[0]!.length !== 1) return null;
+  const bound = new Map<string, string>();
+  const unitOf = (term: Term): string | null => {
+    const code = typeof term === "string" ? (/^#x[0-9a-fA-F]{4}$/.test(term) ? parseInt(term.slice(2), 16) : NaN)
+      : term.length === 3 && term[0] === "_" && typeof term[1] === "string" && term[2] === "16" && /^bv[0-9]{1,5}$/.test(term[1])
+        ? Number(term[1].slice(2)) : NaN;
+    return code >= 0 && code <= 0xffff ? String.fromCharCode(code) : null;
+  };
+  const value = (term: Term, depth: number): string | null => {
+    if (depth > 10_000) return null;
+    if (typeof term === "string") return bound.get(term) ?? null;
+    if (term[0] === "as" && term[1] === "seq.empty") return "";
+    if (term[0] === "seq.unit" && term.length === 2) return unitOf(term[1]!);
+    if (term[0] === "seq.++") {
+      let joined = "";
+      for (const part of term.slice(1)) {
+        const found = value(part, depth + 1);
+        if (found === null || joined.length + found.length > MAX_UNITS) return null;
+        joined += found;
+      }
+      return joined;
+    }
+    if (term[0] === "let" && term.length === 3 && Array.isArray(term[1])) {
+      for (const binding of term[1]) {
+        if (!Array.isArray(binding) || typeof binding[0] !== "string" || binding.length !== 2) return null;
+        const found = value(binding[1]!, depth + 1);
+        if (found === null) return null;
+        bound.set(binding[0], found);
+      }
+      return value(term[2]!, depth + 1);
+    }
+    return null;
+  };
+  return value(open[0]![0]!, 0);
+}
+
+// The value of a tagged variable: by its tag `null`, `undefined`, or the payload.
+function readTagged(tag: string | undefined, payload: string | undefined, type: ScalarType): Value | null {
+  if (tag === "1") return { type: "null" };
+  if (tag === "2") return { type: "undefined" };
+  const base = baseOf(type);
+  return tag === "0" && base !== "nullish" && payload !== undefined ? read(payload, base) : null;
+}
+
 function read(text: string, type: ValueType): Value | null {
   switch (type) {
     case "boolean":
@@ -52,9 +116,12 @@ function read(text: string, type: ValueType): Value | null {
       const found = BIGINT.exec(text);
       return found && { type, value: found[1] ?? `-${found[2]}` };
     }
-    // A sequence of Silicon's counterexample is not decoded. The search and a witness file give such inputs.
-    case "string":
-      return null;
+    case "string": {
+      const units = unitsOf(text);
+      // A string value of a file is 4 hexadecimal digits for each code unit (values.ts).
+      return units === null ? null
+        : { type, value: Array.from({ length: units.length }, (_, i) => units.charCodeAt(i).toString(16).padStart(4, "0")).join("") };
+    }
   }
 }
 
@@ -132,10 +199,10 @@ export function readCounterexample(
         }
       }
       if (entry === null) continue;
-      // A tagged value is two variables of the program, which are not read: the search gives such inputs.
-      if (isTagged(type)) return false;
       const given = textOf(entry);
-      const value = given === undefined ? null : read(given, type as ValueType);
+      // Of a tagged field, the program keeps the tag beside the value.
+      const value = isTagged(type) ? readTagged(textOf(`${entry}_t`), given, type)
+        : given === undefined ? null : read(given, type as ValueType);
       if (value === null || (field.value !== null && !isDeepStrictEqual(field.value, value))) return false;
       field.value = value;
     }
@@ -184,9 +251,8 @@ export function readCounterexample(
       continue;
     }
     if (parameter.type !== "record") {
-      // A tagged value is two variables of the program, which are not read: the search gives such inputs.
-      if (isTagged(parameter.type)) return null;
-      const value = read(text, parameter.type as ValueType);
+      const value = isTagged(parameter.type) ? readTagged(textOf(`${parameter.name}_t`), text, parameter.type)
+        : read(text, parameter.type as ValueType);
       if (value === null) return null;
       values.push(value);
       continue;

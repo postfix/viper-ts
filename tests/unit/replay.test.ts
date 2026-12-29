@@ -313,7 +313,7 @@ test("replay is unavailable without a container or for a file that is not eligib
 test("without an input that satisfies the preconditions no container is started", LIMIT, async () => {
   const stand = container();
   const never: FunctionIr = { ...fn, requires: [{ id: "requires[0]", expression: bin("<", X, X), span }] };
-  assert.deepEqual(await replay({ run: stand.run, fn: never }), { replay: { status: "no_violation_found" }, inputs: [], outcomes: [] });
+  assert.deepEqual(await replay({ run: stand.run, fn: never }), { replay: { status: "no_violation_found" }, inputs: [], unsuggested: "NO_COUNTEREXAMPLE", outcomes: [] });
   assert.equal(stand.calls.length, 0);
 });
 

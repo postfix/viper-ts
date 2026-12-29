@@ -24,7 +24,7 @@ import type { FunctionIr, Statement } from "../lower/ir.ts";
 import type { Effects, Outcome, ReplayModules, ReplayRequest, ReplayResult } from "./container.ts";
 import { traceFunction } from "./trace.ts";
 import { readCounterexample, type ModelParameter } from "./model.ts";
-import { allowedAccess, type Access, type Replay, type Value } from "./receipt.ts";
+import { allowedAccess, type Access, type CandidateInputs, type Replay, type Value } from "./receipt.ts";
 import { candidates, prepareCandidates, satisfiesInTurns } from "./witness.ts";
 import { constantStatement } from "../frontend/constants.ts";
 
@@ -277,6 +277,8 @@ export interface ReplayRun extends Effects {
 
 type ExecutionIdentity = NonNullable<Replay["executionIdentity"]>;
 
+export type Unsuggested = Exclude<NonNullable<CandidateInputs["unavailable"]>, "NOT_SEARCHED">;
+
 export interface ReplayReport {
   replay: Replay;
   // The container start, for invocations.json, whether or not the container ran. A record needs it.
@@ -287,6 +289,8 @@ export interface ReplayReport {
   outcomes: (Outcome | null)[];
   // Those of `inputs` that Silicon's counterexamples gave, in the order of `inputs`.
   suggested?: Input[];
+  // Why `suggested` is empty, when it is.
+  unsuggested?: Unsuggested;
   // The content of replay.json, when a container ran.
   record?: { schemaVersion: 2; executionIdentity: ExecutionIdentity; runs: ReplayRun[] };
   // Why replay is unavailable or failed, for the target's diagnostics.
@@ -310,7 +314,7 @@ const UNJUDGED = "Some results were not judged: checking the postconditions need
 // work ended a source of inputs.
 async function inputsOf(
   { fn, recorded, counterexamples, model, inputDomain, witness, userInputs, workBudget }: ReplayOptions,
-): Promise<{ inputs: Input[]; suggested: Input[]; notes: string[]; unchecked: boolean }> {
+): Promise<{ inputs: Input[]; suggested: Input[]; unsuggested: Unsuggested; notes: string[]; unchecked: boolean }> {
   const fromProver = counterexamples.flatMap((counterexample) => {
     const input = readCounterexample(counterexample, model, inputDomain);
     if (input === null) return [];
@@ -325,7 +329,12 @@ async function inputsOf(
   const inputs: Input[] = [];
   let room = MAX_INPUT_TEXT;
   const notes = new Set<string>();
-  const done = () => ({ inputs, suggested, notes: [...notes], unchecked: notes.has(UNCHECKED) });
+  // Why none of the prover's inputs is among them, as far as anything says.
+  const unsuggested = (): Unsuggested => (!counterexamples.some((one) => one !== undefined) ? "NO_COUNTEREXAMPLE"
+    : fromProver.length === 0 ? "VALUE_NOT_READ"
+      : notes.has(UNCHECKED) ? "NOT_CHECKED"
+        : fromProver.every(isTooLarge) || notes.has(LEFT_OUT) ? "TOO_LARGE" : "PRECONDITION_NOT_MET");
+  const done = () => ({ inputs, suggested, unsuggested: unsuggested(), notes: [...notes], unchecked: notes.has(UNCHECKED) });
   await prepareCandidates(fn);
   for (const list of [recorded ? [recorded] : [], fromProver, witness ? [witness] : [], userInputs, candidates(fn)]) {
     const work = new Work(workBudget);
@@ -495,10 +504,10 @@ function hasLoopOrCall({ body, callees }: FunctionIr): boolean {
 export async function replayTarget(options: ReplayOptions): Promise<ReplayReport> {
   const { fn, run, folder } = options;
   // Chosen first: the trace of a target with a loop or a call needs them also when nothing runs.
-  const { inputs, suggested, notes, unchecked } = await inputsOf(options);
+  const { inputs, suggested, unsuggested, notes, unchecked } = await inputsOf(options);
   let outcomes: (Outcome | null)[] = inputs.map(() => null);
-  const unavailable = (problem: string): ReplayReport => ({ replay: { status: "unavailable" }, inputs, suggested, outcomes, problem });
-  const failed = (problem: string): ReplayReport => ({ replay: { status: "failed" }, inputs, suggested, outcomes, problem });
+  const unavailable = (problem: string): ReplayReport => ({ replay: { status: "unavailable" }, inputs, suggested, unsuggested, outcomes, problem });
+  const failed = (problem: string): ReplayReport => ({ replay: { status: "failed" }, inputs, suggested, unsuggested, outcomes, problem });
   const unconfined = (problem: string) => ({ ...failed(problem), confinementFailure: problem });
   if (!run && !options.broken) return unavailable("Replay needs a container program and its image");
   // M3 knows neither of the two. A run of another target without an imported file stays as it was.
@@ -521,7 +530,7 @@ export async function replayTarget(options: ReplayOptions): Promise<ReplayReport
     return { ...report, ...(start && { start }), ...(problem && { problem }) };
   };
   // Inputs that were not checked can hold a violation, so replay has then not finished.
-  if (inputs.length === 0) return noted({ replay: { status: unchecked ? "failed" : "no_violation_found" }, inputs, outcomes });
+  if (inputs.length === 0) return noted({ replay: { status: unchecked ? "failed" : "no_violation_found" }, inputs, unsuggested, outcomes });
   if (!run) return noted(unconfined("The container program cannot run a confined container"));
 
   let ran: ReplayResult;

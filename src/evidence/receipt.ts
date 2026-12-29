@@ -195,7 +195,12 @@ export interface Caveat {
 export interface ClauseWitness { input: FileInput; result: Value; final?: HeapObject[] }
 export interface ClauseAnswer { clauseId: string; answer: "empty" | "meaningful" | "unknown"; witness?: ClauseWitness }
 
-export interface CandidateInputs { execution: "not_run"; inputs: FileInput[] }
+// `unavailable` says why there is no input, and is there when `inputs` is empty.
+export interface CandidateInputs {
+  execution: "not_run";
+  inputs: FileInput[];
+  unavailable?: "NOT_SEARCHED" | "NO_COUNTEREXAMPLE" | "VALUE_NOT_READ" | "PRECONDITION_NOT_MET" | "NOT_CHECKED" | "TOO_LARGE";
+}
 export const MAX_CANDIDATES = 4;
 
 export interface TargetResult {
@@ -689,8 +694,8 @@ function checkAside({ status, claim, replay, candidateInputs, caveats = [], clau
     return "a clause answer that does not fit the target";
   }
   if (candidateInputs === undefined) return null;
-  const fits = claim !== undefined && status !== "PROVED" && status !== "VIOLATION" && replay !== undefined &&
-    candidateInputs.inputs.every((input) => checkInput(fromFile(input), claim.inputDomain) === null);
+  const fits = claim !== undefined && status !== "PROVED" && status !== "VIOLATION" &&
+    (candidateInputs.inputs.length === 0) === (candidateInputs.unavailable !== undefined) && candidateInputs.inputs.every((input) => checkInput(fromFile(input), claim.inputDomain) === null);
   return fits ? null : "candidate inputs that do not fit the target";
 }
 

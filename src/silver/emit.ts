@@ -1939,9 +1939,14 @@ class Writer {
 
   // The entry values, which exist only for a counterexample: Silicon lists no contents of fields.
   private entryValues() {
-    return layout(this.fn).effects.map((effect) => {
+    return layout(this.fn).effects.flatMap((effect) => {
       const field = fieldIndex(this.fn, effect.field);
-      return { name: entryName(effect.parameter, field), type: this.fn.fields[field]!.type, cell: this.cell(effect), span: effect.span };
+      const name = entryName(effect.parameter, field);
+      const { span } = effect;
+      const own = { name, type: this.fn.fields[field]!.type as Type, cell: this.cell(effect), span };
+      // Of a nullable field, the tag too: the value alone says nothing of `null` and `undefined`.
+      const tag = this.tagCell(effect);
+      return tag === undefined ? [own] : [{ name: `${name}_t`, type: 'nullish' as Type, cell: tag, span }, own];
     });
   }
 
@@ -1981,7 +1986,10 @@ class Writer {
       if (parameter.type !== 'record[]') continue;
       for (const { reference, fields } of recordSlots(this.fn, parameter)) {
         this.write(`${indent}var ${reference}: Ref\n`);
-        for (const { entry, type } of fields) this.write(`${indent}var ${entry}: ${this.type(type)}\n`);
+        for (const { name, entry, type } of fields) {
+          if (this.parts(name).length > 1) this.write(`${indent}var ${entry}_t: Int\n`);
+          this.write(`${indent}var ${entry}: ${this.type(type)}\n`);
+        }
       }
     }
   }
@@ -1999,7 +2007,11 @@ class Writer {
       for (const { index, reference, fields } of recordSlots(this.fn, parameter)) {
         this.write(`${indent}if (${index} < js_length(${array})) {\n`);
         this.write(`${indent}  ${reference} := ${recordElement(array, String(index))}\n`);
-        for (const { name, entry } of fields) this.write(`${indent}  ${entry} := ${reference}.${this.fieldName(name)}\n`);
+        for (const { name, entry } of fields) {
+          const parts = this.parts(name);
+          if (parts.length > 1) this.write(`${indent}  ${entry}_t := ${reference}.${parts[0]}\n`);
+          this.write(`${indent}  ${entry} := ${reference}.${parts.at(-1)}\n`);
+        }
         this.write(`${indent}}\n`);
       }
     }
