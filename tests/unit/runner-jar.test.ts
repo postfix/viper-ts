@@ -6,9 +6,9 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 // The runner JAR is pinned by its hash, and a build from other files gives another JAR. These are the SHA-256
-// hashes of the files from which the pinned JAR was built (commit 3f3e9ea), kept outside the JAR. Change them
+// hashes of the files from which the pinned JAR was built (commit 7292f1e), kept outside the JAR. Change them
 // only together with tools.runner.sha256 in toolchain.lock.json, after the JAR was built again from those files.
-const PINNED_JAR = "523573dd6df06f59a590700213f39e2db82324b733651c10ad9ed86551378081";
+const PINNED_JAR = "a79599e77967b203832b0560394431af52ad4a52571ad19a63c1848f506ea3af";
 const BUILT_FROM: Record<string, string> = {
   "LICENSE": "41613c6061a80ad04e43b03438af1de9c9e0abd32ab20aaae1ef227f1962167f",
   "NOTICE": "89398d1dff159b42c8af3b07867af805cab11871d1062da0c07400b6089c19f4",
@@ -44,9 +44,9 @@ const BUILT_FROM: Record<string, string> = {
   "runner/licenses/z3-LICENSE.txt": "e617cad2ab9347e3129c2b171e87909332174e17961c5c3412d0799469111337",
   "runner/project/build.properties": "ac2fd3084c04237403800632cb0d5da979bf0dfa9bf88a1b83eac7b50f08b6b2",
   "runner/project/plugins.sbt": "a0ae25f080f8a98c041cabb445b51e6f64178bdec6a0eaff13edba7e6aea131f",
-  "runner/src/main/scala/viperts/runner/Main.scala": "657c3ccd10530414d855a4b7e250fd573888d46f34f258d0e7b5d0b429dc7f35",
-  "runner/src/main/scala/viperts/runner/ResultJson.scala": "ec0bfb2a3997d8282f56ab98a4b92567836d0104207556e0d4af2c86ffa5b6a7",
-  "runner/src/main/scala/viperts/runner/SiliconRun.scala": "e2662893beab3a31d90399bf050e60cb3160eed775d0307a3acc7e83443e313c"
+  "runner/src/main/scala/viperts/runner/Main.scala": "2499eac748b3f97ac765a2caa65c60a31a9dc89ef81f775c47b9bc9b8ea70073",
+  "runner/src/main/scala/viperts/runner/ResultJson.scala": "ae1d200499fb6e31a072d20fd42f472be37da0842b74a34679dad61c3f55fb5e",
+  "runner/src/main/scala/viperts/runner/SiliconRun.scala": "74f950797d270d23ea5e94d486baf772179280814ee53bf05c573ddd2c513d0a"
 };
 
 // What goes into the JAR. Silicon and Silver are pinned by their commits, and the Scala tests do not go into it.
