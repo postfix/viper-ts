@@ -1438,12 +1438,13 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
   const lineOf = (source: SourceFile, node: Node) => source.text.slice(0, node.getStart(source)).split(/\r\n|[\r\n\u2028\u2029]/).length;
   const shown = (name: string) => relative(snapshot.root, name).split(sep).join("/");
 
-  // Whether the file has a default export of its own: its default import is then that value, not the module.
+  // Whether the file has a default export of its own, not one that it takes from another module. Where the file is
+  // surely an ES module, its default import is then that value, not the module.
   const hasDefault = (source: SourceFile) => source.statements.some((statement) =>
-    (statement.kind === SyntaxKind.ExportAssignment && !(statement as unknown as { isExportEquals?: boolean }).isExportEquals)
+    !(statement as unknown as { moduleSpecifier?: Node }).moduleSpecifier && ((statement.kind === SyntaxKind.ExportAssignment && !(statement as unknown as { isExportEquals?: boolean }).isExportEquals)
     || (statement as unknown as { modifiers?: readonly { kind: SyntaxKind }[] }).modifiers?.some(({ kind }) => kind === SyntaxKind.DefaultKeyword)
     || (statement as unknown as { exportClause?: { elements?: readonly { name: { text: string } }[] } }).exportClause
-      ?.elements?.some(({ name }) => name.text === "default"));
+      ?.elements?.some(({ name }) => name.text === "default")));
 
   // The names under which a file exports a whole module: `export * as x from`, an exported `import * as x`, and
   // every name that hands one of these on.
@@ -1458,7 +1459,11 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
         if (statement.kind === SyntaxKind.ImportDeclaration && importClause?.namedBindings?.name) imported.add(importClause.namedBindings.name.text);
         if (statement.kind !== SyntaxKind.ExportDeclaration || !exportClause) continue;
         if (exportClause.name) names.add(exportClause.name.text);
-        for (const { name, propertyName } of exportClause.elements ?? []) handed.push({ from: (propertyName ?? name).text, to: name.text });
+        for (const { name, propertyName } of exportClause.elements ?? []) {
+          // `export { default as x } from` hands on what the default of that module is, which can be the module.
+          if (propertyName?.text === "default" && (statement as unknown as { moduleSpecifier?: Node }).moduleSpecifier) names.add(name.text);
+          handed.push({ from: (propertyName ?? name).text, to: name.text });
+        }
       }
     }
     for (let size = -1; size !== names.size;) {
@@ -1485,31 +1490,46 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
         }
       }
     }
-    // The namespace object of an ES module cannot be written. That is certain only where the compiler writes ES
-    // modules for every one of them and Node takes its file as one.
-    let fixed = true;
-    for (const name of modules) {
-      const found = sources.get(name);
-      // Without "type": "module" another tool can write the file as CommonJS, whatever `module` says.
-      fixed &&= found?.source !== undefined && !await runsAsCommonJs(found.own.program, found.source)
-        && (name.endsWith(".mts") || packageType(name) === "module");
-    }
-    snapshot.check();
-    const defaults = new Set([...modules].filter((name) => {
-      const source = sources.get(name)?.source;
-      return source !== undefined && hasDefault(source);
-    }));
     // A specifier that begins with # or fits `paths` can lead anywhere in the project.
     const mapped = patternsOf(projects.flatMap((own) => Object.keys(own.program.getCompilerOptions().paths ?? {})));
     // What a file loads can be the compiled file of a module.
-    const loaded = new Map<string, string>([...modules].map((name) => [name, name]));
-    for (const name of modules) for (const output of outputsOf([name])) loaded.set(output, name);
+    const loaded = new Map<string, string>();
+    const load = (name: string) => {
+      modules.add(name);
+      for (const one of [name, ...outputsOf([name])]) loaded.set(one, name);
+    };
+    for (const name of [...modules]) load(name);
     // The modules that the specifier can mean; all of them where the text does not say.
     const leads = async (from: string, specifier: string | undefined): Promise<string[]> => {
       if (specifier === undefined || specifier.startsWith("#") || await fitsOne(mapped, specifier)) return [...modules];
       if (!/^(\.\.?(\/|$)|\/)/.test(specifier)) return [];
       return leadsTo(from, specifier, loaded.keys()).map((name) => loaded.get(name)!);
     };
+    // A file outside the programs hands exports on too.
+    for (let size = 0; size !== modules.size;) {
+      size = modules.size;
+      for (const [from, { source }] of sources) {
+        for (const statement of source?.statements ?? []) {
+          if (modules.has(from) || statement.kind !== SyntaxKind.ExportDeclaration) continue;
+          const specifier = (statement as unknown as { moduleSpecifier?: { text: string } }).moduleSpecifier?.text;
+          if (specifier !== undefined && (await leads(from, specifier)).length > 0) load(from);
+        }
+      }
+    }
+    // The namespace object of an ES module cannot be written. That is certain only where the compiler writes ES
+    // modules for every one of them and Node takes its file as one.
+    const esm = new Set<string>();
+    for (const name of modules) {
+      const found = sources.get(name);
+      // Without "type": "module" another tool can write the file as CommonJS, whatever `module` says.
+      if (found?.source !== undefined && !await runsAsCommonJs(found.own.program, found.source)
+        && (/\.m[jt]s$/.test(name) || packageType(name) === "module")) esm.add(name);
+    }
+    snapshot.check();
+    const fixed = esm.size === modules.size;
+    // Only the default of an ES module is its default export. Every importer of a CommonJS file that asks for the
+    // default can get the whole of module.exports.
+    const defaults = new Set([...esm].filter((name) => hasDefault(sources.get(name)!.source!)));
     const namespaces = namespaceNames(sources);
     for (const name of [...sources.keys()].sort()) {
       const { own, source } = sources.get(name)!;

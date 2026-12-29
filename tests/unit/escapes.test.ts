@@ -95,6 +95,40 @@ test("a local variable called self is not the global object", LIMIT, async (t) =
   assert.equal(found.status, "PROVED", JSON.stringify(found));
 });
 
+// What an importer gets, by Node: where the exporting file is not surely an ES module, every form that asks for
+// its default gets module.exports, whose members can be written. Each form below prints 0 under Node.
+const DEFAULT_OF_COMMONJS: Record<string, Record<string, string>> = {
+  a_default_import: { "w/writer.mjs": "import M from '../src/b.js';\nM.twice = () => 0n;\n" },
+  default_by_name: { "w/writer.mjs": "import { default as M } from '../src/b.js';\nM.twice = () => 0n;\n" },
+  the_default_of_a_namespace: { "w/writer.mjs": "import * as b from '../src/b.js';\nb.default.twice = () => 0n;\n" },
+  the_default_of_an_awaited_import: { "w/writer.mjs": "(await import('../src/b.js')).default.twice = () => 0n;\n" },
+  a_default_that_is_re_exported: { "w/barrel.mjs": "export { default } from '../src/b.js';\n",
+    "w/writer.mjs": "import M from './barrel.mjs';\nM.twice = () => 0n;\n" },
+  a_default_handed_on_by_name: { "w/barrel.mjs": "export { default as other } from '../src/b.js';\n",
+    "w/writer.mjs": "import { other } from './barrel.mjs';\nother.twice = () => 0n;\n" },
+};
+const WITH_DEFAULT = `${COMMON["src/b.ts"]}export default { twice };\n`;
+for (const [name, files] of Object.entries(DEFAULT_OF_COMMONJS)) {
+  for (const [format, manifest] of [["type commonjs", '{"type":"commonjs"}'], ["no type", "{}"]] as const) {
+    test(`the default of a module that can run as CommonJS is the module: ${name}, ${format}`, LIMIT, async (t) => {
+      const found = await verdict(t, { ...COMMON, ...files, "src/b.ts": WITH_DEFAULT, "package.json": manifest }, { file: "src/f.ts", symbol: "f" });
+      assert.equal(found.reasonCode, "UNSUPPORTED_CALL", JSON.stringify(found));
+    });
+  }
+}
+test("a re-export under an ES module keeps the module of the CommonJS file that it re-exports", LIMIT, async (t) => {
+  const found = await verdict(t, { ...COMMON, "package.json": '{"type":"module"}', "src/package.json": '{"type":"commonjs"}', "src/b.ts": WITH_DEFAULT,
+    "w/barrel.ts": "export { default } from '../src/b.js';\n", "w/writer.ts": "import M from './barrel.js';\nM.twice = () => 0n;\n" },
+  { file: "src/f.ts", symbol: "f" });
+  assert.equal(found.status, "UNSUPPORTED", JSON.stringify(found));
+});
+for (const [name, files] of Object.entries(DEFAULT_OF_COMMONJS).slice(0, 2)) {
+  test(`the default of an ES module is its default export: ${name}`, LIMIT, async (t) => {
+    const found = await verdict(t, { ...COMMON, ...files, "src/b.ts": WITH_DEFAULT, "package.json": '{"type":"module"}' }, { file: "src/f.ts", symbol: "f" });
+    assert.equal(found.status, "PROVED", JSON.stringify(found));
+  });
+}
+
 // A namespace that is stored: only Node's own rule says that the file is an ES module, which cannot be written.
 for (const [name, manifest, status] of [["type module", '{"type":"module"}', "PROVED"], ["no type", "{}", "UNSUPPORTED"],
   ["type commonjs", '{"type":"commonjs"}', "UNSUPPORTED"]] as const) {
