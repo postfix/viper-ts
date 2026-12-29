@@ -111,18 +111,17 @@ const UNFOLLOWED: Record<string, string> = {
 };
 
 for (const [name, other] of Object.entries(UNFOLLOWED)) {
-  test(`a value of a computed key that is not followed marks the proof: ${name}`, LIMIT, async (t) => {
+  test(`a value of a computed key that escapes refuses the proof: ${name}`, LIMIT, async (t) => {
     const file: Record<string, string> = name === "a_helper_of_the_compiler" ? { "dist/other.cjs": other } : { "src/other.ts": `${other}\nexport {};\n` };
     const s = setup(t, { files: { ...MODULE, "src/f.ts": IS, ...file },
       targets: [{ file: "src/f.ts", symbol: "f", ensures: [] }] });
     const { output } = await run({ ...s.options, runner: standIn() });
     const [found] = output.targets;
-    assert.ok(found!.status !== "PROVED" || found!.caveats?.some(({ code }) => code === "KEY_NOT_FOLLOWED"), JSON.stringify(output));
-    assert.ok(found!.status === "PROVED" || found!.reasonCode === "BUILTIN_MAY_CHANGE", JSON.stringify(output));
+    assert.equal(found!.reasonCode, "BUILTIN_MAY_CHANGE", JSON.stringify(output));
   });
 }
 
-test("a value of a computed key that is only computed with marks nothing", LIMIT, async (t) => {
+test("a value of a computed key that is only computed with refuses nothing", LIMIT, async (t) => {
   const other = `export function g(a: bigint[], r: Record<string, number>, k: string) {
   let total = 0;
   total += r[k]!;

@@ -732,7 +732,7 @@
             "additionalProperties": false,
             "required": ["code", "span"],
             "properties": {
-              "code": { "enum": ["MAY_NOT_END", "PROVES_FALSE", "PROVES_FALSE_UNCHECKED", "CLAUSE_ALWAYS_TRUE", "CLAUSE_UNCHECKED", "KEY_NOT_FOLLOWED"] },
+              "code": { "enum": ["MAY_NOT_END", "PROVES_FALSE", "PROVES_FALSE_UNCHECKED", "CLAUSE_ALWAYS_TRUE", "CLAUSE_UNCHECKED"] },
               "clauseId": { "$ref": "#/definitions/text" },
               "callee": { "$ref": "#/definitions/offset" },
               "span": { "$ref": "#/definitions/sourcePosition" }

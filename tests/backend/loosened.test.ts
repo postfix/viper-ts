@@ -15,8 +15,6 @@ const REPLACES: Record<string, string> = {
   "through a typed parameter": "function change(o: { is: unknown }): void { o.is = () => false; }\nconst k = 'constructor';\nchange(({} as any)[k]);",
   "through Reflect.get": "const k = 'constructor';\nReflect.get({}, k).is = () => false;",
 };
-// The search does not follow the value into a member of an object or out of a function.
-const MARKED = new Set(["through an object member", "through a return value"]);
 
 describe("replaced built-ins", { concurrency: 2 }, () => {
   for (const [name, replaces] of Object.entries(REPLACES)) {
@@ -31,10 +29,10 @@ describe("replaced built-ins", { concurrency: 2 }, () => {
         configPath: s.write("real.json", JSON.stringify({ schemaVersion: 1, ...hostTools() })),
         runner: undefined,
       });
-      // Never a plain PROVED: refused, or marked where the value is not followed.
+      // Never PROVED.
       const [found] = output.targets;
       assert.deepEqual([found!.status, found!.reasonCode, found!.caveats?.map(({ code }) => code)],
-        MARKED.has(name) ? ["PROVED", null, ["KEY_NOT_FOLLOWED"]] : ["UNSUPPORTED", "BUILTIN_MAY_CHANGE", undefined], JSON.stringify(output));
+        ["UNSUPPORTED", "BUILTIN_MAY_CHANGE", undefined], JSON.stringify(output));
     });
   }
 });

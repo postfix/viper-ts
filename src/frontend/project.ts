@@ -30,7 +30,7 @@ import { replacements, exportsValue } from "./replaced.ts";
 import { count, declaredNames, due, globalTypes, mathChangeIn, turn, type Intrinsic } from "./math.ts";
 import { createTree, procIsOwn, type Tree } from "../cgroup.ts";
 import { kernelPath, shortPath, SnapshotError, SourceSnapshot, unsaveablePath, type SavedSource } from "./snapshot.ts";
-import { requireWrites } from "./requires.ts";
+import { moduleEscapes } from "./escapes.ts";
 
 export type ProjectReasonCode =
   | "UNSUPPORTED_COMPILER_VERSION" | "UNSUPPORTED_COMPILER_OPTIONS" | "INVALID_PROJECT" | "TYPE_ERROR"
@@ -107,8 +107,6 @@ export interface ProjectTarget {
   calledEarly(files: readonly string[], functionValues?: boolean): Promise<string | undefined>;
   /** The files that the searches for replaced built-ins and for early calls read, by path, with their hashes. */
   searchedFiles(searches: { builtins: boolean; calls: boolean }): Promise<{ path: string; sha256: string }[]>;
-  // After changeOf: where a value that a computed key reads, and that can be the built-in, is not followed.
-  unfollowedKeyOf(name: Intrinsic): SourcePosition | undefined;
   // Where an import of one of the modules `read` can be replaced through require().
   importWrite(read: readonly string[]): Promise<{ file: string; line: number; blocked?: string } | undefined>;
   // The compile target is missing or below ES2021: see numberLiteralProblem.
@@ -1409,8 +1407,8 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     return { sources, projects: extra ? [...projects, extra] : projects };
   }
 
-  // Where a file of the project writes a member of what require() gives for one of the modules `read`, or for a
-  // module that its text does not tell: what a target imports from there can be another value when it runs.
+  // Where a file of the project writes what one of the modules `read` is, or lets it go where it can be written:
+  // also for a module that its text does not tell: what a target imports from there can be another value when it runs.
   async function importWrite(read: readonly string[]): Promise<{ file: string; line: number; blocked?: string } | undefined> {
     const { sources, blocked } = await (searchable ??= searchedSources());
     if (blocked !== undefined) return { file: ".", line: 1, blocked };
@@ -1428,20 +1426,23 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     }
     // A specifier that begins with # or fits `paths` can lead anywhere in the project.
     const mapped = patternsOf(projects.flatMap((own) => Object.keys(own.program.getCompilerOptions().paths ?? {})));
+    // What a file loads can be the compiled file of a module.
+    const loaded = [...modules, ...projects.flatMap((own) => [...modules]
+      .flatMap((name) => outputOf(own.program.getCompilerOptions(), own.configFileName!, name) ?? []))];
     const leads = async (from: string, specifier: string | undefined) => {
       if (specifier === undefined || specifier.startsWith("#") || await fitsOne(mapped, specifier)) return true;
       if (!/^(\.\.?(\/|$)|\/)/.test(specifier)) return false;
       const base = resolve(dirname(from), specifier);
       const stem = base.replace(/\.[cm]?jsx?$/, "");
-      return [...modules].some((name) => name === base || [stem, join(base, "index")].includes(name.replace(/\.[cm]?[jt]sx?$/, "")));
+      return loaded.some((name) => name === base || [stem, join(base, "index")].includes(name.replace(/\.[cm]?[jt]sx?$/, "")));
     };
     for (const name of [...sources.keys()].sort()) {
-      const { source } = sources.get(name)!;
+      const { own, source } = sources.get(name)!;
       // The search for a built-in refuses a file that it cannot read, and so does this one.
       const written = relative(snapshot.root, name).split(sep).join("/");
       if (!source) return { file: written, line: 1 };
       if (source.isDeclarationFile) continue;
-      for (const { node, specifier } of await requireWrites(source)) {
+      for (const { node, specifier } of await moduleEscapes(own.checker, source)) {
         if (!await leads(name, specifier)) continue;
         return { file: written, line: source.text.slice(0, node.getStart(source)).split(/\r\n|[\r\n\u2028\u2029]/).length };
       }
@@ -1464,8 +1465,6 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
 
   // Design "A changed Math": the same answer for every target, so it is found once.
   const searched = new Map<Intrinsic, Promise<{ file: string; line: number; blocked?: string } | undefined>>();
-  // By built-in, where a value that can be it goes where its search does not follow.
-  const unfollowed = new Map<Intrinsic, SourcePosition>();
   async function searchFor(intrinsic: Intrinsic) {
     const { sources, projects: all, blocked } = await (searchable ??= searchedSources());
     if (blocked !== undefined) return { file: ".", line: 1, blocked };
@@ -1490,10 +1489,6 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
         searches.set(own, search = { name: intrinsic, options: own.program.getCompilerOptions(), checker: own.checker, isLibrary: library, isGlobalType: globalTypes(own.checker, library), declared: declared.get(own)! });
       }
       const found = await mathChangeIn(search, source);
-      if (search.unfollowed && !unfollowed.has(intrinsic)) {
-        unfollowed.set(intrinsic, snapshot.position(name, search.unfollowed.getStart(source), search.unfollowed.end));
-      }
-      search.unfollowed = undefined;
       if (found) return { file: written, line: source.text.slice(0, found.getStart(source)).split(/\r\n|[\r\n\u2028\u2029]/).length };
     }
     return undefined;
@@ -1604,7 +1599,6 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
         return found;
       },
       ...constantsFor(own, source, node, printsSeparatedLiterals), calledEarly, searchedFiles, importWrite,
-      unfollowedKeyOf: (name) => unfollowed.get(name),
       ...(javascript === undefined ? {} : { javascript }),
     };
     origins.set(opened, { own, name });
