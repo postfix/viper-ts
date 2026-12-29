@@ -2560,7 +2560,11 @@ test("a bundle of a build with other code is a toolchain difference, in both dir
   };
   const { lockPath, host, workDir, configPath } = options;
   const repeat = { lockPath, host, workDir, configPath: configPath!, openCapabilities: ALL_CAPABILITIES, runner: standIn() };
-  const toolchain = { result: "undecided", differences: [item(null, "toolchain")] };
+  const toolchain = {
+    result: "undecided", differences: [item(null, "toolchain")],
+    message: "the bundle was made by another build of Viper-TS, whose checks differ from those of this one: nothing was repeated, " +
+      "so its results are neither confirmed nor refuted here. Repeat it with the build that made it, or verify the source again.",
+  };
   const builds = [{ verify, reproduce }, other];
   for (const [i, build] of builds.entries()) {
     const bundle = at(`out/${i}`);

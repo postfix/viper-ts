@@ -215,8 +215,9 @@ for (const [name, list] of [['after the target', `${F}, ${THEN}`], ['before the 
   });
 }
 
-test('a function value that is itself named then is accepted', LIMIT, async (t) => {
+// An awaiting importer calls it with its own two functions, which no requires clause covers.
+test('a function value that is itself named then is refused', LIMIT, async (t) => {
   const opened = await project(t, 'export const then = (x: bigint): bigint => x;');
   const check = await checkedOf(opened, 'then');
-  assert.deepEqual(check.rejections, []);
+  assert.match(check.rejections.map(({ message }) => message).join(), /^the file exports then, at line 1/);
 });

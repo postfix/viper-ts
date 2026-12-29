@@ -504,6 +504,20 @@ function readsEmittedHelper(node: Node): boolean {
   return declaration.kind === SyntaxKind.VariableDeclaration && (declaration.name as Identifier).text === helper;
 }
 
+// Whether `node` is part of a helper that the compiler wrote: the declaration in the form that readsEmittedHelper
+// takes, with whatever stands after its `||`.
+function inEmittedHelper(node: Node): boolean {
+  for (let at: Node | undefined = node; at && at.kind !== SyntaxKind.SourceFile; at = at.parent) {
+    if (at.kind !== SyntaxKind.VariableDeclaration) continue;
+    const { initializer } = at as unknown as { initializer?: BinaryExpression };
+    if (initializer?.kind !== SyntaxKind.BinaryExpression || initializer.left.kind !== SyntaxKind.ParenthesizedExpression) continue;
+    const { expression } = initializer.left as unknown as { expression: BinaryExpression };
+    if (expression.kind === SyntaxKind.BinaryExpression && expression.left.kind === SyntaxKind.ThisKeyword
+      && readsEmittedHelper(expression.left)) return true;
+  }
+  return false;
+}
+
 const OWN_THIS = new Set([
   SyntaxKind.FunctionDeclaration, SyntaxKind.FunctionExpression, SyntaxKind.ClassDeclaration, SyntaxKind.ClassExpression,
   SyntaxKind.MethodDeclaration, SyntaxKind.Constructor, SyntaxKind.GetAccessor, SyntaxKind.SetAccessor,
@@ -552,7 +566,9 @@ async function fixedKey(type: Type): Promise<boolean> {
  * into the variables that take it; a write of a member of it, or a call that can write one, is the change.
  */
 async function writtenThroughKeys(checker: Checker, nodes: readonly Node[], members: ReadonlySet<string>): Promise<Node | undefined> {
-  const accesses = nodes.filter((node): node is ElementAccessExpression => node.kind === SyntaxKind.ElementAccessExpression);
+  // The compiler's own helpers copy members under keys that they are given.
+  const accesses = nodes.filter((node): node is ElementAccessExpression =>
+    node.kind === SyntaxKind.ElementAccessExpression && !inEmittedHelper(node));
   if (accesses.length === 0) return undefined;
   const keys = accesses.map((access) => access.argumentExpression);
   const types = await checker.getTypeAtLocation(keys);
@@ -570,6 +586,8 @@ async function writtenThroughKeys(checker: Checker, nodes: readonly Node[], memb
     // A name, or each name of a pattern.
     const parts: Node[] = [target];
     for (let part = parts.pop(); part; part = parts.pop()) {
+      // What is stored in a member of an object is not followed.
+      if (part.kind === SyntaxKind.PropertyAccessExpression || part.kind === SyntaxKind.ElementAccessExpression) continue;
       if (part.kind !== SyntaxKind.Identifier) {
         part.forEachChild((child) => { parts.push(child); });
         continue;
