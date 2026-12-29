@@ -29,7 +29,7 @@ export const MODULES: Record<string, string> = {
   exported_on: "module.exports = require('../src/b.js');\nmodule.exports.twice = () => 0n;",
   through_require_under_another_name: "const load = require;\nload('../src/b.js').twice = () => 0n;",
   through_the_cache: "require.cache[require.resolve('../src/b.js')].exports.twice = () => 0n;",
-  through_a_dynamic_import: "import('../src/b.js').then((m) => { m.default.twice = () => 0n; });",
+  through_a_dynamic_import: "import('../src/b.js').then((m) => { m.default.twice = () => 0n; m.twice = () => 0n; });",
   through_createRequire: "const { createRequire } = require('node:module');\ncreateRequire(__filename)('../src/b.js').twice = () => 0n;",
   of_the_compiled_file: "require('../dist/b.js').twice = () => 0n;",
   as_its_default_member: "const { default: d } = require('../src/b.js');\nd.twice = () => 0n;",
@@ -75,7 +75,48 @@ const TEXTS: Record<string, string> = {
   the_constructor_of_a_function: "(function () {}).constructor('Object.is = () => false')();",
 };
 
+// A parameter that another file gives a value that need not have its type: the file declares it, this one calls it.
+const CALLED: Record<string, Record<string, string>> = {
+  from_another_file: { "scripts/a.ts": "export function put(k: number) { ({} as any)[k].is = () => false; }\n",
+    "scripts/c.ts": "import { put } from './a.js';\nconst w: any = 'constructor';\nput(w);\nexport {};\n" },
+  through_a_re_export: { "scripts/a.ts": "export function put(k: number) { ({} as any)[k].is = () => false; }\n",
+    "scripts/r.ts": "export { put as other } from './a.js';\n",
+    "scripts/c.ts": "import { other } from './r.js';\ndeclare const read: () => any;\nother(read());\nexport {};\n" },
+  through_a_method: { "scripts/a.ts": "export class Box { put(k: number) { ({} as any)[k].is = () => false; } }\n",
+    "scripts/c.ts": "import { Box } from './a.js';\ndeclare const cfg: { key: any };\nnew Box().put(cfg.key);\nexport {};\n" },
+  through_a_default_import: { "scripts/a.ts": "export default function (k: number) { ({} as any)[k].is = () => false; }\n",
+    "scripts/c.ts": "import put from './a.js';\nput('constructor' as any);\nexport {};\n" },
+};
+
+// A module that is handed on under a name, and code that runs what the search does not read.
+const RUNS: Record<string, string> = {
+  global_eval: "globalThis.eval('Object.is = () => false');",
+  a_timer_with_text: "setTimeout('Object.is = () => false', 0);",
+  vm: "module.require('node:vm').runInThisContext('Object.is = () => false');",
+  a_built_in_module: "process.getBuiltinModule('node:vm').runInThisContext('Object.is = () => false');",
+  a_loader_hook: "const Module = module.require('module'); Module.wrap = (text) => text;",
+  require_extensions: "require.extensions['.js'] = () => {};",
+  a_data_url: "import('data:text/javascript,Object.is=()=>false');",
+  a_load_of_a_path_that_nothing_shows: "const at = String(Math.random());\nimport(at);",
+  a_file_that_is_not_searched: "import('./written.mjs');",
+};
+
 describe("escapes", { concurrency: 4 }, () => {
+
+for (const [name, files] of Object.entries(CALLED)) {
+  test(`a parameter that a call in another file gives any is an unknown key: ${name}`, LIMIT, async (t) => {
+    const found = await verdict(t, { ...COMMON, ...files }, { file: "src/is.ts", symbol: "h" });
+    assert.equal(found.reasonCode, "BUILTIN_MAY_CHANGE", JSON.stringify(found));
+  });
+}
+
+for (const [name, other] of Object.entries(RUNS)) {
+  test(`code that no searched file holds can write anything: ${name}`, LIMIT, async (t) => {
+    const found = await verdict(t, { ...COMMON, "test/a.cjs": `${other}\n` }, { file: "src/is.ts", symbol: "h" });
+    assert.equal(found.reasonCode, "BUILTIN_MAY_CHANGE", JSON.stringify(found));
+  });
+}
+
 
 for (const [name, other] of Object.entries(TEXTS)) {
   test(`code made from a text can write anything: ${name}`, LIMIT, async (t) => {
@@ -96,6 +137,8 @@ const SAFE: Record<string, string> = {
   an_array_made_here: "export function g(i: number, k: string) { const a = [1n, 2n]; return a[k as 'length'] ?? a[i]; }",
   a_Map_made_here: "export function g(k: string) { const m = new Map<string, number>(); return (m as any)[k]; }",
   a_key_of_literal_types: "export function g(t: { a: number; b: number }, k: 'a' | 'b') { return t[k]; }",
+  Math_taken_apart: "export function span(x: number) { const { floor, ceil: up } = Math; return up(x) - floor(x); }",
+  a_function_of_Math_by_name: "export function pick(which: 'min' | 'max', a: number, b: number) { return Math[which](a, b); }",
   a_number_parameter: "export function swap(a: bigint[], i: number, j: number) { const x = a[i]!; a[i] = a[j]!; a[j] = x; return a[i]; }\nswap([1n], 0, 0);",
 };
 
@@ -124,7 +167,9 @@ test("a compiled file that a searched file loads is searched: what it writes cou
 
 for (const [name, attack] of Object.entries(MODULES)) {
   test(`a module that escapes is written: ${name}`, LIMIT, async (t) => {
-    const found = await verdict(t, { ...COMMON, "test/a.cjs": `${attack}\n` }, { file: "src/f.ts", symbol: "f" });
+    // Under "type": "commonjs" the namespace of the module is not surely fixed.
+    const format: Record<string, string> = name === "through_a_dynamic_import" ? { "package.json": '{"type":"commonjs"}' } : {};
+    const found = await verdict(t, { ...COMMON, ...format, "test/a.cjs": `${attack}\n` }, { file: "src/f.ts", symbol: "f" });
     assert.equal(found.reasonCode, "UNSUPPORTED_CALL", JSON.stringify(found));
     assert.match(found.diagnostics![0]!.message, /test\/a\.cjs:\d+/);
   });

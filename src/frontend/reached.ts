@@ -6,11 +6,10 @@ import {
   SyntaxKind, type BinaryExpression, type ElementAccessExpression, type Identifier, type Node, type PropertyAccessExpression,
   type SourceFile,
 } from 'typescript/ast';
-import { isUnionType, TypeFlags } from 'typescript/async';
+import { isIntersectionType, isUnionType, SignatureKind, TypeFlags } from 'typescript/async';
 import type { Checker, Type } from 'typescript/async';
 import { inEmittedHelper } from './helpers.ts';
-import { count, due, type Intrinsic } from './math.ts';
-import { setImmediate as turn } from 'node:timers/promises';
+import { count, due, turn, type Intrinsic } from './math.ts';
 
 // The keys through which an object gives its constructor and its prototype.
 const LEADING = new Set(['constructor', '__proto__']);
@@ -88,44 +87,35 @@ export function target(node: Node): boolean {
   }
 }
 
-// The place where code that is made from a text runs: `eval`, `Function`, and the constructor of a function. What
-// that code writes is not in any file.
-export function codeFromText(node: Node): boolean {
-  const parent = loose(node.parent);
-  if (node.kind === SyntaxKind.CallExpression) {
-    const callee = bare(loose(node).expression!);
-    if (callee.kind !== SyntaxKind.PropertyAccessExpression || loose(loose(callee).name!).text !== 'constructor') return false;
-    // `this.constructor(x)` of a class is no call; one with a text, or on a function, makes code.
-    const of = bare(loose(callee).expression!).kind;
-    const [first] = loose(node).arguments!;
-    return of === SyntaxKind.FunctionExpression || of === SyntaxKind.ArrowFunction
-      || (first !== undefined && (first.kind === SyntaxKind.StringLiteral || first.kind === SyntaxKind.NoSubstitutionTemplateLiteral));
+// Whether the value is written with a cast, which says nothing of what it is. `as const` changes no type.
+export function isCast(node: Node): boolean {
+  let at = node;
+  while (at.kind === SyntaxKind.ParenthesizedExpression || at.kind === SyntaxKind.NonNullExpression
+    || at.kind === SyntaxKind.SatisfiesExpression) at = loose(at).expression!;
+  if (at.kind !== SyntaxKind.AsExpression && at.kind !== SyntaxKind.TypeAssertionExpression) return false;
+  const { type } = at as unknown as { type: Node };
+  const file = at.getSourceFile();
+  return file.text.slice(type.getStart(file), type.end) !== 'const';
+}
+
+// Whether every value of the type is a key that leads neither to a constructor nor to a prototype.
+export async function harmlessKey(type: Type): Promise<boolean> {
+  if (isUnionType(type)) {
+    for (const part of await type.getTypes()) if (!await harmlessKey(part)) return false;
+    return true;
   }
-  if (node.kind !== SyntaxKind.Identifier) return false;
-  const { text } = node as Identifier;
-  if (text !== 'eval' && text !== 'Function') return false;
-  // A member or a key of that name, a type, and what only compares or reads `Function.prototype`, run nothing.
-  if ((parent.name === node) || (parent.kind >= SyntaxKind.FirstTypeNode && parent.kind <= SyntaxKind.LastTypeNode)
-    || parent.kind === SyntaxKind.QualifiedName || parent.kind === SyntaxKind.TypeOfExpression) return false;
-  if (text === 'Function') {
-    if (parent.kind === SyntaxKind.BinaryExpression) {
-      return (node.parent as BinaryExpression).operatorToken.kind !== SyntaxKind.InstanceOfKeyword;
-    }
-    if (parent.kind === SyntaxKind.PropertyAccessExpression && loose(parent.name!).text === 'prototype') return false;
-    // The compiler writes it as the design type of a method, which its own helper only records.
-    if (parent.kind === SyntaxKind.CallExpression && loose(parent.expression!).text === '__metadata') return false;
-  }
-  return true;
+  if (type.flags & (TypeFlags.NumberLike | TypeFlags.BigIntLike | TypeFlags.ESSymbolLike)) return true;
+  return !!(type.flags & TypeFlags.StringLiteral) && !LEADING.has(String((type as unknown as { value: string }).value));
 }
 
 export async function reachedThroughKeys(
   checker: Checker, file: SourceFile, nodes: readonly Node[], searched: Intrinsic, members: ReadonlySet<string>,
+  lied: () => Promise<(parameter: Node) => boolean>,
 ): Promise<Node | undefined> {
   const accesses: Node[] = [];
   const reflect: Node[] = [];
   const descriptors: Node[] = [];
   for (const node of nodes) {
-    if (codeFromText(node) && !inEmittedHelper(node, file)) return node;
     if (node.kind === SyntaxKind.ElementAccessExpression) accesses.push(node);
     else if (node.kind === SyntaxKind.Identifier && (node as Identifier).text === 'Reflect') reflect.push(node);
     // It gives the value of a member by its key.
@@ -206,73 +196,98 @@ export async function reachedThroughKeys(
     }
   }
 
-  // Whether every value of the type is a key that leads neither to a constructor nor to a prototype.
-  async function harmless(type: Type): Promise<boolean> {
-    if (isUnionType(type)) {
-      for (const part of await type.getTypes()) if (!await harmless(part)) return false;
-      return true;
-    }
-    if (type.flags & (TypeFlags.NumberLike | TypeFlags.BigIntLike | TypeFlags.ESSymbolLike)) return true;
-    return !!(type.flags & TypeFlags.StringLiteral) && !LEADING.has(String((type as unknown as { value: string }).value));
+  // Whether one can see that the value need not have a type of harmless keys.
+  async function lie(value: Node): Promise<boolean> {
+    if (isCast(value)) return true;
+    const type = await checker.getTypeAtLocation(value);
+    return !type || !await harmlessKey(type);
   }
 
-  // Whether no call in this file gives the parameter `name` a value that is not known to be harmless.
-  async function argumentsFit(name: Node, seen: Set<number>): Promise<boolean> {
-    const parameter = name.parent;
-    const run = loose(parameter.parent);
-    const index = (parameter.parent as unknown as { parameters: readonly Node[] }).parameters.indexOf(parameter);
-    const holder = loose(wrapped(parameter.parent).parent);
-    const called = run.name ?? (holder.kind === SyntaxKind.VariableDeclaration ? holder.name : undefined);
-    const id = called && symbolOf.get(called);
-    if (id === undefined || seen.has(id)) return true;
-    seen.add(id);
-    for (const use of bySymbol.get(id)!) {
-      count();
-      const callee = wrapped(use);
-      const call = loose(callee.parent);
-      if (call.kind !== SyntaxKind.CallExpression || call.expression !== callee) continue;
-      const given = call.arguments![index];
-      if (given && !await followed(given, seen)) return false;
-    }
-    return true;
-  }
-
-  // Whether the key is known to lead neither to a constructor nor to a prototype: by the text, or by its type where
-  // no cast and no `any` stands behind it.
-  async function followed(node: Node, seen: Set<number> = new Set()): Promise<boolean> {
-    let at = node;
-    while (at.kind === SyntaxKind.ParenthesizedExpression || at.kind === SyntaxKind.NonNullExpression
-      || at.kind === SyntaxKind.SatisfiesExpression) at = loose(at).expression!;
+  // Whether the value is written as a key that leads nowhere.
+  async function written(node: Node, seen: Set<number>): Promise<boolean> {
+    if (isCast(node)) return false;
+    const at = bare(node);
     const parts = loose(at);
     switch (at.kind) {
-      case SyntaxKind.AsExpression:
-      case SyntaxKind.TypeAssertionExpression: {
-        const { type } = at as unknown as { type: Node };
-        return file.text.slice(type.getStart(file), type.end) === 'const' && followed(parts.expression!, seen);
-      }
       case SyntaxKind.StringLiteral:
       case SyntaxKind.NoSubstitutionTemplateLiteral:
         return !LEADING.has(parts.text!);
       case SyntaxKind.ConditionalExpression:
-        return await followed(parts.whenTrue!, seen) && followed(parts.whenFalse!, seen);
+        return await written(parts.whenTrue!, seen) && written(parts.whenFalse!, seen);
       case SyntaxKind.PropertyAccessExpression:
-        if ((parts.expression as Identifier).text === 'Symbol') return true;
+        return (parts.expression as Identifier).text === 'Symbol' || numeric(at);
+      case SyntaxKind.Identifier:
+        return await holds(at, written, new Set(seen), true) || numeric(at);
+      default:
+        return numeric(at);
     }
-    if (await numeric(at)) return true;
-    const type = await checker.getTypeAtLocation(at);
-    if (at.kind !== SyntaxKind.Identifier) return !!type && harmless(type);
+  }
+
+  // Whether the key is known to lead neither to a constructor nor to a prototype: by the text, or by its type
+  // where nothing one step away shows that the type is not that of the value.
+  async function followed(node: Node): Promise<boolean> {
+    if (await written(node, new Set())) return true;
+    if (isCast(node)) return false;
+    const at = bare(node);
+    if (at.kind === SyntaxKind.ConditionalExpression) return await followed(loose(at).whenTrue!) && followed(loose(at).whenFalse!);
+    if (await lie(at)) return false;
+    if (at.kind !== SyntaxKind.Identifier) return true;
     const id = symbolOf.get(at);
     if (id === undefined) return false;
-    if (seen.has(id)) return true;
-    const declaration = bySymbol.get(id)!.find((use) => loose(use.parent).name === use
-      && (use.parent.kind === SyntaxKind.VariableDeclaration || use.parent.kind === SyntaxKind.Parameter));
-    // A variable holds only what it is given; its values are looked at, whatever it is declared as.
-    if (declaration?.parent.kind === SyntaxKind.VariableDeclaration && loose(declaration.parent).initializer) {
-      return holds(at, followed, seen, false);
+    for (const use of bySymbol.get(id)!) {
+      if (due()) await turn();
+      count();
+      const parent = loose(use.parent);
+      if (parent.name === use && (parent.kind === SyntaxKind.VariableDeclaration || parent.kind === SyntaxKind.Parameter)) {
+        if (parent.initializer && await lie(parent.initializer)) return false;
+        if (parent.kind === SyntaxKind.Parameter && (await lied())(use.parent)) return false;
+      } else if (parent.kind === SyntaxKind.BinaryExpression) {
+        const { left, right, operatorToken: { kind } } = use.parent as BinaryExpression;
+        if (left === use && assigns(kind) && await lie(right)) return false;
+      }
     }
-    if (!type || !await harmless(type)) return false;
-    seen.add(id);
-    return declaration?.parent.kind !== SyntaxKind.Parameter || argumentsFit(declaration, seen);
+    return true;
+  }
+
+  // Whether a value of the type can be a function or an object that a built-in is.
+  async function holdsBuiltin(type: Type, seen: Set<number> = new Set()): Promise<boolean> {
+    if (seen.has(type.id)) return false;
+    seen.add(type.id);
+    if (isUnionType(type) || isIntersectionType(type)) {
+      for (const part of await type.getTypes()) if (await holdsBuiltin(part, seen)) return true;
+      return false;
+    }
+    if (type.flags & (TypeFlags.Any | TypeFlags.Unknown | TypeFlags.NonPrimitive | TypeFlags.TypeParameter
+      | TypeFlags.IndexedAccess | TypeFlags.Conditional | TypeFlags.Substitution)) return true;
+    if (!(type.flags & TypeFlags.Object)) return false;
+    const name = (await type.getSymbol())?.name;
+    if (name === 'Object' || name === 'Function') return true;
+    if ((await checker.getSignaturesOfType(type, SignatureKind.Call)).length > 0
+      || (await checker.getSignaturesOfType(type, SignatureKind.Construct)).length > 0) return true;
+    for (const { valueType } of await checker.getIndexInfosOfType(type)) if (await holdsBuiltin(valueType, seen)) return true;
+    // `{}` holds anything.
+    return (await checker.getPropertiesOfType(type)).length === 0 && (await checker.getIndexInfosOfType(type)).length === 0;
+  }
+
+  // Whether what is read can be a built-in by its type: also by the type of the place that takes it.
+  async function readsBuiltin(access: Node): Promise<boolean> {
+    // A JavaScript file declares no types: what the compiler guesses there is nothing to rest on.
+    if (!/\.[cm]?tsx?$/.test(file.fileName)) return true;
+    let at = access;
+    while (at.parent.kind !== SyntaxKind.SourceFile && bare(at.parent) === bare(at)) {
+      at = at.parent;
+      if (at.kind === SyntaxKind.AsExpression || at.kind === SyntaxKind.TypeAssertionExpression) return true;
+    }
+    const parent = loose(at.parent);
+    const taker = parent.kind === SyntaxKind.VariableDeclaration && parent.initializer === at ? parent.name
+      : parent.kind === SyntaxKind.BinaryExpression && (at.parent as BinaryExpression).right === at
+        && assigns((at.parent as BinaryExpression).operatorToken.kind) ? (at.parent as BinaryExpression).left : undefined;
+    for (const node of taker ? [access, taker] : [access]) {
+      const type = await checker.getTypeAtLocation(node);
+      // Nothing but `undefined`, `null` or `never` is what the compiler says where it has no type.
+      if (!type || type.flags & (TypeFlags.Undefined | TypeFlags.Null | TypeFlags.Never) || await holdsBuiltin(type)) return true;
+    }
+    return false;
   }
 
   // Whether the object is an array or a Map that this file makes: what it gives under any key is no built-in that
@@ -290,7 +305,7 @@ export async function reachedThroughKeys(
     if (due()) await turn();
     count();
     const { expression, argumentExpression } = node as ElementAccessExpression;
-    if (await followed(argumentExpression) || await made(expression, new Set())) continue;
+    if (await followed(argumentExpression) || await made(expression, new Set()) || !await readsBuiltin(node)) continue;
     // The compiler's own helpers copy members under keys that they are given.
     if (inEmittedHelper(node, file) || target(wrapped(node))) continue;
     open.push(node);
@@ -316,6 +331,9 @@ export async function reachedThroughKeys(
     // What the descriptor holds is not followed: with such a key it counts as written.
     if (!call.arguments?.[1] || !await followed(call.arguments[1])) return node.parent;
   }
+
+  // No key of an object gives `Math`: a value that only goes somewhere cannot bring it there.
+  const escaped = (node: Node) => (searched === 'Math' ? undefined : node);
 
   // A constructor or prototype that is read by name out of a pattern is refused as a read of it.
   const taken = new Set<number>();
@@ -360,8 +378,8 @@ export async function reachedThroughKeys(
           // A variable that had the value is given another.
           if (value === left || ARITHMETIC_ASSIGN.has(kind) || kind === SyntaxKind.PlusEqualsToken) continue;
           if (value === right) {
-            const escaped = follow(bare(left));
-            if (escaped) return escaped;
+            const to = follow(bare(left));
+            if (to && escaped(to)) return to;
             todo.push(value.parent);
           }
         } else if (EITHER.has(kind)) todo.push(value.parent);
@@ -373,8 +391,8 @@ export async function reachedThroughKeys(
       case SyntaxKind.VariableDeclaration: {
         if (parent.initializer !== value) continue;
         const statement = loose(value.parent.parent.parent);
-        if (statement.modifiers?.some(({ kind }) => kind === SyntaxKind.ExportKeyword)) return value.parent;
-        if (follow(parent.name!)) return value.parent;
+        if (statement.modifiers?.some(({ kind }) => kind === SyntaxKind.ExportKeyword) && escaped(value.parent)) return value.parent;
+        if (follow(parent.name!) && escaped(value.parent)) return value.parent;
         continue;
       }
       case SyntaxKind.CallExpression:

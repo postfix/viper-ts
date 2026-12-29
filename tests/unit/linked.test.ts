@@ -73,7 +73,9 @@ for (const [name, file, text] of [
   ["a module that is not named by a literal", "test/a.cjs", "const which = '../src/b.js';\nrequire(which).twice = () => 0n;\n"],
 ] as const) {
   test(`an import is replaced through ${name}: its callers are refused, and the place is named`, LIMIT, async (t) => {
-    const { found, output } = await judged(project(t, { "src/b.ts": B, "src/f.ts": CALLER, [file]: text }, CALLED));
+    // `import =` gives the namespace of the module, which cannot be written where it is surely an ES module.
+    const format: Record<string, string> = name === "import = require()" ? { "package.json": '{"type":"commonjs"}' } : {};
+    const { found, output } = await judged(project(t, { "src/b.ts": B, "src/f.ts": CALLER, [file]: text, ...format }, CALLED));
     const line = text.split("\n").findIndex((one) => /=\s*\(\)|assign|Reflect/.test(one)) + 1;
     assert.deepEqual(found.map(([symbol, code]) => [symbol, code]),
       [["twice", null], ["f", "UNSUPPORTED_CALL"], ["g", null]], JSON.stringify(output));

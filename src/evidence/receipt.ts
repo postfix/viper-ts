@@ -375,7 +375,7 @@ function parameterAssumptions(
 // What the closure of a target, the target with the functions that it calls, adds to its assumptions
 // (M4 design "Assumptions"). `loops` names each loop by file and line, and `more` counts those not named.
 // Design "A changed Math": what the search of the project leaves open.
-const INTRINSIC_MATH = "`Math` and the functions that the target takes from it are those of ECMAScript whenever the target runs. If other code replaces one of them, the proof does not hold. The TypeScript and JavaScript source files that the compiler loads for the project, and every other such file of the project folder, without those in `node_modules`, were searched for uses of `Math` and of the global object by name or by type. Not searched: packages, code made from text (`eval`, `Function`), values of type `any` or `unknown`, the global object where its type does not say so, such as `this` in a function or the target of an event, and the program that loads the project.";
+const INTRINSIC_MATH = "`Math` and the functions that the target takes from it are those of ECMAScript whenever the target runs. If other code replaces one of them, the proof does not hold. The TypeScript and JavaScript source files that the compiler loads for the project, and every other such file of the project folder, without those in `node_modules`, were searched for uses of `Math` and of the global object by name or by type. Not searched: packages, values of type `any` or `unknown`, the global object where its type does not say so, such as `this` in a function or the target of an event, and the program that loads the project.";
 // The same for `Number`, whose constructor can be reached without its name.
 const INTRINSIC_NUMBER = INTRINSIC_MATH.replaceAll("`Math`", "`Number`")
   .replace("values of type `any` or `unknown`", "values of type `any` or `unknown`, through which the constructor can be reached, a property read by a computed key");
@@ -474,9 +474,11 @@ function closureAssumptions({ loops, more = 0, imports, constants, called, math,
   if (math || number || object || constants || called || replaced) {
     own("search.not-searched", "the files in searchedFiles are those that were read. Not searched: folders named node_modules " +
       "and .git, files outside the project folder, links, declaration files, " +
-      "files of other kinds (such as .html), code made from text, and code that the program loading the project brings in" + (replaced ? ". For what the target takes from another file, " +
-      "only writes of a member of what require() gives are looked for: not a module that is passed to code which writes to it, " +
-      "a write to a member of a member, or a require() of the compiled file" : ""));
+      "files of other kinds (such as .html), and code that the program loading the project brings in. No command line flag and no " +
+      "NODE_OPTIONS loads or changes code before the program runs");
+    own("declared-types", "at run time every value has its declared type, where nothing one step from it in the searched files " +
+      "shows otherwise: the parameters of the target, and every value that becomes a computed key or is read from an object. " +
+      "A cast, any or unknown further away, and a caller outside the searched files, can give another value");
   }
   if (math) own("intrinsic.math", INTRINSIC_MATH);
   if (number) own("intrinsic.number", INTRINSIC_NUMBER);

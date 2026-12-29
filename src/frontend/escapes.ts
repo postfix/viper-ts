@@ -6,12 +6,21 @@ import {
   SyntaxKind, type BinaryExpression, type CallExpression, type Identifier, type Node, type SourceFile,
 } from "typescript/ast";
 import type { Checker } from "typescript/async";
-import { setImmediate as turn } from "node:timers/promises";
 import { helpersOf } from "./helpers.ts";
-import { count, due } from "./math.ts";
-import { assigns, bare, codeFromText, CONSUMING, EITHER, loose, target, wrapped } from "./reached.ts";
+import { count, due, turn } from "./math.ts";
+import { assigns, bare, CONSUMING, EITHER, loose, target, wrapped } from "./reached.ts";
 
-export interface ModuleEscape { node: Node; specifier: string | undefined }
+export interface ModuleEscape {
+  node: Node;
+  specifier: string | undefined;
+  // The module goes somewhere, or a member of the module object itself is written: a namespace object of an ES
+  // module takes neither.
+  away?: boolean;
+  // It is a namespace object, which `import * as` or `import()` gives.
+  namespace?: boolean;
+  // It is what a default import gives.
+  byDefault?: boolean;
+}
 
 const WRITING = new Set(["assign", "defineProperty", "defineProperties", "set", "deleteProperty", "setPrototypeOf"]);
 // The helpers that give the module that they are given, as an object of its own with the same members.
@@ -21,8 +30,10 @@ const literal = (node: Node | undefined) => node !== undefined
   && (node.kind === SyntaxKind.StringLiteral || node.kind === SyntaxKind.NoSubstitutionTemplateLiteral);
 const textOf = (node: Node | undefined) => (literal(node) ? loose(node!).text : undefined);
 
-export async function moduleEscapes(checker: Checker, file: SourceFile): Promise<ModuleEscape[]> {
-  if (!/require|import|eval|Function|constructor/i.test(file.text)) return [];
+// `namespaces`: the names under which a file exports a whole module, so that the member of that name is one.
+export async function moduleEscapes(checker: Checker, file: SourceFile, namespaces: ReadonlySet<string>): Promise<ModuleEscape[]> {
+  // An identifier can be spelled with escapes.
+  if (!/require|import|\\u/i.test(file.text)) return [];
   const nodes: Node[] = [];
   const todo: Node[] = [file];
   for (let node = todo.pop(); node; node = todo.pop()) {
@@ -55,15 +66,16 @@ export async function moduleEscapes(checker: Checker, file: SourceFile): Promise
 
   const found: ModuleEscape[] = [];
   // Module values that are still to be followed.
-  const values: { node: Node; specifier: string | undefined }[] = [];
+  type Kind = Pick<ModuleEscape, "namespace" | "byDefault">;
+  const values: ({ node: Node; specifier: string | undefined } & Kind)[] = [];
   const followed = new Set<number>();
-  const hold = (name: Node, specifier: string | undefined) => {
+  const hold = (name: Node, specifier: string | undefined, kind: Kind = {}) => {
     const id = symbolOf.get(name);
     if (id !== undefined) {
       if (followed.has(id)) return;
       followed.add(id);
     }
-    for (const use of usesOf(name)) values.push({ node: use, specifier });
+    for (const use of usesOf(name)) values.push({ node: use, specifier, ...kind });
   };
 
   // Names that load modules: `require`, and what `createRequire` gives.
@@ -122,21 +134,21 @@ export async function moduleEscapes(checker: Checker, file: SourceFile): Promise
   for (const node of nodes) {
     if (due()) await turn();
     count();
-    // It can load and write any module.
-    if (codeFromText(node)) found.push({ node, specifier: undefined });
     if (node.kind === SyntaxKind.CallExpression && (node as CallExpression).expression.kind === SyntaxKind.ImportKeyword) {
       // A promise of the module: only `await` gives the module to what can be followed.
       const call = wrapped(node);
       const parent = loose(call.parent);
       const specifier = textOf((node as CallExpression).arguments[0]);
-      if (parent.kind === SyntaxKind.AwaitExpression) values.push({ node: call.parent, specifier });
-      else if (parent.kind !== SyntaxKind.ExpressionStatement && parent.kind !== SyntaxKind.VoidExpression) found.push({ node, specifier });
+      if (parent.kind === SyntaxKind.AwaitExpression) values.push({ node: call.parent, specifier, namespace: true });
+      else if (parent.kind !== SyntaxKind.ExpressionStatement && parent.kind !== SyntaxKind.VoidExpression) {
+        found.push({ node, specifier, away: true, namespace: true });
+      }
     } else if (node.kind === SyntaxKind.ImportEqualsDeclaration) {
       const { name, moduleReference } = node as unknown as { name: Node; moduleReference: { expression?: Node } };
       if (moduleReference.expression) {
         if ((node as unknown as { modifiers?: readonly { kind: SyntaxKind }[] }).modifiers
           ?.some(({ kind }) => kind === SyntaxKind.ExportKeyword)) found.push({ node, specifier: textOf(moduleReference.expression) });
-        hold(name, textOf(moduleReference.expression));
+        hold(name, textOf(moduleReference.expression), { namespace: true });
       }
     } else if (node.kind === SyntaxKind.ImportDeclaration) {
       const { moduleSpecifier, importClause } = node as unknown as {
@@ -146,10 +158,13 @@ export async function moduleEscapes(checker: Checker, file: SourceFile): Promise
       if (!importClause || importClause.phaseModifier === SyntaxKind.TypeKeyword) continue;
       const specifier = textOf(moduleSpecifier);
       const { name, namedBindings } = importClause;
-      if (name) hold(name, specifier);
-      if (namedBindings?.kind === SyntaxKind.NamespaceImport) hold(namedBindings.name!, specifier);
+      if (name) hold(name, specifier, { byDefault: true });
+      if (namedBindings?.kind === SyntaxKind.NamespaceImport) hold(namedBindings.name!, specifier, { namespace: true });
       for (const element of namedBindings?.elements ?? []) {
-        if (!element.isTypeOnly && (element.propertyName as Identifier | undefined)?.text === "default") hold(element.name, specifier);
+        const imported = ((element.propertyName ?? element.name) as Identifier).text;
+        if (element.isTypeOnly) continue;
+        if (imported === "default") hold(element.name, specifier, { byDefault: true });
+        else if (namespaces.has(imported)) hold(element.name, specifier, { namespace: true });
       }
     }
   }
@@ -157,10 +172,11 @@ export async function moduleEscapes(checker: Checker, file: SourceFile): Promise
   for (let value = values.pop(); value; value = values.pop()) {
     if (due()) await turn();
     count();
-    const { specifier } = value;
+    const { specifier, namespace, byDefault } = value;
+    const kind: Kind = { ...(namespace && { namespace }), ...(byDefault && { byDefault }) };
     const at = wrapped(value.node);
     const parent = loose(at.parent);
-    const escapes = () => { found.push({ node: at.parent, specifier }); };
+    const escapes = () => { found.push({ node: at.parent, specifier, away: true, ...kind }); };
     // A type names no value.
     if ((parent.kind >= SyntaxKind.FirstTypeNode && parent.kind <= SyntaxKind.LastTypeNode) || parent.kind === SyntaxKind.QualifiedName) continue;
     if ((parent.kind === SyntaxKind.PropertyAccessExpression || parent.kind === SyntaxKind.ElementAccessExpression)
@@ -180,7 +196,8 @@ export async function moduleEscapes(checker: Checker, file: SourceFile): Promise
       // The default of a module is what the module is, seen from another module format.
       const read = parent.kind === SyntaxKind.PropertyAccessExpression ? parent.name
         : bare((at.parent as unknown as { argumentExpression: Node }).argumentExpression);
-      if (loose(read!).text === "default") values.push({ node: at.parent, specifier });
+      const member_ = loose(read!).text;
+      if (member_ === "default" || (member_ !== undefined && namespaces.has(member_))) values.push({ node: at.parent, specifier, ...kind });
       // A write of a member, also of a member of a member.
       let member = wrapped(at.parent);
       for (;;) {
@@ -191,7 +208,7 @@ export async function moduleEscapes(checker: Checker, file: SourceFile): Promise
           && WRITING.has((loose(up.expression!).name as Identifier).text);
         if (target(member) || given || up.kind === SyntaxKind.DeleteExpression
           || (operator === SyntaxKind.PlusPlusToken || operator === SyntaxKind.MinusMinusToken)) {
-          found.push({ node: member.parent, specifier });
+          found.push({ node: member.parent, specifier, ...kind, ...(member === wrapped(at.parent) && { away: true }) });
           break;
         }
         if ((up.kind !== SyntaxKind.PropertyAccessExpression && up.kind !== SyntaxKind.ElementAccessExpression)
@@ -206,7 +223,7 @@ export async function moduleEscapes(checker: Checker, file: SourceFile): Promise
         const statement = loose(at.parent.parent.parent);
         if (statement.modifiers?.some(({ kind }) => kind === SyntaxKind.ExportKeyword)) { escapes(); continue; }
         const name = parent.name!;
-        if (name.kind === SyntaxKind.Identifier) hold(name, specifier);
+        if (name.kind === SyntaxKind.Identifier) hold(name, specifier, kind);
         else {
           // A pattern that takes members by their names.
           const { elements } = name as unknown as { elements: readonly { dotDotDotToken?: Node; propertyName?: Node; name: Node }[] };
@@ -214,8 +231,9 @@ export async function moduleEscapes(checker: Checker, file: SourceFile): Promise
             dotDotDotToken || propertyName?.kind === SyntaxKind.ComputedPropertyName)) escapes();
           else {
             for (const element of elements) {
-              if ((element.propertyName && loose(element.propertyName).text) !== "default") continue;
-              if (element.name.kind === SyntaxKind.Identifier) hold(element.name, specifier);
+              const taken = loose(element.propertyName ?? element.name).text!;
+              if (taken !== "default" && !namespaces.has(taken)) continue;
+              if (element.name.kind === SyntaxKind.Identifier) hold(element.name, specifier, kind);
               else escapes();
             }
           }
@@ -229,18 +247,18 @@ export async function moduleEscapes(checker: Checker, file: SourceFile): Promise
       case SyntaxKind.ImportEqualsDeclaration:
         continue;
       case SyntaxKind.AwaitExpression:
-        values.push({ node: at.parent, specifier });
+        values.push({ node: at.parent, specifier, ...kind });
         continue;
       case SyntaxKind.BinaryExpression: {
-        const { left, right, operatorToken: { kind } } = at.parent as BinaryExpression;
-        if (assigns(kind)) {
+        const { left, right, operatorToken: { kind: operator } } = at.parent as BinaryExpression;
+        if (assigns(operator)) {
           // A variable that had the module is given another value.
           if (at === right) escapes();
-        } else if (EITHER.has(kind)) values.push({ node: at.parent, specifier });
+        } else if (EITHER.has(operator)) values.push({ node: at.parent, specifier, ...kind });
         continue;
       }
       case SyntaxKind.ConditionalExpression:
-        if (parent.condition !== at) values.push({ node: at.parent, specifier });
+        if (parent.condition !== at) values.push({ node: at.parent, specifier, ...kind });
         continue;
       case SyntaxKind.ForInStatement:
         continue;
@@ -251,7 +269,7 @@ export async function moduleEscapes(checker: Checker, file: SourceFile): Promise
         // The compiler's own helpers, with their exact text.
         const called = callee.kind === SyntaxKind.Identifier ? loose(callee).text! : undefined;
         if (called !== undefined && helpers.has(called)) {
-          if (SAME_MODULE.has(called)) values.push({ node: at.parent, specifier });
+          if (SAME_MODULE.has(called)) values.push({ node: at.parent, specifier, ...kind });
           if (SAME_MODULE.has(called) || called === "__exportStar") continue;
         }
         escapes();

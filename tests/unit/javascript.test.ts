@@ -96,6 +96,8 @@ for (const [name, options] of [
     assert.match(output_, /\(this && this\.__\w+\) \|\|/);
     const files: Record<string, string> = {};
     output_.split('"use strict";').slice(1).forEach((text, i) => { files[`dist/out${i}.js`] = `"use strict";${text}`; });
+    // What the first file loads.
+    files["dist/b.js"] = "exports.default = 1;\n";
     const { output } = await judged(t, files);
     assert.equal(output.status, "PROVED", JSON.stringify(output));
   });

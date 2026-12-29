@@ -1,5 +1,5 @@
 import { setImmediate } from 'node:timers/promises';
-import { reachedThroughKeys } from './reached.ts';
+import { isCast, reachedThroughKeys } from './reached.ts';
 // `Math` (doc/viper-ts-m5-rest-design.md, "Math"): the accepted functions and constants, which `Math` the name
 // means, and the search of the project for code that changes it.
 import { createScanner } from 'typescript/ast/scanner';
@@ -255,6 +255,38 @@ function directRead(node: Node): PropertyAccessExpression | undefined {
   return written(access) ? undefined : access;
 }
 
+// Whether the value is taken apart by a pattern that names members of it.
+function takesMembers(value: Node, members: ReadonlySet<string>): boolean {
+  const node = unwrapped(value);
+  const declaration = node.parent as unknown as { kind: SyntaxKind; initializer?: Node; name?: Node };
+  if (declaration.kind !== SyntaxKind.VariableDeclaration || declaration.initializer !== node
+    || declaration.name!.kind !== SyntaxKind.ObjectBindingPattern) return false;
+  const { elements } = declaration.name as unknown as { elements: readonly BindingElement[] };
+  return elements.every(({ dotDotDotToken, propertyName, name }) => {
+    const key = (propertyName ?? name) as Node;
+    return !dotDotDotToken && key.kind === SyntaxKind.Identifier && members.has((key as Identifier).text);
+  });
+}
+
+// Whether the value is called by a key that its declared type keeps among the members.
+async function callsMember(checker: Checker, value: Node, members: ReadonlySet<string>): Promise<boolean> {
+  const node = unwrapped(value);
+  const access = node.parent as ElementAccessExpression;
+  if (access.kind !== SyntaxKind.ElementAccessExpression || access.expression !== node) return false;
+  const caller = unwrapped(access).parent as unknown as { kind: SyntaxKind; expression?: Node };
+  if (caller.kind !== SyntaxKind.CallExpression || caller.expression !== unwrapped(access)
+    || isCast(access.argumentExpression)) return false;
+  const named = async (type: Type): Promise<boolean> => {
+    if (type.isUnionType()) {
+      for (const part of await type.getTypes()) if (!await named(part)) return false;
+      return true;
+    }
+    return !!(type.flags & TypeFlags.StringLiteral) && members.has(String((type as unknown as { value: string }).value));
+  };
+  const type = await checker.getTypeAtLocation(access.argumentExpression);
+  return !!type && named(type);
+}
+
 // The expressions whose type can be that of the global object.
 const VALUES = new Set([
   SyntaxKind.Identifier, SyntaxKind.ThisKeyword, SyntaxKind.PropertyAccessExpression, SyntaxKind.ElementAccessExpression,
@@ -459,6 +491,8 @@ async function writtenByCompiler(options: CompilerOptions, searched: Intrinsic, 
 }
 
 export interface Search {
+  /** The parameters that a call in a searched file gives a value of another type. */
+  lied: () => Promise<(parameter: Node) => boolean>;
   options: CompilerOptions;
   checker: Checker;
   isLibrary: IsLibrary;
@@ -555,7 +589,7 @@ export async function mathChangeIn(search: Search, file: SourceFile): Promise<No
 
   const unnamed = await writtenByCompiler(options, searched, file, nodes);
   if (unnamed) return unnamed;
-  const computed = await reachedThroughKeys(checker, file, nodes, searched, MEMBERS_OF[searched]);
+  const computed = await reachedThroughKeys(checker, file, nodes, searched, MEMBERS_OF[searched], search.lied);
   if (computed) return computed;
 
   // A declaration of the project itself, which the JavaScript has: not one of a library or of a package, and one
@@ -762,6 +796,10 @@ export async function mathChangeIn(search: Search, file: SourceFile): Promise<No
       const caller = unwrapped(node).parent as unknown as { kind: SyntaxKind; expression?: Node };
       if (searched === 'Number' && caller.expression === unwrapped(node)
         && (caller.kind === SyntaxKind.CallExpression || caller.kind === SyntaxKind.NewExpression)) continue;
+      // `const { floor, ceil } = Math` reads members by their names.
+      if (takesMembers(node, MEMBERS_OF[searched])) continue;
+      // `Math[which](a, b)`: no function of `Math` or `Number` changes it. One of `Object` can.
+      if (searched !== 'Object' && await callsMember(checker, node, MEMBERS_OF[searched])) continue;
       // The global as a value: only the object of a direct read or call of a member that the library declares.
       const access = isValue(node) && parent.kind !== SyntaxKind.ShorthandPropertyAssignment ? directRead(node) : undefined;
       if (!access || !MEMBERS_OF[searched].has((access.name as Identifier).text)) return node;

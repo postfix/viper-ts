@@ -112,7 +112,6 @@ const CHANGES: Record<string, string> = {
   'an export of Math': '// @ts-ignore\nexport { Math as other };',
   'a cast of Math': '(Math as any).abs = 1;',
   'a non-null Math': 'Math!.abs(1);',
-  'an element of Math': 'Math["abs"](1);',
   'a member that Math does not declare': 'Math.valueOf();',
   'a property of an unknown value': 'declare const x: any; x.Math.abs = 1;',
   'a binding key': 'declare const o: any; const { Math: M } = o; export { M };',
@@ -215,6 +214,7 @@ const CHANGES: Record<string, string> = {
 };
 
 const UNCHANGED: Record<string, string> = {
+  'a call of an element of Math': 'Math["abs"](1);',
   'calls and constants': 'export const a = Math.abs(-1) + Math.PI + (Math.random)();',
   'a function of Math as a value': 'export const f = Math.abs; export const list = [Math.PI];',
   'a read of a property of the window': 'export const a = window.innerWidth + globalThis.document.title.length;',

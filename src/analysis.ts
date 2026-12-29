@@ -952,7 +952,7 @@ async function checkTargetSource(run: TargetRun): Promise<Ended | Checked> {
     const change = await project.analyze(() => found.importWrite([...imported]));
     if (change) {
       const message = change.blocked !== undefined ? `what is imported may be replaced, as ${change.blocked}`
-        : `${change.file}:${change.line} can replace what is imported, through require()`;
+        : `${change.file}:${change.line} can replace what is imported`;
       return { ended: rejected(target, "UNSUPPORTED_CALL", [{ message, span: null }]) };
     }
   }
