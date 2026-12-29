@@ -104,6 +104,9 @@ async function repeats(s: ReturnType<typeof setup>, expected: object, options: P
 
 const mismatch = (item: string, target: number | null = null) => ({ result: "mismatch", differences: [{ target, item }] });
 const undecided = (item: string, target: number | null = null) => ({ result: "undecided", differences: [{ target, item }] });
+// A bundle that another computer or another build made is not repeated, and the output says why.
+const otherTools = { ...undecided("toolchain"), message: "the bundle was made with other tools than this computer has: " +
+  "nothing was repeated, so its results are neither confirmed nor refuted here. Repeat it with the build that made it, or verify the source again." };
 // A run that ended before any proof: the output says so and names its reason.
 const nothing = (reasonCode: string) => ({
   ...mismatch("bundle"), message: `the run of this bundle ended before any proof, with ${reasonCode}, so there is nothing to repeat`,
@@ -186,6 +189,8 @@ test("a proof repeats, and each edit of its bundle is noticed", LIMIT, async (t)
     r.targets[0].claim.inputDomain[0].type = "boolean";
     r.targets[0].claim.features = [...new Set([...r.targets[0].claim.features, "scalar.bool"])].sort();
     r.targets[0].nonVacuity.witness = [{ type: "boolean", value: true }];
+    // The inputs that the clauses were answered with have to be of the domain too, or the bundle is not read.
+    for (const answer of r.targets[0].clauseAnswers ?? []) if (answer.witness) answer.witness.input = [{ type: "boolean", value: true }];
   };
   const otherContracts = (folder: string, follow: boolean) => {
     const contracts = read("contracts.json") + "\n";
@@ -216,8 +221,8 @@ test("a proof repeats, and each edit of its bundle is noticed", LIMIT, async (t)
     ["a witness of another type, not in the resolved contract", (folder) => edit(folder, anotherType, {}, true, false), corrupt],
     // A recorded witness over 128 KiB is none that verify writes.
     ["a witness too long to read", (folder) => edit(folder, (r) => { r.targets[0].nonVacuity.witness[0].value = "1".repeat(400_000); }), corrupt],
-    ["a changed tool hash", (folder) => edit(folder, (r) => { r.toolchain.z3.sha256 = "0".repeat(64); }), undecided("toolchain")],
-    ["another replay image", (folder) => edit(folder, (r) => { r.toolchain.replayImage = `docker.io/library/node@sha256:${"0".repeat(64)}`; }), undecided("toolchain")],
+    ["a changed tool hash", (folder) => edit(folder, (r) => { r.toolchain.z3.sha256 = "0".repeat(64); }), otherTools],
+    ["another replay image", (folder) => edit(folder, (r) => { r.toolchain.replayImage = `docker.io/library/node@sha256:${"0".repeat(64)}`; }), otherTools],
     ["a path that leaves the bundle", (folder) => edit(folder, (r) => { r.artifacts[0].relativePath = "../escape"; }), corrupt],
     ["a project folder outside source/", (folder) => edit(folder, (r) => { r.inputs.projectPath = "../escape"; }), corrupt],
     ["a project file outside the project", (folder) => edit(folder, (r) => { r.inputs.projectFile = "../x.json"; }), corrupt],
@@ -324,7 +329,7 @@ test("a proof on number repeats; an edited witness, a removed option and another
       r.targets[0].backend.options = r.targets[0].backend.options.filter((option: string) => option !== RELEVANCY);
     }, mismatch("receipt", 0)],
     // The profile m1 reads as a bundle, and the version of the tool is another one.
-    ["another version of the tool", (r) => { r.targets[0].claim.profile = "m1"; r.toolchain.frontend = "0.1.0"; }, undecided("toolchain")],
+    ["another version of the tool", (r) => { r.targets[0].claim.profile = "m1"; r.toolchain.frontend = "0.1.0"; }, otherTools],
   ];
   for (const [name, change, expected] of cases) {
     rmSync(s.at("out"), { recursive: true });
