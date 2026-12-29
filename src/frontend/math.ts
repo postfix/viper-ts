@@ -598,9 +598,9 @@ async function writtenThroughKeys(
   let escape: Node | undefined;
   const open: Node[] = [];
   for (const node of nodes) {
-    if (due()) await turn();
-    count();
     if (node.kind === SyntaxKind.ElementAccessExpression) {
+      if (due()) await turn();
+      count();
       if (await harmless((node as ElementAccessExpression).argumentExpression)) continue;
       // The compiler's own helpers copy members under keys that they are given. What has their form is not judged.
       if (inEmittedHelper(node)) escape ??= node;
