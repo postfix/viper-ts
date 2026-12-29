@@ -1113,7 +1113,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
   }
   // Before the snapshot shortens a path for a message.
   snapshot.written = (path) => unrooted(snapshot.root, library, path, true);
-  // A configuration that only the compiler process sees: it loads the JavaScript that the project does not.
+  // A configuration that only the compiler process sees: it loads the source files that the project does not.
   const searchConfig = { path: join(snapshot.root, "tsconfig.viper-ts-search.json"), text: "" };
   const virtual = (path: string) => searchConfig.text !== "" && resolve(path) === searchConfig.path;
   const api = new API({
@@ -1358,8 +1358,8 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
   }
 
   // The sources that the search for a replaced built-in reads: every TypeScript and JavaScript source file of
-  // every program of the run that is no declaration file and is in no package, and every other JavaScript file of
-  // the project folder. Found once. `blocked` names what cannot be searched.
+  // every program of the run that is no declaration file and is in no package, and every other such file of the
+  // project folder. Found once. `blocked` names what cannot be searched.
   interface Searched { sources: Map<string, { own: Project; source: SourceFile | undefined }>; projects: Project[]; blocked?: string }
   let searchable: Promise<Searched> | undefined;
   async function searchedSources(): Promise<Searched> {
@@ -1371,9 +1371,10 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
         sources.set(name, { own, source: snapshot.own(() => readable(name)) ? await own.program.getSourceFile(name) : undefined });
       }
     }
-    const javascript = snapshot.javascriptFiles();
-    if (javascript === undefined) return { sources, projects, blocked: "the JavaScript files of the project folder cannot all be listed" };
-    const unloaded = javascript.filter((name) => !sources.has(name));
+    const all = snapshot.sourceFiles();
+    if (all === undefined) return { sources, projects, blocked: "the source files of the project folder cannot all be listed" };
+    const unloaded = all.filter((name) => !sources.has(name));
+    if (!snapshot.fits(unloaded)) return { sources, projects, blocked: "the source files of the project folder are too large to search" };
     // A text that would crash the compiler is not given to it, and one that cannot be read cannot be searched.
     const given = unloaded.filter((name) => snapshot.own(() => files.readFile(name) !== undefined && readable(name)));
     for (const name of unloaded) if (!given.includes(name)) sources.set(name, { own: projects[0]!, source: undefined });

@@ -375,7 +375,7 @@ function parameterAssumptions(
 // What the closure of a target, the target with the functions that it calls, adds to its assumptions
 // (M4 design "Assumptions"). `loops` names each loop by file and line, and `more` counts those not named.
 // Design "A changed Math": what the search of the project leaves open.
-const INTRINSIC_MATH = "`Math` and the functions that the target takes from it are those of ECMAScript whenever the target runs. If other code replaces one of them, the proof does not hold. The TypeScript and JavaScript source files that the compiler loads for the project, and every other JavaScript file of the project folder, without those in `node_modules`, were searched for uses of `Math` and of the global object by name or by type. Not searched: packages, TypeScript files that the compiler does not load, code made from text (`eval`, `Function`), values of type `any` or `unknown`, the global object where its type does not say so, such as `this` in a function or the target of an event, and the program that loads the project.";
+const INTRINSIC_MATH = "`Math` and the functions that the target takes from it are those of ECMAScript whenever the target runs. If other code replaces one of them, the proof does not hold. The TypeScript and JavaScript source files that the compiler loads for the project, and every other such file of the project folder, without those in `node_modules`, were searched for uses of `Math` and of the global object by name or by type. Not searched: packages, code made from text (`eval`, `Function`), values of type `any` or `unknown`, the global object where its type does not say so, such as `this` in a function or the target of an event, and the program that loads the project.";
 // The same for `Number`, whose constructor can be reached without its name.
 const INTRINSIC_NUMBER = INTRINSIC_MATH.replaceAll("`Math`", "`Number`")
   .replace("values of type `any` or `unknown`", "values of type `any` or `unknown`, through which the constructor can be reached, a property read by a computed key");
@@ -470,7 +470,7 @@ function closureAssumptions({ loops, more = 0, imports, constants, called, math,
   }
   if (math || number || object || constants || called) {
     own("search.not-searched", "the files in searchedFiles are those that were read. Not searched: folders named node_modules " +
-      "and .git, files outside the project folder, links, declaration files, TypeScript files that the compiler does not load, " +
+      "and .git, files outside the project folder, links, declaration files, " +
       "files of other kinds (such as .html), code made from text, and code that the program loading the project brings in");
   }
   if (math) own("intrinsic.math", INTRINSIC_MATH);

@@ -15,8 +15,10 @@ export interface SourcePosition { file: string; startByte: number; endByte: numb
 // Design limit "Source files in the snapshot". The compiler's library files are not source files.
 const MAX_SOURCE_BYTES = 64 * 1024 * 1024;
 
-// The most JavaScript files, and the most entries of folders, that a search of the project walks.
-const MAX_JAVASCRIPT_FILES = 5_000;
+// The most source files, and the most entries of folders, that a search of the project walks.
+const MAX_SEARCHED_FILES = 5_000;
+const SEARCHED = /\.(?:[cm]?[jt]s|[jt]sx)$/;
+const DECLARATION = /\.d(\.[^./]+)?\.[cm]?ts$/;
 const MAX_WALKED = 500_000;
 
 // Design limit "Paths that were not read, kept for one run".
@@ -216,10 +218,19 @@ export class SourceSnapshot {
     return out;
   }
 
-  // The JavaScript files of the project folder, also those that the compiler does not load. Folders named
+  // Whether the files that are not yet read fit under the limit of source files, so that a search can refuse
+  // its targets instead of reading them and ending the run.
+  fits(paths: readonly string[]): boolean {
+    let bytes = this.#sourceBytes;
+    for (const path of paths) if (!this.#files.has(path)) bytes += this.#lookup(path, false)?.size ?? 0;
+    return bytes <= MAX_SOURCE_BYTES;
+  }
+
+  // The JavaScript and TypeScript source files of the project folder, also those that the compiler does not
+  // load, without declaration files. Folders named
   // node_modules and .git are left out, and links are not followed. Undefined when a folder cannot be listed
   // or there are too many. The walk is not recorded: what a caller reads of it is.
-  javascriptFiles(): string[] | undefined {
+  sourceFiles(): string[] | undefined {
     const source = this.#from(this.root);
     const found: string[] = [];
     const folders = [this.root];
@@ -232,7 +243,7 @@ export class SourceSnapshot {
           if (name === 'node_modules' || name === '.git' || source.isLink(path)) continue;
           const stats = source.stat(path, path);
           if (stats?.directory) folders.push(path);
-          else if (stats && /\.(?:[cm]?js|jsx)$/.test(name) && found.push(path) > MAX_JAVASCRIPT_FILES) return undefined;
+          else if (stats && SEARCHED.test(name) && !DECLARATION.test(name) && found.push(path) > MAX_SEARCHED_FILES) return undefined;
         }
       }
     } catch {

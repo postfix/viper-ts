@@ -475,6 +475,35 @@ const answered = new WeakMap<Search, {
   isMathType: (type: Type) => Promise<boolean>;
 }>();
 // What gives `this` a value of its own.
+// The helpers that the compiler writes at the top of a CommonJS file, each as
+// `var NAME = (this && this.NAME) || ...`.
+const EMITTED_HELPERS = new Set([
+  '__addDisposableResource', '__assign', '__asyncDelegator', '__asyncGenerator', '__asyncValues', '__await', '__awaiter',
+  '__classPrivateFieldGet', '__classPrivateFieldIn', '__classPrivateFieldSet', '__createBinding', '__decorate', '__disposeResources',
+  '__esDecorate', '__exportStar', '__extends', '__generator', '__importDefault', '__importStar', '__makeTemplateObject', '__metadata',
+  '__param', '__propKey', '__read', '__rest', '__rewriteRelativeImportExtension', '__runInitializers', '__setFunctionName',
+  '__setModuleDefault', '__spread', '__spreadArray', '__values',
+]);
+
+// Whether `this` is one of the two in such a line, which only reads the helper of that name.
+function readsEmittedHelper(node: Node): boolean {
+  const named = (access: Node): string | undefined => {
+    if (access.kind !== SyntaxKind.PropertyAccessExpression) return undefined;
+    const { expression, name } = access as PropertyAccessExpression;
+    return expression.kind === SyntaxKind.ThisKeyword && name.kind === SyntaxKind.Identifier ? (name as Identifier).text : undefined;
+  };
+  const both = (named(node.parent) === undefined ? node.parent : node.parent.parent) as BinaryExpression;
+  if (both.kind !== SyntaxKind.BinaryExpression || both.operatorToken.kind !== SyntaxKind.AmpersandAmpersandToken
+    || both.left.kind !== SyntaxKind.ThisKeyword) return false;
+  const helper = named(both.right);
+  const brackets = both.parent;
+  const either = brackets.parent as BinaryExpression;
+  if (helper === undefined || !EMITTED_HELPERS.has(helper) || brackets.kind !== SyntaxKind.ParenthesizedExpression
+    || either.kind !== SyntaxKind.BinaryExpression || either.operatorToken.kind !== SyntaxKind.BarBarToken || either.left !== brackets) return false;
+  const declaration = either.parent as unknown as { kind: SyntaxKind; name?: Node };
+  return declaration.kind === SyntaxKind.VariableDeclaration && (declaration.name as Identifier).text === helper;
+}
+
 const OWN_THIS = new Set([
   SyntaxKind.FunctionDeclaration, SyntaxKind.FunctionExpression, SyntaxKind.ClassDeclaration, SyntaxKind.ClassExpression,
   SyntaxKind.MethodDeclaration, SyntaxKind.Constructor, SyntaxKind.GetAccessor, SyntaxKind.SetAccessor,
@@ -683,6 +712,7 @@ export async function mathChangeIn(search: Search, file: SourceFile): Promise<No
   for (const node of nodes) {
     if (due()) await turn();
     count();
+    if (node.kind === SyntaxKind.ThisKeyword && readsEmittedHelper(node)) continue;
     // A value that has the type of the global object, whatever its name is.
     if (isValue(node) && await holdsGlobal(node) && !staysInside(node, searched)) return node;
     if (node.kind === SyntaxKind.ThisKeyword && script && topThis(node) && !staysInside(node, searched)) return node;

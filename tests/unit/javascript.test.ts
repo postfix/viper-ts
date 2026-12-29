@@ -1,6 +1,11 @@
 // The searches that a proof relies on cover the JavaScript of the project, loaded by the compiler or not.
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, test } from "node:test";
 import { reproduce } from "../../src/reproduce.ts";
 import { run, setup, standIn, type Target } from "./helpers/run.ts";
@@ -52,6 +57,96 @@ test("harmless JavaScript does not refuse the proof, and the claim has each sear
     { path: "src/helper.js", sha256: hash(files["src/helper.js"]) },
   ]);
   assert.match(claim!.assumptions.find((one) => one.id === "search.not-searched")!.text, /node_modules/);
+});
+
+// The JavaScript that the pinned compiler writes as CommonJS for a source that needs many of its helpers.
+function compiled(source: string, options: object): string {
+  const folder = mkdtempSync(join(tmpdir(), "viper-ts-emit-"));
+  try {
+    mkdirSync(join(folder, "src"));
+    writeFileSync(join(folder, "src/a.ts"), source);
+    writeFileSync(join(folder, "src/b.ts"), "export default 1;\nexport const two = 2;\n");
+    writeFileSync(join(folder, "tsconfig.json"), JSON.stringify({ compilerOptions: { module: "commonjs", outDir: "out", rootDir: "src", ...options }, include: ["src"] }));
+    const tsc = fileURLToPath(new URL("../../node_modules/typescript/bin/tsc", import.meta.url));
+    spawnSync(process.execPath, [tsc, "-p", folder], { encoding: "utf8" });
+    return readdirSync(join(folder, "out")).sort().map((name) => readFileSync(join(folder, "out", name), "utf8")).join("\n");
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+}
+
+const NEEDS_HELPERS = `import one from "./b";
+import * as all from "./b";
+export * from "./b";
+function seen(..._: any[]): any {}
+@seen
+export class C extends Array<number> {
+  #n = 1;
+  @seen m(@seen x: number) { const { a, ...rest } = { a: x, b: this.#n }; return [rest, ...[one, all.two]]; }
+}
+export const later = async () => { await null; return { ...all }; };
+`;
+
+for (const [name, options] of [
+  ["ES5 helpers", { target: "es2015", experimentalDecorators: true, emitDecoratorMetadata: true, esModuleInterop: true }],
+  ["standard decorators", { target: "es2022", esModuleInterop: true }],
+] as const) {
+  test(`compiler output with ${name} in a build folder does not refuse the proof`, LIMIT, async (t) => {
+    const output_ = compiled(NEEDS_HELPERS, options);
+    assert.match(output_, /\(this && this\.__\w+\) \|\|/);
+    const files: Record<string, string> = {};
+    output_.split('"use strict";').slice(1).forEach((text, i) => { files[`dist/out${i}.js`] = `"use strict";${text}`; });
+    const { output } = await judged(t, files);
+    assert.equal(output.status, "PROVED", JSON.stringify(output));
+  });
+}
+
+test("a file that only looks like compiler output is refused", LIMIT, async (t) => {
+  const helper = "var __importDefault = (this && this.__importDefault) || function (mod) { return mod; };\n";
+  for (const [body, at] of [
+    ["Math.max = () => 0;\n", "dist/x.js:2"],
+    ["this.Math.max = () => 0;\n", "dist/x.js:2"],
+    ["this.__importDefault.Math = 1; (this && this.__importDefault).max = () => 0;\n", "dist/x.js:2"],
+    ["var g = (this && this.__importDefault) || this; g.Math.max = () => 0;\n", "dist/x.js:2"],
+    ['var __assign = (this && this["__assign"]) || {};\n', "dist/x.js:2"],
+    ["var __assign = (this && this.__rest) || {};\n", "dist/x.js:2"],
+  ] as const) {
+    const { output } = await judged(t, { "dist/x.js": helper + body });
+    assert.equal(output.targets[0]!.diagnostics?.[0]?.message, `Math may be changed at ${at}`, body);
+  }
+});
+
+test("Math that a TypeScript file outside include replaces is BUILTIN_MAY_CHANGE", LIMIT, async (t) => {
+  for (const file of ["scripts/polyfill.ts", "scripts/polyfill.mts", "scripts/polyfill.cts", "web/polyfill.tsx"]) {
+    const { output } = await judged(t, { [file]: REPLACED, "types/x.d.ts": "declare const y: number;\n" }, { include: ["src"] });
+    assert.equal(output.targets[0]!.diagnostics?.[0]?.message, `Math may be changed at ${file}:1`, JSON.stringify(output));
+  }
+});
+
+test("a search that is too large refuses only the targets that rest on it", LIMIT, async (t) => {
+  const big = `export const s = "${"x".repeat(64 * 1024 * 1024)}";\n`;
+  const s = setup(t, {
+    files: { "package.json": JSON.stringify({ type: "module" }), "src/f.ts": MAX, "src/g.ts": "export function g(a: bigint): bigint { return a; }\n", "dist/big.js": big },
+    targets: [target, { file: "src/g.ts", symbol: "g", ensures: [] }],
+  });
+  const { output } = await run({ ...s.options, runner: standIn() });
+  assert.deepEqual(output.targets.map(({ status, reasonCode }) => [status, reasonCode]),
+    [["UNSUPPORTED", "BUILTIN_MAY_CHANGE"], ["PROVED", null]], JSON.stringify(output));
+});
+
+test("every claim that rests on a search names what was not searched, with nothing of it there", LIMIT, async (t) => {
+  const sources = {
+    "src/f.ts": "export const K = 1n;\nexport function f(a: number): number { return Math.abs(a); }\n" +
+      "export function n(a: number): boolean { return Number.isNaN(a); }\nexport function o(a: number): boolean { return Object.is(a, a); }\n" +
+      "export function k(): bigint { return K; }\n",
+  };
+  const { output, receipt } = await judged(t, sources, {}, ["f", "n", "o", "k"].map((symbol) => ({ file: "src/f.ts", symbol, ensures: [] })));
+  assert.equal(output.status, "PROVED", JSON.stringify(output));
+  for (const { target: { symbol }, claim } of receipt!.targets) {
+    const text = claim!.assumptions.find((one) => one.id === "search.not-searched")?.text ?? "";
+    for (const part of ["node_modules", "links", "outside the project folder"]) assert.ok(text.includes(part), `${symbol}: ${part}`);
+    assert.ok(claim!.searchedFiles!.length > 0, symbol);
+  }
 });
 
 test("a bundle whose search read JavaScript repeats", LIMIT, async (t) => {
