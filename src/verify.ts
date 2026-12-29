@@ -7,7 +7,8 @@ import { randomUUID } from "node:crypto";
 import { lstatSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { mkdtemp } from "node:fs/promises";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { fileURLToPath } from "node:url";
 import type { RunnerInput, RunnerRun } from "./backend/runner.ts";
 import { runDecision, statusOf } from "./decision.ts";
@@ -27,7 +28,8 @@ import type { ProjectRecord, Saved } from "./frontend/project.ts";
 import { readChecked } from "./frontend/read.ts";
 import { loadSchema, parsePlainJson } from "./json.ts";
 import { onInterrupt, type HostEnvironment } from "./process.ts";
-import { portableMessage, printStack, removeFolderOrName, shortened } from "./terminal.ts";
+import { portableMessage, printStack, removeFolderOrName, shortened, withoutHome } from "./terminal.ts";
+export { withoutHome };
 import {
   checkContainerEngine, checkPlatform, checkTools, codeDigest, folderDigest, hostConfigPath, loadHostConfig, loadLockFile,
   requireTools, toolchainUsed, type Installed, type ReplayReason, type ToolchainUsed,
@@ -142,26 +144,33 @@ export function receiptDiagnostics(
   return [...kept, { message: `${left} more diagnostics are not listed`, span: null }];
 }
 
-// What can precede or follow a folder in a message: the start of a path, the rest of a path, or what ends it
-// in a sentence. Before any other character, such as in /home/me2 or /home/me.bak, the name is that of another
-// folder; after a path character such as in /mnt/home/me, it is an interior segment.
-const NAME_START = "(?<=^|['\"`\\s:,;()\\[\\]{}<>=])";
-const NAME_END = "(?=$|[/'\"`\\s:,;()\\[\\]{}<>]|\\.(?:\\s|$))";
-
-// The last guard for what goes into the receipt, which is made to be passed on, and into the output. No message
-// names a tool by its path, but a text can still name a file: the home folder is then written as ~.
-export function withoutHome(text: string, home: string): string {
-  if (!isAbsolute(home)) return text;
-  let shortened = text;
-  // As given, and as it is when its links are followed. "/" as a home folder would replace every separator.
-  for (const folder of [home, projectRootOf(join(home, "x"))]) {
-    if (folder === undefined) continue;
-    const normalized = join(folder, ".");
-    if (!isAbsolute(normalized) || normalized.length <= 1) continue;
-    const literal = normalized.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    shortened = shortened.replace(new RegExp(NAME_START + literal + NAME_END, "g"), "~");
-  }
-  return shortened;
+/** A run of the runner with the home folder written as ~ in all that it wrote: the bundle keeps it. */
+export function runWithoutHome(run: RunnerRun, home: string): RunnerRun {
+  const text = (value: string) => withoutHome(value, home);
+  // Each string by itself: in JSON text an escape such as \n would stand before a path.
+  const strings = (_: string, value: unknown) => (typeof value === "string" ? text(value) : value);
+  const json = (value: unknown) => JSON.parse(JSON.stringify(value), strings);
+  const bytes = (given: Buffer) => {
+    const before = given.toString();
+    const after = text(before);
+    return after === before ? given : Buffer.from(after);
+  };
+  const result = (given: Buffer) => {
+    try {
+      const value: unknown = JSON.parse(given.toString());
+      const changed: unknown = json(value);
+      return isDeepStrictEqual(value, changed) ? given : Buffer.from(JSON.stringify(changed));
+    } catch {
+      return bytes(given);
+    }
+  };
+  return {
+    ...run,
+    log: bytes(run.log),
+    failure: run.failure === null ? null : text(run.failure),
+    result: run.result === null ? null : json(run.result),
+    resultBytes: run.resultBytes === null ? null : result(run.resultBytes),
+  };
 }
 
 // An error that carries a reason code is recognised by it, not by its class: the classes come with

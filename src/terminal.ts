@@ -1,4 +1,7 @@
-import { rmSync } from "node:fs";
+import { realpathSync, rmSync } from "node:fs";
+import { homedir } from "node:os";
+import { isAbsolute, join } from "node:path";
+import { pathToFileURL } from "node:url";
 
 // Project text could control the terminal: C1 controls and DEL, and what changes the direction of text.
 export const TERMINAL = /[\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
@@ -12,6 +15,40 @@ export const escaped = (text: string, pattern: RegExp) =>
 // A receipt is made to be passed on, so no message in it names an absolute folder. A text that another
 // program wrote ends before the first one: a folder name can hold spaces, so there is no safe place to go on.
 export const withoutFolders = (text: string) => text.replace(/(?<![\w.~-])\/(?=[^\s/"'])[\s\S]*/, "<path>");
+
+// The folder behind the links of `folder`, or `folder` itself where there is none to be found.
+function followed(folder: string): string {
+  try {
+    return realpathSync.native(folder);
+  } catch {
+    return folder;
+  }
+}
+
+// What is part of a path. A folder starts where none of this stands before it, or only slashes, as in `file://`,
+// or an option, as in `-I`; after another path, as in /mnt/home/me, its name is a segment of that one. It ends
+// where its name cannot go on: /home/me2 and /home/me.bak are other folders.
+const PATH_CHARACTER = "[\\p{L}\\p{M}\\p{N}_.~\\-/]";
+const NAME_START = `(?<=(?<!${PATH_CHARACTER})(?:-{1,2}[A-Za-z]+|/*))`;
+const NAME_END = "(?![\\p{L}\\p{M}\\p{N}_~\\-]|\\.[\\p{L}\\p{M}\\p{N}_.~\\-])";
+
+// The last guard for everything that is made to be passed on: the receipt, the output and what a program wrote.
+// No message names a tool by its path, but a text can still name a file: the home folder is then written as ~.
+export function withoutHome(text: string, home: string): string {
+  if (!isAbsolute(home)) return text;
+  let shortened = text;
+  // As given, and as it is when its links are followed, each also as a URL writes it. "/" as a home folder
+  // would replace every separator.
+  for (const folder of [home, followed(home)]) {
+    const normalized = join(folder, ".");
+    if (!isAbsolute(normalized) || normalized.length <= 1) continue;
+    for (const written of new Set([normalized, pathToFileURL(normalized).pathname])) {
+      const literal = written.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      shortened = shortened.replace(new RegExp(NAME_START + literal + NAME_END, "gu"), "~");
+    }
+  }
+  return shortened;
+}
 
 // A message can repeat names of the project, which can be of any length. Its start and its end say most, so the
 // middle is left out. In one receipt 100 targets can have 101 messages each.
@@ -66,7 +103,8 @@ export function refusal(said: unknown): typeof REFUSED | undefined {
 
 // The stack names folders of this computer: for standard error only, never for a receipt.
 export function printStack(error: unknown): void {
-  const text = String((error as Error | undefined)?.stack ?? error);
+  // A stack is pasted into bug reports.
+  const text = withoutHome(String((error as Error | undefined)?.stack ?? error), homedir());
   process.stderr.write(`${escaped(escaped(text, CONTROLS), TERMINAL)}\n`);
 }
 
