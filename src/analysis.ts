@@ -1040,7 +1040,8 @@ async function lowerTarget(run: TargetRun, { found, target, check, parsed, used,
   const searchedFiles = options.receiptVersion !== undefined ? []
     : searches.builtins || searches.calls ? await project.analyze(() => found.searchedFiles(searches))
     : judged[index]!.held ? [{ path: file, sha256: found.sourceSha256 }] : [];
-  const member = (at: number): ClosureMember | undefined => (at === index ? { file, symbol, claim: { ...linked, features } }
+  const member = (at: number): ClosureMember | undefined => (at === index
+    ? { file, symbol, claim: { ...linked, features, ...(searchedFiles.length > 0 && { searchedFiles }) } }
     : { file: contracts[at]!.file, symbol: contracts[at]!.symbol, claim: judged[at]!.claim });
   const claim: Claim = {
     kind: contract.ensures.length > 0 ? "functional" : "safety-only",

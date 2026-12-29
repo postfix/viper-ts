@@ -96,6 +96,44 @@ for (const [name, other] of Object.entries(WRITTEN)) {
   });
 }
 
+const UNFOLLOWED: Record<string, string> = {
+  an_object_member: "const k = 'constructor';\nconst held = { o: ({} as any)[k] };\nheld.o.is = () => false;",
+  an_assigned_member: "export function g(k: string, h: any) { h.o = ({} as any)[k]; }",
+  an_array: "const k = 'constructor';\nconst held = [({} as any)[k]];\nheld[0].is = () => false;",
+  a_return: "function get(k: string): any { return ({} as any)[k]; }\nget('constructor').is = () => false;",
+  an_arrow: "const get = (k: string): any => ({} as any)[k];\nget('constructor').is = () => false;",
+  a_typed_parameter: "declare function change(o: { is: unknown }): void;\nexport function g(k: string) { change(({} as any)[k] as { is: unknown }); }",
+  an_exported_const: "const k = 'constructor';\nexport const held = ({} as any)[k];",
+  a_method_of_it: "const k = 'constructor';\nexport function g() { const o = ({} as any)[k].valueOf(); return o; }",
+  Reflect_under_another_name: "const { get } = Reflect;\nget({}, 'constructor');",
+  a_cast_key: "export function g(k: string) { return ({} as any)[k as 'x']; }",
+  a_helper_of_the_compiler: "var __assign = (this && this.__assign) || function (k) { ({})[k].is = () => false; };",
+};
+
+for (const [name, other] of Object.entries(UNFOLLOWED)) {
+  test(`a value of a computed key that escapes refuses the proof: ${name}`, LIMIT, async (t) => {
+    const file: Record<string, string> = name === "a_helper_of_the_compiler" ? { "dist/other.cjs": other } : { "src/other.ts": `${other}\nexport {};\n` };
+    const s = setup(t, { files: { ...MODULE, "src/f.ts": IS, ...file },
+      targets: [{ file: "src/f.ts", symbol: "f", ensures: [] }] });
+    const { output } = await run({ ...s.options, runner: standIn() });
+    const [found] = output.targets;
+    assert.equal(found!.reasonCode, "BUILTIN_MAY_CHANGE", JSON.stringify(output));
+  });
+}
+
+test("a value of a computed key that is only computed with refuses nothing", LIMIT, async (t) => {
+  const other = `export function g(a: bigint[], r: Record<string, number>, k: string) {
+  let total = 0;
+  total += r[k]!;
+  if (r[k]! > 1) total++;
+  return \`\${r[k]}\` + (total + a[0]!.toString());
+}
+`;
+  const s = setup(t, { files: { ...MODULE, "src/f.ts": IS, "src/other.ts": other }, targets: [{ file: "src/f.ts", symbol: "f", ensures: [] }] });
+  const { output } = await run({ ...s.options, runner: standIn() });
+  assert.deepEqual([output.targets[0]!.status, output.targets[0]!.caveats], ["PROVED", undefined], JSON.stringify(output));
+});
+
 test("ordinary writes to own arrays and records change no built-in", LIMIT, async (t) => {
   const other = `export function g(a: bigint[], i: number, r: Record<string, { count: number }>, k: string, m: Map<string, number>) {
   a[i] = 1n;

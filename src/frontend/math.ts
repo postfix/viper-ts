@@ -1,11 +1,12 @@
 import { setImmediate } from 'node:timers/promises';
+import { reachedThroughKeys } from './reached.ts';
 // `Math` (doc/viper-ts-m5-rest-design.md, "Math"): the accepted functions and constants, which `Math` the name
 // means, and the search of the project for code that changes it.
 import { createScanner } from 'typescript/ast/scanner';
 import {
   NodeFlags, SyntaxKind, type BinaryExpression, type BindingElement, type ComputedPropertyName, type ElementAccessExpression,
   type Expression, type Identifier, type Node, type PostfixUnaryExpression, type PrefixUnaryExpression,
-  type PropertyAccessExpression, type PropertyAssignment, type ShorthandPropertyAssignment, type SourceFile,
+  type PropertyAccessExpression, type PropertyAssignment, type ShorthandPropertyAssignment, type SourceFile, type Statement,
 } from 'typescript/ast';
 import {
   isConditionalType, isIndexedAccessType, isSubstitutionType, isTypeParameter, isTypeReference, isUnionType, SymbolFlags, TypeFlags,
@@ -504,20 +505,6 @@ function readsEmittedHelper(node: Node): boolean {
   return declaration.kind === SyntaxKind.VariableDeclaration && (declaration.name as Identifier).text === helper;
 }
 
-// Whether `node` is part of a helper that the compiler wrote: the declaration in the form that readsEmittedHelper
-// takes, with whatever stands after its `||`.
-function inEmittedHelper(node: Node): boolean {
-  for (let at: Node | undefined = node; at && at.kind !== SyntaxKind.SourceFile; at = at.parent) {
-    if (at.kind !== SyntaxKind.VariableDeclaration) continue;
-    const { initializer } = at as unknown as { initializer?: BinaryExpression };
-    if (initializer?.kind !== SyntaxKind.BinaryExpression || initializer.left.kind !== SyntaxKind.ParenthesizedExpression) continue;
-    const { expression } = initializer.left as unknown as { expression: BinaryExpression };
-    if (expression.kind === SyntaxKind.BinaryExpression && expression.left.kind === SyntaxKind.ThisKeyword
-      && readsEmittedHelper(expression.left)) return true;
-  }
-  return false;
-}
-
 const OWN_THIS = new Set([
   SyntaxKind.FunctionDeclaration, SyntaxKind.FunctionExpression, SyntaxKind.ClassDeclaration, SyntaxKind.ClassExpression,
   SyntaxKind.MethodDeclaration, SyntaxKind.Constructor, SyntaxKind.GetAccessor, SyntaxKind.SetAccessor,
@@ -539,133 +526,6 @@ function readsConstructor(node: Node): boolean {
   // A key of an assignment pattern reads; a key of an object that is built does not.
   return (parent.kind === SyntaxKind.PropertyAssignment || parent.kind === SyntaxKind.ShorthandPropertyAssignment)
     && (parent as PropertyAssignment).name === node && written(parent.parent);
-}
-
-// The keys through which any object gives a built-in: `({})["constructor"]` is `Object`.
-const LEADING_KEYS = new Set(['constructor', '__proto__']);
-
-// The calls that write members of their first argument.
-const WRITING_CALLS = new Set(['assign', 'defineProperty', 'defineProperties', 'set', 'setPrototypeOf', 'deleteProperty']);
-
-const ASSIGNED = (kind: SyntaxKind) => kind >= SyntaxKind.FirstAssignment && kind <= SyntaxKind.LastAssignment;
-
-// Whether a key of this type can only be a name that leads to no built-in: a number, a symbol, or one of some
-// strings that do not.
-async function fixedKey(type: Type): Promise<boolean> {
-  if (isUnionType(type)) {
-    for (const part of await type.getTypes()) if (!await fixedKey(part)) return false;
-    return true;
-  }
-  if (type.flags & (TypeFlags.NumberLike | TypeFlags.ESSymbolLike)) return true;
-  return !!(type.flags & TypeFlags.StringLiteral) && !LEADING_KEYS.has(String((type as unknown as { value: string }).value));
-}
-
-/**
- * The first write that can reach a member of the searched built-in through a computed key whose value is not known
- * to be harmless. What is read by such a key can be the built-in itself, whatever its type says. It is followed
- * into the variables that take it; a write of a member of it, or a call that can write one, is the change.
- */
-async function writtenThroughKeys(checker: Checker, nodes: readonly Node[], members: ReadonlySet<string>): Promise<Node | undefined> {
-  // The compiler's own helpers copy members under keys that they are given.
-  const accesses = nodes.filter((node): node is ElementAccessExpression =>
-    node.kind === SyntaxKind.ElementAccessExpression && !inEmittedHelper(node));
-  if (accesses.length === 0) return undefined;
-  const keys = accesses.map((access) => access.argumentExpression);
-  const types = await checker.getTypeAtLocation(keys);
-  const open: ElementAccessExpression[] = [];
-  for (const [i, access] of accesses.entries()) if (!types[i] || !await fixedKey(types[i]!)) open.push(access);
-  if (open.length === 0) return undefined;
-
-  // The names that are bound to what was read, by their symbol.
-  const taken = new Set<number>();
-  const names = nodes.filter((node): node is Identifier => node.kind === SyntaxKind.Identifier);
-  const symbols = await checker.getSymbolAtLocation(names);
-  const symbolOf = new Map<Node, number>(names.flatMap((name, i) => (symbols[i] ? [[name, symbols[i]!.id] as const] : [])));
-  const todo: Node[] = [...open];
-  const follow = (target: Node) => {
-    // A name, or each name of a pattern.
-    const parts: Node[] = [target];
-    for (let part = parts.pop(); part; part = parts.pop()) {
-      // What is stored in a member of an object is not followed.
-      if (part.kind === SyntaxKind.PropertyAccessExpression || part.kind === SyntaxKind.ElementAccessExpression) continue;
-      if (part.kind !== SyntaxKind.Identifier) {
-        part.forEachChild((child) => { parts.push(child); });
-        continue;
-      }
-      const symbol = symbolOf.get(part);
-      if (symbol === undefined || taken.has(symbol)) continue;
-      taken.add(symbol);
-      todo.push(...names.filter((name) => symbolOf.get(name) === symbol));
-    }
-  };
-  // Whether the member that the access names can be one of the built-in.
-  const named = async (access: Node): Promise<boolean> => {
-    if (access.kind === SyntaxKind.PropertyAccessExpression) return members.has(((access as PropertyAccessExpression).name as Identifier).text);
-    const type = await checker.getTypeAtLocation((access as ElementAccessExpression).argumentExpression);
-    if (!type || !await fixedKey(type)) return true;
-    return !!(type.flags & TypeFlags.StringLiteral) && members.has(String((type as unknown as { value: string }).value));
-  };
-  for (let node = todo.pop(); node; node = todo.pop()) {
-    if (due()) await turn();
-    count();
-    let value = unwrapped(node);
-    let member: Node | undefined;
-    // Down the members of what was read.
-    for (;;) {
-      const parent = value.parent as unknown as { kind: SyntaxKind; expression?: Node };
-      if ((parent.kind !== SyntaxKind.PropertyAccessExpression && parent.kind !== SyntaxKind.ElementAccessExpression)
-        || parent.expression !== value) break;
-      member = value.parent;
-      value = unwrapped(member);
-    }
-    const parent = value.parent;
-    switch (parent.kind) {
-      case SyntaxKind.BinaryExpression: {
-        const { left, right, operatorToken } = parent as BinaryExpression;
-        if (ASSIGNED(operatorToken.kind)) {
-          if (value === left) {
-            if (member && await named(member)) return parent;
-          } else follow(left);
-        } else if (operatorToken.kind === SyntaxKind.BarBarToken || operatorToken.kind === SyntaxKind.AmpersandAmpersandToken
-          || operatorToken.kind === SyntaxKind.QuestionQuestionToken || operatorToken.kind === SyntaxKind.CommaToken) {
-          todo.push(parent);
-        }
-        break;
-      }
-      case SyntaxKind.ConditionalExpression:
-        todo.push(parent);
-        break;
-      case SyntaxKind.DeleteExpression:
-      case SyntaxKind.PostfixUnaryExpression:
-        if (member && await named(member)) return parent;
-        break;
-      case SyntaxKind.PrefixUnaryExpression: {
-        const { operator } = parent as PrefixUnaryExpression;
-        if (member && (operator === SyntaxKind.PlusPlusToken || operator === SyntaxKind.MinusMinusToken) && await named(member)) return parent;
-        break;
-      }
-      case SyntaxKind.VariableDeclaration: {
-        const { name, initializer } = parent as unknown as { name: Node; initializer?: Node };
-        if (initializer === value) follow(name);
-        break;
-      }
-      case SyntaxKind.CallExpression:
-      case SyntaxKind.NewExpression: {
-        const call = parent as unknown as { expression: Node; arguments?: readonly Node[] };
-        const at = [...call.arguments ?? []].indexOf(value);
-        if (at < 0) break;
-        const callee = call.expression;
-        if (at === 0 && callee.kind === SyntaxKind.PropertyAccessExpression
-          && WRITING_CALLS.has(((callee as PropertyAccessExpression).name as Identifier).text)) return parent;
-        // Handed to code that takes anything: what it writes is not typed.
-        const type = await checker.getTypeAtLocation(value);
-        const given = await checker.getContextualType(value as Expression);
-        if (!type || type.flags & (TypeFlags.Any | TypeFlags.Unknown) || (given && given.flags & (TypeFlags.Any | TypeFlags.Unknown))) return parent;
-        break;
-      }
-    }
-  }
-  return undefined;
 }
 
 /**
@@ -695,7 +555,7 @@ export async function mathChangeIn(search: Search, file: SourceFile): Promise<No
 
   const unnamed = await writtenByCompiler(options, searched, file, nodes);
   if (unnamed) return unnamed;
-  const computed = await writtenThroughKeys(checker, nodes, MEMBERS_OF[searched]);
+  const computed = await reachedThroughKeys(checker, file, nodes, searched, MEMBERS_OF[searched]);
   if (computed) return computed;
 
   // A declaration of the project itself, which the JavaScript has: not one of a library or of a package, and one
