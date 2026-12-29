@@ -157,7 +157,7 @@ test("a bundle whose search read JavaScript repeats", LIMIT, async (t) => {
   const first = await run({ ...s.options, runner: standIn() });
   assert.equal(first.output.status, "PROVED", JSON.stringify(first.output));
   const again = await reproduce({ bundle: s.options.out, lockPath: s.options.lockPath, host: s.options.host,
-    workDir: s.options.workDir, configPath: s.options.configPath, compiler: s.options.compiler, runner: standIn() });
+    workDir: s.options.workDir, configPath: s.options.configPath, compiler: s.options.compiler, openCapabilities: s.options.openCapabilities, runner: standIn() });
   assert.deepEqual(again.output, { result: "match", differences: [] });
 });
 

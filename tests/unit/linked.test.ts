@@ -42,7 +42,7 @@ for (const [name, link, target] of [
       ["g", null, null]], JSON.stringify(output));
     // The bundle keeps what the repeat cannot meet again.
     const { lockPath, host, workDir, configPath, out } = s.options;
-    const repeat = await reproduce({ bundle: out, lockPath, host, workDir, configPath: configPath!, runner: standIn() });
+    const repeat = await reproduce({ bundle: out, lockPath, host, workDir, configPath: configPath!, openCapabilities: s.options.openCapabilities, runner: standIn() });
     assert.deepEqual(repeat.output, { result: "match", differences: [] });
   });
 }
