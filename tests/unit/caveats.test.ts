@@ -2,6 +2,7 @@
 // receipt marks it (`caveats`). The stand-in gives the answers of the probes; tests/backend/caveats.test.ts has
 // those of Silicon.
 import assert from "node:assert/strict";
+import { readFileSync, writeFileSync } from "node:fs";
 import { describe, test } from "node:test";
 import { validateReceipt, type Caveat } from "../../src/evidence/receipt.ts";
 import { reproduce } from "../../src/reproduce.ts";
@@ -88,6 +89,39 @@ export function write(a: { value: bigint }): bigint { a.value = a.value; return 
   const { witness } = write!.clauseAnswers![0]!;
   const entry = (witness!.input as { objects: { fields: object }[] }).objects[0]!.fields;
   assert.notDeepEqual(witness!.final![0]!.fields, entry);
+});
+
+// Each clause here is false for no input that meets requires and no result of the declared type, so no witness
+// stands for it: not for an input that requires refuses, not for a result of another type, and not for an input at
+// which the clause has no value.
+test("meaningful needs an input that meets requires, a result of the type and a computed false", LIMIT, async (t) => {
+  const source = `export function one(x: bigint): bigint { return x; }
+export function far(x: bigint): bigint { return x; }
+export function yes(x: bigint): boolean { return x > 0n; }
+export function either(x: bigint): "a" | "b" { return x > 0n ? "a" : "b"; }
+export function quotient(x: bigint): bigint { return x; }
+export function first(a: bigint[]): bigint { return 0n; }
+`;
+  const s = setup(t, {
+    files: { "src/f.ts": source },
+    targets: [
+      { symbol: "one", requires: ["x === 1n"], ensures: ["x === 1n"] },
+      // No candidate input meets this.
+      { symbol: "far", requires: ["x * x === 2n"], ensures: ["result === 5n"] },
+      { symbol: "yes", ensures: ["result === true || result === false"] },
+      { symbol: "either", ensures: ['result === "a" || result === "b"'] },
+      { symbol: "quotient", ensures: ["x / x === 1n"] },
+      { symbol: "first", ensures: ["a[0] === a[0]"], effects: [{ root: "a", elements: true, mode: "read" }] },
+    ],
+  });
+  // Effects on elements need version 2 of the contract file.
+  const contracts = JSON.parse(readFileSync(s.options.contracts, "utf8"));
+  writeFileSync(s.options.contracts, JSON.stringify({ ...contracts, schemaVersion: 2 }));
+  const { receipt, output } = await run({ ...s.options, runner: answering(() => true) });
+  // `far` is inconclusive: no input is found, and none is judged.
+  assert.deepEqual(output.diagnostics, [], JSON.stringify(output));
+  assert.deepEqual(receipt!.targets.map(({ target, clauseAnswers }) => [target.symbol, clauseAnswers?.map(({ answer }) => answer) ?? []]),
+    ["one", "far", "yes", "either", "quotient", "first"].map((symbol) => [symbol, symbol === "far" ? [] : ["unknown"]]));
 });
 
 test("a clause whose probe is proved holds for any result and is marked, in the output too", LIMIT, async (t) => {
