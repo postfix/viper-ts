@@ -640,6 +640,7 @@ export async function reproduce(options: ReproduceOptions): Promise<Reproduced> 
         unreadFiles: links.unreadFiles,
         unreadFolders: links.unreadFolders,
         ...(links.outside && { outside: links.outside }),
+        ...(links.unsearchedLink !== undefined && { unsearchedLink: links.unsearchedLink }),
         ...(receipt.inputs.externalRoots && { externalRoots: receipt.inputs.externalRoots }),
         absoluteBase,
         missed: (paths) => { for (const path of paths) missed.push(path); },

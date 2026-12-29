@@ -20,6 +20,7 @@ export interface Links {
   unreadFiles: string[];
   unreadFolders: string[];
   outside?: string[];
+  unsearchedLink?: string;
   absoluteBase?: string;
 }
 
@@ -186,10 +187,11 @@ function layOut({ receipt, files, source }: BundleContents): { receipt: Receipt;
     return { path, bytes };
   });
   if (source !== undefined) {
-    const { outside, absoluteBase } = source;
+    const { outside, unsearchedLink, absoluteBase } = source;
     const links: Links = {
       schemaVersion: 1, links: source.links, unreadFiles: source.unreadFiles, unreadFolders: source.unreadFolders,
-      ...(outside && { outside }), ...(absoluteBase !== undefined && { absoluteBase }),
+      ...(outside && { outside }), ...(unsearchedLink !== undefined && { unsearchedLink }),
+      ...(absoluteBase !== undefined && { absoluteBase }),
     };
     const problem = checkLinks(links);
     if (problem !== null) throw new Error(problem);

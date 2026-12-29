@@ -70,6 +70,8 @@ export interface SavedSource {
   unreadFolders: string[];
   // Paths of the project that lead outside it, which are not read and so have no other trace.
   outside?: string[];
+  // A link that the search for source files met and does not follow, relative to the project folder.
+  unsearchedLink?: string;
   // The roots outside the project that the host had approved and that were asked about, relative to the project.
   externalRoots?: string[];
   // The folder that source/ stands for. The repeat answers as at that folder, where nothing has to exist.
@@ -147,6 +149,7 @@ export class SourceSnapshot {
   #realFiles = new Map<string, Entry>();
   #sourceBytes = 0;
   // The real path the compiler was given for each existing path, also when it is the path itself.
+  #unsearched: string | undefined;
   #realPaths = new Map<string, string>();
   // Paths the compiler was told exist, and whether each is a folder.
   #told = new Map<string, boolean>();
@@ -174,6 +177,7 @@ export class SourceSnapshot {
       const base = resolve(this.root, ...up);
       this.#saved = savedSource(base, saved);
       for (const path of saved.outside ?? []) this.#savedOutside.add(resolve(base, path));
+      this.#unsearched = saved.unsearchedLink;
     }
     this.#libs = [resolve(compilerLibDir), kernelPath(compilerLibDir)];
   }
@@ -229,8 +233,11 @@ export class SourceSnapshot {
   // The JavaScript and TypeScript source files of the project folder, also those that the compiler does not
   // load, without declaration files. Folders named
   // node_modules and .git are left out, and links are not followed. Undefined when a folder cannot be listed
-  // or there are too many. The walk is not recorded: what a caller reads of it is.
-  sourceFiles(): string[] | undefined {
+  // or there are too many. A link that leads to source files which the walk does not meet by their own paths is
+  // given instead, by its name. The walk is not recorded: what a caller reads of it is.
+  sourceFiles(): string[] | { link: string } | undefined {
+    // A saved source holds no link that leads where nothing was read, so the bundle keeps its name.
+    if (this.#saved && this.#unsearched !== undefined) return { link: this.#unsearched };
     const source = this.#from(this.root);
     const found: string[] = [];
     const folders = [this.root];
@@ -240,7 +247,11 @@ export class SourceSnapshot {
         for (const name of source.names(folder, folder)) {
           if (++walked > MAX_WALKED) return undefined;
           const path = join(folder, name);
-          if (name === 'node_modules' || name === '.git' || source.isLink(path)) continue;
+          if (name === 'node_modules' || name === '.git') continue;
+          if (source.isLink(path)) {
+            if (!this.#leadsToUnsearched(source, path)) continue;
+            return { link: this.#unsearched = relative(this.root, path).split(sep).join('/') };
+          }
           const stats = source.stat(path, path);
           if (stats?.directory) folders.push(path);
           else if (stats && SEARCHED.test(name) && !DECLARATION.test(name) && found.push(path) > MAX_SEARCHED_FILES) return undefined;
@@ -250,6 +261,22 @@ export class SourceSnapshot {
       return undefined;
     }
     return found.sort();
+  }
+
+  // Whether the link leads to a folder or a source file that the walk does not meet: outside the project folder,
+  // or under a name that it leaves out. A link that leads nowhere has nothing to search.
+  #leadsToUnsearched(source: Source, path: string): boolean {
+    let real;
+    let folder;
+    try {
+      real = source.real(path);
+      folder = source.stat(path, real)?.directory;
+    } catch {
+      return false;
+    }
+    const met = inside(real, this.root) && !relative(this.root, real).split(sep).some((part) => part === 'node_modules' || part === '.git');
+    if (met || folder === undefined) return false;
+    return folder || (SEARCHED.test(real) && !DECLARATION.test(real));
   }
 
   check(): void {
@@ -364,6 +391,7 @@ export class SourceSnapshot {
       unreadFiles: names(false),
       unreadFolders: names(true),
       ...(out.length > 0 && { outside: out.map(name).sort() }),
+      ...(this.#unsearched !== undefined && { unsearchedLink: this.#unsearched }),
       // Always: a project can depend on its place in ways that its files do not show as text, such as an
       // "include" that climbs out of the project folder and back by its name.
       absoluteBase: base,

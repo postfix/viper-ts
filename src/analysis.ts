@@ -336,7 +336,7 @@ interface Resolved { found?: ProjectTarget; refused?: ProjectError; calls: Call[
 // What the callers of a target need of it. `ir` is there when it was lowered, which depends on the input alone.
 // `math`: the target, or a function that it calls, uses `Math`. `reads`: it, or a function that it calls, reads
 // a module constant. `files`: those of the target and of what it calls.
-interface Judged { signature?: Omit<CalleeSignature, "target">; ir?: FunctionIr; claim?: Claim; digest?: string; math?: boolean; number?: boolean; object?: boolean; reads?: boolean; held?: boolean; files?: ReadonlySet<string> }
+interface Judged { signature?: Omit<CalleeSignature, "target">; ir?: FunctionIr; claim?: Claim; digest?: string; math?: boolean; number?: boolean; object?: boolean; reads?: boolean; held?: boolean; files?: ReadonlySet<string>; imported?: ReadonlySet<string> }
 
 // The capabilities whose gate is judged before everything that a loop or a call can bring.
 const LOOPS_AND_CALLS: readonly CapabilityId[] = ["control.loop", "call.closed"];
@@ -938,6 +938,24 @@ async function checkTargetSource(run: TargetRun): Promise<Ended | Checked> {
     }
     if (problem !== undefined) return { ended: rejected(target, "CALL_MAY_BE_EARLY", [{ message: problem, span: null }]) };
   }
+  // What the target takes from another file, or reads as a value of an export, is what require() of that file
+  // gives: another file of the project could replace it there.
+  const ownFile = node.getSourceFile().fileName;
+  const imported = new Set([
+    ...[...judged[index]!.files].filter((name) => name !== ownFile),
+    ...named_.flatMap((one) => ("problem" in one || one.declaration.file === file ? [] : [one.declaration.file])),
+    ...(ofCalls.some(({ rule }) => rule === "function-value") ? [ownFile] : []),
+    ...calls.flatMap((call) => [...judged[call.index]!.imported ?? []]),
+  ]);
+  if (imported.size > 0) {
+    judged[index]!.imported = imported;
+    const change = await project.analyze(() => found.importWrite([...imported]));
+    if (change) {
+      const message = change.blocked !== undefined ? `what is imported may be replaced, as ${change.blocked}`
+        : `${change.file}:${change.line} can replace what is imported, through require()`;
+      return { ended: rejected(target, "UNSUPPORTED_CALL", [{ message, span: null }]) };
+    }
+  }
   if (held || used.includes("function-value")) judged[index]!.held = true;
   if (held && !used.includes("function-value")) {
     used.push("function-value");
@@ -1014,9 +1032,14 @@ async function lowerTarget(run: TargetRun, { found, target, check, parsed, used,
     }),
   };
   const features = [...used, ...needs.capabilities].sort();
-  const searches = { builtins: !!(judged[index]!.math || judged[index]!.number || judged[index]!.object), calls: !!judged[index]!.reads };
-  const searchedFiles = options.receiptVersion === undefined && (searches.builtins || searches.calls)
-    ? await project.analyze(() => found.searchedFiles(searches)) : [];
+  const searches = {
+    builtins: !!(judged[index]!.math || judged[index]!.number || judged[index]!.object || judged[index]!.imported),
+    calls: !!judged[index]!.reads,
+  };
+  // A function value that nothing reads rests on no search: it lists its own file, which is all that it needs.
+  const searchedFiles = options.receiptVersion !== undefined ? []
+    : searches.builtins || searches.calls ? await project.analyze(() => found.searchedFiles(searches))
+    : judged[index]!.held ? [{ path: file, sha256: found.sourceSha256 }] : [];
   const member = (at: number): ClosureMember | undefined => (at === index ? { file, symbol, claim: { ...linked, features } }
     : { file: contracts[at]!.file, symbol: contracts[at]!.symbol, claim: judged[at]!.claim });
   const claim: Claim = {
