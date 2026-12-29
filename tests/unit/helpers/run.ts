@@ -80,10 +80,11 @@ export type Answer = { outcome?: Outcome; errors?: RunnerError[] };
 const PRELUDES = readdirSync(join(REPOSITORY, "semantics")).filter((name) => name.endsWith(".vpr"))
   .map((name) => readFileSync(join(REPOSITORY, "semantics", name), "utf8"));
 
-// The members that Silicon reports: not a header of a callee, which is a method without a body.
+// The members that Silicon reports: no method without a body, which the header of a callee and the maker of an
+// array are.
 export function membersOf(program: string): string[] {
   const own = PRELUDES.reduce((text, prelude) => text.replace(prelude, ""), program);
-  return [...own.matchAll(/^(?:method|function) (\w+)/gm)].map((found) => found[1]!).filter((name) => !/^m\d+_/.test(name) && name !== "js_num_rem");
+  return [...own.matchAll(/^(?:method|function) (\w+)/gm)].map((found) => found[1]!).filter((name) => !/^(?:m\d+_|js_init_array_)/.test(name) && name !== "js_num_rem");
 }
 
 // A runner that answers as Silicon would: `decide` gives the errors of each program.

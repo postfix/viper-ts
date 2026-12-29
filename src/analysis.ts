@@ -49,7 +49,7 @@ import { unendingLoops } from "./termination.ts";
 import { printStack } from "./terminal.ts";
 import { installedPrograms, type LockFile, type ReplayReason } from "./toolchain.ts";
 import type { CompilerStart } from "./confine.ts";
-import { bareTarget, homeOf, projectRootOf, receiptDiagnostics, type Container, type Gathered, type Tools, type VerifyOptions } from "./verify.ts";
+import { bareTarget, homeOf, projectRootOf, receiptDiagnostics, runWithoutHome, type Container, type Gathered, type Tools, type VerifyOptions } from "./verify.ts";
 
 // The design limit for contracts.json and the witness file.
 const MAX_INPUT_BYTES = 1 << 20;
@@ -1172,7 +1172,7 @@ async function proveTarget(
     const programPath = join(folder, name);
     await writeFile(programPath, text);
     save(name, Buffer.from(text));
-    const run = await runner({ ...tools, programPath, workDir: work, timeoutMs: options.timeoutMs });
+    const run = runWithoutHome(await runner({ ...tools, programPath, workDir: work, timeoutMs: options.timeoutMs }), homeOf(options));
     const tool = name === "program.vpr" ? "runner" : name === "probe.vpr" ? "probe" : "precondition";
     if (run.start) invocations.add(tool, { ...run.start, inputSha256: sha256(Buffer.from(text)) });
     save(logName, run.log);

@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 import { mkdirSync, mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { probeReplay } from "./evidence/container.ts";
 import { interrupted, isInterrupted, leave, onInterrupt, saveAndCleanEnvironment } from "./process.ts";
 import type { ReportOptions } from "./report.ts";
 import type { ReproduceOptions } from "./reproduce.ts";
-import { escaped, printStack, removeFolderOrName, TERMINAL } from "./terminal.ts";
+import { escaped, printStack, removeFolderOrName, TERMINAL, withoutHome } from "./terminal.ts";
 import { checkEnv, LOCK_PATH } from "./toolchain.ts";
 import type { VerifyOptions } from "./verify.ts";
 
@@ -181,7 +181,9 @@ process.on("uncaughtException", async (error) => {
   leave(3);
 });
 
-const invalid = (message: string) => finish({ status: "INPUT_ERROR", reasonCode: "INVALID_ARGUMENTS", message }, 2);
+// The message can repeat an argument.
+const invalid = (message: string) =>
+  finish({ status: "INPUT_ERROR", reasonCode: "INVALID_ARGUMENTS", message: withoutHome(message, homedir()) }, 2);
 
 const [command, ...rest] = process.argv.slice(2);
 if (command === "verify") {
