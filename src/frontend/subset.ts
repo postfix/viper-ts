@@ -1507,8 +1507,12 @@ async function checkStatement(walk: Walk, node: Statement, scope: Scope, depth: 
     }
     case SyntaxKind.ExpressionStatement: {
       // The only expression statements are calls, assignments and updates of a variable and of a field.
-      const { expression } = node as ExpressionStatement;
+      let { expression } = node as ExpressionStatement;
       only(walk, node, [expression]);
+      // Brackets around a call change nothing.
+      let bare: Node = expression;
+      while (bare.kind === SyntaxKind.ParenthesizedExpression) bare = (bare as ParenthesizedExpression).expression;
+      if (bare.kind === SyntaxKind.CallExpression) expression = bare as CallExpression;
       if (expression.kind === SyntaxKind.CallExpression) {
         // A call of `Math`, `Number` or `Object` is checked as the value that it is: what it computes is dropped.
         const { expression: callee } = expression as CallExpression;
@@ -1716,7 +1720,7 @@ export async function checkFunction(
   };
 
   // A directive can hide any type error, also one outside the target.
-  const directive = hidingDirectiveInSource(file.text);
+  const directive = hidingDirectiveInSource(file);
   if (directive) {
     const range = { start: directive.start, end: directive.end };
     found.push({ check: 0, reasonCode: 'UNSUPPORTED_SYNTAX', message: `the file hides type errors with ${directive.text}`, range });

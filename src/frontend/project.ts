@@ -1988,7 +1988,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
       (project.parsedCommandLine.fileNames as readonly string[]).some((entry) => realOf(entry) === real))) {
       return `${written} is listed by another referenced project`;
     }
-    const directive = hidingDirectiveInSource(file.text)?.kind;
+    const directive = hidingDirectiveInSource(file)?.kind;
     if (directive) return `${written} hides type errors with @ts-${directive}`;
     const clash = await collision(own, name, (await emitted(own.program, name, file)).output);
     if (clash) return clash;
