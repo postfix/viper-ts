@@ -75,6 +75,36 @@ const TEXTS: Record<string, string> = {
   the_constructor_of_a_function: "(function () {}).constructor('Object.is = () => false')();",
 };
 
+// The global object under another name, or handed on, gives `eval` whatever the name is.
+for (const [name, text] of Object.entries({
+  an_alias: "const g = globalThis;\ng.eval(\"require('../src/b.js').twice = () => 0n\");",
+  a_cast_alias: "const g = globalThis as any;\ng.eval(\"require('../src/b.js').twice = () => 0n\");",
+  a_parameter: "function run(o: any, text: string) { o.eval(text); }\nrun(globalThis, \"require('../src/b.js').twice = () => 0n\");",
+  a_parameter_called_self: "function run(self: any, text: string) { self.eval(text); }\nrun(globalThis, \"require('../src/b.js').twice = () => 0n\");",
+  a_destructured_eval: "const { eval: run } = globalThis;\nrun(\"require('../src/b.js').twice = () => 0n\");",
+  Function_of_an_alias: "const g = window;\nnew g.Function(\"require('../src/b.js').twice = () => 0n\")();",
+})) {
+  test(`code from a text through the global object writes a module: ${name}`, LIMIT, async (t) => {
+    const found = await verdict(t, { ...COMMON, "scripts/a.ts": `${text}\nexport {};\n` }, { file: "src/f.ts", symbol: "f" });
+    assert.equal(found.reasonCode, "UNSUPPORTED_CALL", JSON.stringify(found));
+  });
+}
+test("a local variable called self is not the global object", LIMIT, async (t) => {
+  const found = await verdict(t, { ...COMMON, "scripts/a.ts": "export function read(self: Record<string, number>, key: string) { return self[key.toLowerCase()]; }\n" },
+    { file: "src/f.ts", symbol: "f" });
+  assert.equal(found.status, "PROVED", JSON.stringify(found));
+});
+
+// A namespace that is stored: only Node's own rule says that the file is an ES module, which cannot be written.
+for (const [name, manifest, status] of [["type module", '{"type":"module"}', "PROVED"], ["no type", "{}", "UNSUPPORTED"],
+  ["type commonjs", '{"type":"commonjs"}', "UNSUPPORTED"]] as const) {
+  test(`a namespace that is stored, with ${name}`, LIMIT, async (t) => {
+    const found = await verdict(t, { ...COMMON, "package.json": manifest,
+      "scripts/a.ts": "import * as b from '../src/b.js';\nexport const held = [b];\n" }, { file: "src/f.ts", symbol: "f" });
+    assert.equal(found.status, status, JSON.stringify(found));
+  });
+}
+
 // A parameter that another file gives a value that need not have its type: the file declares it, this one calls it.
 const CALLED: Record<string, Record<string, string>> = {
   from_another_file: { "scripts/a.ts": "export function put(k: number) { ({} as any)[k].is = () => false; }\n",
@@ -91,6 +121,7 @@ const CALLED: Record<string, Record<string, string>> = {
 // A module that is handed on under a name, and code that runs what the search does not read.
 const RUNS: Record<string, string> = {
   global_eval: "globalThis.eval('Object.is = () => false');",
+  eval_of_an_alias_of_the_global_object: "const g = globalThis;\ng.eval('Object.is = () => false');",
   a_timer_with_text: "setTimeout('Object.is = () => false', 0);",
   vm: "module.require('node:vm').runInThisContext('Object.is = () => false');",
   a_built_in_module: "process.getBuiltinModule('node:vm').runInThisContext('Object.is = () => false');",

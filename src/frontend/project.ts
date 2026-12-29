@@ -1490,9 +1490,9 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     let fixed = true;
     for (const name of modules) {
       const found = sources.get(name);
-      // Without "type", Node takes a file with `export` as an ES module.
+      // Without "type": "module" another tool can write the file as CommonJS, whatever `module` says.
       fixed &&= found?.source !== undefined && !await runsAsCommonJs(found.own.program, found.source)
-        && (name.endsWith(".mts") || packageType(name) !== "commonjs");
+        && (name.endsWith(".mts") || packageType(name) === "module");
     }
     snapshot.check();
     const defaults = new Set([...modules].filter((name) => {

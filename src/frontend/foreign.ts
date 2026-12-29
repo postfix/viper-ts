@@ -8,6 +8,8 @@ import { count, due, turn } from "./math.ts";
 import { bare, loose, wrapped } from "./reached.ts";
 
 const GLOBALS = new Set(["globalThis", "window", "self", "global"]);
+// Members of the global object that give a global object again.
+const AGAIN = new Set([...GLOBALS, "frames", "parent", "top"]);
 const MAKERS = new Set(["eval", "Function"]);
 const TIMERS = new Set(["setTimeout", "setInterval", "setImmediate"]);
 const TRIGGERS = /eval|Function|constructor|require|import|from|setTimeout|setInterval|setImmediate|getBuiltinModule|globalThis|window|self|global|module|\\u/;
@@ -21,6 +23,25 @@ const COMPARES = new Set([
   SyntaxKind.EqualsEqualsToken, SyntaxKind.EqualsEqualsEqualsToken, SyntaxKind.ExclamationEqualsToken,
   SyntaxKind.ExclamationEqualsEqualsToken, SyntaxKind.InstanceOfKeyword,
 ]);
+
+const TESTS = new Set([SyntaxKind.IfStatement, SyntaxKind.TypeOfExpression, SyntaxKind.ExpressionStatement]);
+// What a name is declared by where it is one of the program's own and not the global object. A variable counts with
+// its value only: what gives it the global object is refused where that stands.
+const OWN = new Set([SyntaxKind.Parameter, SyntaxKind.BindingElement, SyntaxKind.FunctionDeclaration,
+  SyntaxKind.ClassDeclaration, SyntaxKind.ImportSpecifier, SyntaxKind.ImportClause, SyntaxKind.NamespaceImport]);
+
+// Whether the value is only read from, tested or compared where it stands, and so does not get away.
+function staysHere(value: Node): boolean {
+  const parent = loose(value.parent);
+  if (TESTS.has(parent.kind)) return true;
+  if (parent.kind === SyntaxKind.ConditionalExpression) return (value.parent as unknown as { condition: Node }).condition === value;
+  if (parent.kind === SyntaxKind.PrefixUnaryExpression) {
+    return (value.parent as unknown as { operator: SyntaxKind }).operator === SyntaxKind.ExclamationToken;
+  }
+  if (parent.kind !== SyntaxKind.BinaryExpression) return false;
+  const { operatorToken: { kind }, left } = value.parent as BinaryExpression;
+  return COMPARES.has(kind) || kind === SyntaxKind.InKeyword || (kind === SyntaxKind.AmpersandAmpersandToken && left === value);
+}
 
 const textOf = (node: Node | undefined) => (node && (node.kind === SyntaxKind.StringLiteral
   || node.kind === SyntaxKind.NoSubstitutionTemplateLiteral) ? loose(node).text : undefined);
@@ -68,6 +89,35 @@ export async function foreignCode(
   const mayText = async (node: Node) => {
     const type = await checker.getTypeAtLocation(node);
     return !type || mayBeText(type);
+  };
+  const isGlobal = async (name: Node) => {
+    if (!GLOBALS.has(nameOf(name)!)) return false;
+    const symbol = await checker.getSymbolAtLocation(name);
+    for (const handle of symbol?.declarations ?? []) {
+      const declaration = await handle.resolve();
+      if (!declaration || !(OWN.has(declaration.kind)
+        || (declaration.kind === SyntaxKind.VariableDeclaration && loose(declaration).initializer))) return true;
+    }
+    return !symbol?.declarations.length;
+  };
+  // Whether the name stands for the global object and lets it go, from where code can reach `eval` under any name.
+  const letsGlobalGo = async (name: Node) => {
+    const parent = loose(name.parent);
+    // A name that declares or names a member is no value; a shorthand property is one.
+    if ((parent.name === name && parent.kind !== SyntaxKind.ShorthandPropertyAssignment)
+      || (name.parent as unknown as { propertyName?: Node }).propertyName === name
+      || (parent.kind >= SyntaxKind.FirstTypeNode && parent.kind <= SyntaxKind.LastTypeNode)
+      || parent.kind === SyntaxKind.QualifiedName || !await isGlobal(name)) return false;
+    let value = wrapped(name);
+    for (;;) {
+      const up = loose(value.parent);
+      if ((up.kind !== SyntaxKind.PropertyAccessExpression && up.kind !== SyntaxKind.ElementAccessExpression)
+        || up.expression !== value) return !staysHere(value);
+      const key = up.kind === SyntaxKind.PropertyAccessExpression ? nameOf(up.name)
+        : textOf(bare((value.parent as unknown as { argumentExpression: Node }).argumentExpression));
+      if (!AGAIN.has(key!)) return false;
+      value = wrapped(value.parent);
+    }
   };
   // Whether only these members of `node:module` are taken from the value.
   const onlyHarmless = (value: Node): boolean => {
@@ -146,7 +196,7 @@ export async function foreignCode(
         const key = node.kind === SyntaxKind.PropertyAccessExpression ? nameOf(parts.name)
           : textOf(bare((node as unknown as { argumentExpression: Node }).argumentExpression));
         const on = nameOf(of);
-        if (GLOBALS.has(on!)) {
+        if (GLOBALS.has(on!) && (of.kind !== SyntaxKind.Identifier || await isGlobal(of))) {
           if (MAKERS.has(key!)) return node;
           // A key that is not known can name `eval`.
           if (key === undefined && await mayText((node as unknown as { argumentExpression: Node }).argumentExpression)) {
@@ -177,6 +227,7 @@ export async function foreignCode(
       }
       case SyntaxKind.Identifier: {
         const text = nameOf(node)!;
+        if (GLOBALS.has(text) && await letsGlobalGo(node)) return node;
         if (!MAKERS.has(text)) continue;
         // A member or a key of that name, a type, and what only compares or reads `Function.prototype`, run nothing.
         if (parent!.name === node || (parent!.kind >= SyntaxKind.FirstTypeNode && parent!.kind <= SyntaxKind.LastTypeNode)
