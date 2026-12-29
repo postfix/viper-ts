@@ -897,6 +897,8 @@ const isFault = (error: unknown) => error instanceof TypeError || error instance
 
 const hasReason = (error: unknown) => error instanceof Error && "reasonCode" in error;
 
+const ENDED = "the compiler process ended";
+
 // A compiler that has died during a request never answers it, so each use of the compiler waits
 // for its process and for the time limit too. Only the time inside run() counts.
 function watch(
@@ -972,6 +974,12 @@ function watch(
     }
   }
   const ended = () => client.process !== undefined && (client.process.exitCode !== null || client.process.signalCode !== null);
+  // How the compiler ended, where that is known: its exit code, or the signal that ended it. What it wrote on its
+  // standard error went to the one of this process.
+  const how = () => {
+    const { exitCode, signalCode } = client.process ?? {};
+    return signalCode ? ` (signal ${signalCode})` : typeof exitCode === "number" ? ` (exit code ${exitCode})` : "";
+  };
   // Kills first: a compiler that is stopped or stuck would not end by itself.
   const stop = async () => {
     // A client that is starting has no process yet.
@@ -986,7 +994,8 @@ function watch(
       `TypeScript failed: ${outOfMemory ? "the compiler process reached its memory limit"
         : unwatched !== undefined ? `the memory limit of the compiler process cannot be kept: ${unwatched}`
         : tooManyThreads ? `the compiler process made more than ${threadLimit} threads`
-        : written > outputLimitBytes ? `the compiler wrote more than ${outputLimitBytes} bytes` : why}`);
+        : written > outputLimitBytes ? `the compiler wrote more than ${outputLimitBytes} bytes`
+        : why === ENDED ? `${why}${how()}` : why}`);
     void stop();
     return failure;
   };
@@ -1003,7 +1012,7 @@ function watch(
     const stopped = new Promise<never>((_, reject) => {
       const give = (why: string) => void (isInterrupted() || reject(fail(why)));
       timer = setTimeout(() => give("the analysis time limit was reached"), left);
-      poll = setInterval(() => ended() && give("the compiler process ended"), POLL_MS);
+      poll = setInterval(() => ended() && give(ENDED), POLL_MS);
     });
     try {
       return await Promise.race([limit().then(work), stopped]);
@@ -1032,7 +1041,7 @@ function watch(
       // A start that the system refused is said without the compiler's text, which names the program.
       // Asked before ended(): Node gives a child that EAGAIN refused a negative exit code.
       const refused = client.process?.pid === undefined ? refusal(error) : undefined;
-      throw fail(refused ? `the compiler process was not started: ${refused}` : ended() ? "the compiler process ended"
+      throw fail(refused ? `the compiler process was not started: ${refused}` : ended() ? ENDED
         : quoted ? (error as Error).message : "a request failed");
     } finally {
       clearTimeout(timer);

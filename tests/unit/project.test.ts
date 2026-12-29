@@ -1333,8 +1333,17 @@ test("watched: a request that fails while its compiler ends is reported as that 
     await turns();
     assert.equal(settled, false, "the end of the compiler was not waited for");
     client.process!.kill("SIGKILL");
-    await assert.rejects(answer, { reasonCode: "COMPILER_FAILED", message: "TypeScript failed: the compiler process ended" });
+    await assert.rejects(answer, { reasonCode: "COMPILER_FAILED", message: "TypeScript failed: the compiler process ended (signal SIGKILL)" });
   }
+});
+
+test("a compiler that ends by itself is reported with its exit code", LIMIT, async () => {
+  const client: { process?: ChildProcess; connect(): Promise<void>; close(): Promise<void> } = {
+    connect: async () => { client.process = spawn("/bin/sh", ["-c", "exit 2"], { stdio: ["ignore", "pipe", "ignore"] }); },
+    close: async () => {},
+  };
+  await assert.rejects(watched({ client } as never, () => new Promise(() => {})),
+    { reasonCode: "COMPILER_FAILED", message: "TypeScript failed: the compiler process ended (exit code 2)" });
 });
 
 test("watched leaves out the compiler's text, which can name any folder", LIMIT, async (t) => {
