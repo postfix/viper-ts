@@ -778,6 +778,7 @@ Removing files from a bundle makes `reproduce` refuse it.
 
 ## Known problems
 
+- **Known loss: an `eval` or `new Function` in any file refuses every target that takes something from another file**, with `UNSUPPORTED_CALL` and `can replace what is imported`, also where the text is a literal that names only a local of that file, such as `eval("f = null")`. It was accepted before 82a1bfc. The refusal is on the safe side: the search does not read the text that is run.
 - **More than about 300 `if` statements in a row**, or about 15 that each calculate with a `number`, can run out of time. A longer `--timeout-ms` or splitting the function can help.
 - **A long chain of `&&`, `||` or `?:` with a `bigint` division on a side that may not be read** can run out of time, because each is an `if` in the proof. In a trial with the precondition `x >= 0n`, statements `r = r && (x + 1n) / (x + 1n) === 1n;`, `r = r && (x + 2n) / (x + 2n) === 1n;` and so on, each with the next number, stood in a row: 400 of them were proved in the default time and 900 were not. A longer `--timeout-ms` proved the 900, in 104 seconds in one run on a shared computer.
 - **Multiplication or division of two `bigint` variables** can run out of time even for a true contract. One contract with `x / result` did.
