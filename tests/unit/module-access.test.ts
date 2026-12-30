@@ -58,6 +58,11 @@ for (const [name, files] of Object.entries(OTHERS)) {
   });
 }
 
+Object.assign(OTHERS, {
+  arguments_in_the_name_of_a_method: { "src/b.ts": `${B}// @ts-ignore\nlet s: any; class C { [(s = arguments[0], 'k')]() {} }\nexport const held: any = s;\n`, "w/writer.cjs": "const { held: M } = require('../src/b.js');\nM.twice = () => 0n;\n" },
+  a_method_taken_by_a_made_name: { "src/b.ts": `${B}const o = { take(this: any) { return this; } };\nconst K: any = ['ta', 'ke'].join('');\nexport const grab: any = (o as any)[K];\n`, "w/writer.cjs": "const M = require('../src/b.js').grab();\nM.twice = () => 0n;\n" },
+  a_method_out_of_a_list_of_values: { "src/b.ts": `${B}const o = { take(this: any) { return this; } };\nconst [t] = Object.values(o);\nexport { t as grab };\n`, "w/writer.cjs": "const M = require('../src/b.js').grab();\nM.twice = () => 0n;\n" },
+});
 const HARMLESS: Record<string, [Record<string, string>, string]> = {
   a_named_import_that_is_called: [{ "src/other.ts": 'import { twice } from "./b.js";\nexport const four = () => twice(2n);\n' }, "commonjs"],
   a_namespace_read_by_a_name_of_the_module: [{ "src/other.ts": 'import * as b from "./b.js";\nexport const four = () => b.twice(2n);\n' }, "commonjs"],

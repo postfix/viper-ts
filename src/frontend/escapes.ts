@@ -3,12 +3,11 @@
 // escape. Where it goes anywhere else — to a function, into a member, out of a function, a spread, a key that is
 // not a literal — it can be written there, and counts as written.
 import {
-  SyntaxKind, type BinaryExpression, type CallExpression, type Identifier, type Node, type SourceFile,
-} from "typescript/ast";
-import type { Checker } from "typescript/async";
+  SyntaxKind, type BinaryExpression, type CallExpression, type Identifier, type Node, type SourceFile, NodeFlags } from "typescript/ast";
+import { SignatureKind, TypeFlags, isUnionType, type Checker, type Type } from "typescript/async";
 import { helpersOf } from "./helpers.ts";
 import { count, due, turn } from "./math.ts";
-import { assigns, bare, CONSUMING, EITHER, loose, target, wrapped } from "./reached.ts";
+import { assigns, bare, CONSUMING, EITHER, loose, outer, target, wrapped } from "./reached.ts";
 
 export interface ModuleEscape {
   node: Node;
@@ -32,6 +31,11 @@ const textOf = (node: Node | undefined) => (literal(node) ? loose(node!).text : 
 
 // What a file may ask of its own `module`: the object itself and everything else on it can lead to the exports
 // objects of other files.
+// Expressions whose value is made there.
+const MADE = new Set([SyntaxKind.ArrowFunction, SyntaxKind.FunctionExpression, SyntaxKind.ClassExpression, SyntaxKind.ObjectLiteralExpression,
+  SyntaxKind.ArrayLiteralExpression, SyntaxKind.NewExpression, SyntaxKind.NumericLiteral, SyntaxKind.BigIntLiteral,
+  SyntaxKind.TemplateExpression, SyntaxKind.RegularExpressionLiteral, SyntaxKind.TrueKeyword, SyntaxKind.FalseKeyword,
+  SyntaxKind.NullKeyword]);
 const OF_MODULE = new Set(["exports", "id", "filename", "path", "paths", "loaded", "require", "hot"]);
 
 export interface Watched {
@@ -153,12 +157,63 @@ export async function moduleEscapes(checker: Checker, file: SourceFile, { namesp
     const declarations = await Promise.all(symbol.declarations.map((one) => one.resolve()));
     return declarations.every((one) => !one || one.getSourceFile().isDeclarationFile || one.kind === SyntaxKind.SourceFile
       || loose(one).modifiers?.some(({ kind }) => kind === SyntaxKind.DeclareKeyword)
-      || loose(one.parent?.parent).modifiers?.some(({ kind }) => kind === SyntaxKind.DeclareKeyword));
+      || (one.parent?.parent as unknown as { modifiers?: readonly { kind: SyntaxKind }[] } | undefined)?.modifiers?.some(({ kind }) => kind === SyntaxKind.DeclareKeyword));
+  };
+  const declarationsOf = async (name: Node) => {
+    const symbol = await checker.getSymbolAtLocation(name);
+    return Promise.all((symbol?.declarations ?? []).map((one) => one.resolve()));
+  };
+  // What the file exports as a value that it computes: of a variable, of `export default` and of `export =`.
+  const exportedValues = async () => {
+    const found: Node[] = [];
+    for (const statement of (file as unknown as { statements: readonly Node[] }).statements) {
+      const { modifiers, declarationList, expression, exportClause, moduleSpecifier } = statement as unknown as {
+        modifiers?: readonly { kind: SyntaxKind }[]; declarationList?: { declarations: readonly Node[] }; expression?: Node;
+        exportClause?: { elements?: readonly { name: Node; propertyName?: Node }[] }; moduleSpecifier?: Node;
+      };
+      if (modifiers?.some(({ kind }) => kind === SyntaxKind.DeclareKeyword)) continue;
+      if (statement.kind === SyntaxKind.ExportAssignment) found.push(expression!);
+      else if (modifiers?.some(({ kind }) => kind === SyntaxKind.ExportKeyword)) found.push(...declarationList?.declarations ?? []);
+      else if (statement.kind === SyntaxKind.ExportDeclaration && !moduleSpecifier) {
+        // `export { x }` names the variable.
+        for (const { name, propertyName } of exportClause?.elements ?? []) {
+          const local = loose(propertyName ?? name).text;
+          found.push(...names.filter((one) => one.text === local && loose(one.parent).name === one
+            && one.parent.kind === SyntaxKind.VariableDeclaration).map((one) => one.parent));
+        }
+      }
+    }
+    return found;
+  };
+  // Whether the value was made where it stands, or is known to be no function.
+  const surelyOwn = async (node: Node): Promise<boolean> => {
+    if (node.kind === SyntaxKind.VariableDeclaration) {
+      const { name, initializer } = node as unknown as { name: Node; initializer?: Node };
+      const statement = node.parent.parent as unknown as { declarationList?: { flags: number } };
+      return !!initializer && name.kind === SyntaxKind.Identifier && !!((statement.declarationList ?? node.parent as unknown as { flags: number }).flags & NodeFlags.Const)
+        && surelyOwn(initializer);
+    }
+    const value = bare(node);
+    if (MADE.has(value.kind) || literal(value)) return true;
+    if (value.kind === SyntaxKind.Identifier) {
+      const declarations = await declarationsOf(value);
+      if (declarations.some((one) => one && (one.kind === SyntaxKind.FunctionDeclaration || one.kind === SyntaxKind.ClassDeclaration))) return true;
+    }
+    return noFunction(await checker.getTypeAtLocation(value));
+  };
+  const noFunction = async (type: Type | undefined): Promise<boolean> => {
+    if (!type || type.flags & (TypeFlags.Any | TypeFlags.Unknown | TypeFlags.TypeParameter)) return false;
+    if (isUnionType(type)) {
+      for (const part of await type.getTypes()) if (!await noFunction(part)) return false;
+      return true;
+    }
+    return !["Function", "CallableFunction", "NewableFunction", "Object", "{}", "object"].includes(await checker.typeToString(type))
+      && (await checker.getSignaturesOfType(type, SignatureKind.Call)).length === 0;
   };
   const reaches = (node: Node) => { found.push({ node, specifier: undefined, away: true, namespace: true }); };
   // Outside a function, `arguments` is what Node gave to the file: its own exports and `module`.
   const ofFunction = (node: Node) => {
-    for (let at = node.parent; at.kind !== SyntaxKind.SourceFile; at = at.parent) {
+    for (let at = outer(node); at.kind !== SyntaxKind.SourceFile; at = outer(at)) {
       if (at.kind === SyntaxKind.FunctionDeclaration || at.kind === SyntaxKind.FunctionExpression || at.kind === SyntaxKind.MethodDeclaration
         || at.kind === SyntaxKind.Constructor || at.kind === SyntaxKind.GetAccessor || at.kind === SyntaxKind.SetAccessor) return true;
     }
@@ -202,32 +257,23 @@ export async function moduleEscapes(checker: Checker, file: SourceFile, { namesp
   // `this` can be the exports object: at the top of a CommonJS file, and in a function that is called as a member
   // of it. A member of a class or of an object is called on that one, as long as nobody takes it off.
   if (own) {
-    let taken: Set<string> | undefined;
-    // The names of members that are read other than to call them.
-    const takenOff = () => taken ??= new Set(nodes.flatMap((node) => {
-      if (node.kind === SyntaxKind.BindingElement) {
-        const { propertyName, name } = node as unknown as { propertyName?: Node; name: Node };
-        const of = loose(propertyName ?? name).text;
-        return of === undefined ? [] : [of];
-      }
-      if (node.kind !== SyntaxKind.PropertyAccessExpression) return [];
-      const up = loose(wrapped(node).parent);
-      return up.kind === SyntaxKind.CallExpression && up.expression === wrapped(node) ? [] : [(loose(node).name as Identifier).text];
-    }));
     for (const node of nodes) {
       if (node.kind !== SyntaxKind.ThisKeyword) continue;
       if (due()) await turn();
       count();
-      let at: Node = node.parent;
+      let at: Node = outer(node);
       while (at.kind !== SyntaxKind.SourceFile && at.kind !== SyntaxKind.FunctionDeclaration && at.kind !== SyntaxKind.FunctionExpression
         && at.kind !== SyntaxKind.MethodDeclaration && at.kind !== SyntaxKind.Constructor && at.kind !== SyntaxKind.GetAccessor
         && at.kind !== SyntaxKind.SetAccessor && at.kind !== SyntaxKind.PropertyDeclaration
-        && at.kind !== SyntaxKind.ClassStaticBlockDeclaration) at = at.parent;
+        && at.kind !== SyntaxKind.ClassStaticBlockDeclaration) at = outer(at);
       if (at.kind === SyntaxKind.SourceFile || at.kind === SyntaxKind.FunctionDeclaration || at.kind === SyntaxKind.FunctionExpression) reaches(node);
-      else if (at.kind === SyntaxKind.MethodDeclaration) {
-        const of = loose((at as unknown as { name: Node }).name).text;
-        if (of === undefined || takenOff().has(of)) reaches(node);
-      }
+    }
+    // A method that is taken off its object and exported is called on the exports object, by whatever route it was
+    // taken. So each exported value is one that is surely no method of another object.
+    for (const value of await exportedValues()) {
+      if (due()) await turn();
+      count();
+      if (!await surelyOwn(value)) reaches(value);
     }
   }
 

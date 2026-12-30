@@ -470,6 +470,8 @@ function closureAssumptions({ loops, more = 0, imports, constants, called, math,
       `call it before ${called ? "the file of the constant or of the called function" : "the constant's file"} has run`;
     own("module-resolution", "at run time each import leads to the JavaScript that the compiler writes for the file that it found, " +
       `and nothing changes how modules are loaded${constants || called ? early : ""}`);
+    own("external-code-leaves-exports", "the files at run time are the files read, and no code outside them, such as a package " +
+      "or the program that loads the project, replaces an export of a CommonJS module that the target takes something from");
   }
   if (math || number || object || constants || called || replaced) {
     own("search.not-searched", "the files in searchedFiles are those that were read. Not searched: folders named node_modules " +

@@ -57,6 +57,10 @@ export type Loose = {
 };
 export const loose = (node: Node) => node as unknown as Loose;
 
+// The node above, as what runs sees it: the name of a member that is computed, and what a class extends, run
+// outside the member and the class.
+export const outer = (node: Node): Node => (node.parent.kind === SyntaxKind.ComputedPropertyName ? node.parent.parent.parent : node.parent);
+
 // Without brackets, casts and `!`: a cast says nothing of what a value is.
 export function bare(node: Node): Node {
   while (node.kind === SyntaxKind.ParenthesizedExpression || node.kind === SyntaxKind.AsExpression

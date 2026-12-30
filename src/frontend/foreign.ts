@@ -3,8 +3,9 @@
 // write every built-in and every module. It counts by what is used, not by what is done with it.
 import { SyntaxKind, type BinaryExpression, type Identifier, type Node, type SourceFile } from "typescript/ast";
 import { isUnionType, SignatureKind, TypeFlags, type Checker, type Type } from "typescript/async";
+import { beyondList } from "./allowed.ts";
 import { inEmittedHelper } from "./helpers.ts";
-import { count, due, turn } from "./math.ts";
+import { due, turn } from "./math.ts";
 import { bare, loose, wrapped } from "./reached.ts";
 
 const GLOBALS = new Set(["globalThis", "window", "self", "global"]);
@@ -12,7 +13,6 @@ const GLOBALS = new Set(["globalThis", "window", "self", "global"]);
 const AGAIN = new Set([...GLOBALS, "frames", "parent", "top"]);
 const MAKERS = new Set(["eval", "Function"]);
 const TIMERS = new Set(["setTimeout", "setInterval", "setImmediate"]);
-const TRIGGERS = /eval|Function|constructor|require|import|from|setTimeout|setInterval|setImmediate|getBuiltinModule|globalThis|window|self|global|module|\\u/;
 const RUNS = /^(node:)?(vm|inspector(\/promises)?)$/;
 const LOADER = /^(node:)?module$/;
 // What of `node:module` runs and changes nothing; `createRequire` is followed as `require` is.
@@ -69,13 +69,12 @@ async function mayBeText(type: Type): Promise<boolean> {
 export async function foreignCode(
   checker: Checker, file: SourceFile, searched: (specifier: string) => boolean, declared: (specifier: string) => boolean,
 ): Promise<Node | undefined> {
-  // A file without any of these words has none of what is looked for. An identifier can be spelled with escapes.
-  if (!TRIGGERS.test(file.text)) return undefined;
   const nodes: Node[] = [];
   const todo: Node[] = [file];
+  // One visit of each node, so it is not counted as work of the search: that counts what can grow faster than the
+  // files. The event loop still gets its turns.
   for (let node = todo.pop(); node; node = todo.pop()) {
-    if (due()) await turn();
-    count();
+    if (nodes.length % 5_000 === 4_999) await turn();
     nodes.push(node);
     node.forEachChild((child) => { todo.push(child); });
   }
@@ -134,6 +133,8 @@ export async function foreignCode(
 
   // In the order of the file.
   nodes.sort((a, b) => a.pos - b.pos);
+  const beyond = await beyondList(checker, file, nodes);
+  if (beyond) return beyond;
   for (const node of nodes) {
     if (due()) await turn();
     if (inEmittedHelper(node, file)) continue;
