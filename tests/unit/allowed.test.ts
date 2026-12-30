@@ -54,6 +54,7 @@ const EXPRESSIONS: Record<string, string> = {
   a_constructor_taken_apart: "(() => { const { constructor: F } = () => 0; return F('return process')(); })()",
 };
 Object.assign(EXPRESSIONS, {
+  the_module_require: `module.require('node:process')[['main', 'Module'].join('')].require(${PATH})`,
   a_constructor_by_a_template: "[][`con${'structor'}`][`con${'structor'}`]('return process')()",
   a_constructor_among_descriptors: "Object.getOwnPropertyDescriptors(Object.getPrototypeOf(() => 0))[['construc', 'tor'].join('')].value('return process')()",
   a_constructor_taken_by_a_computed_name: "(() => { const { [['construc', 'tor'].join('')]: F } = () => 0; return F('return process')(); })()",
@@ -68,22 +69,40 @@ const SCRIPTS: Record<string, string> = {
   a_name_that_no_list_has: "somethingNew.open();\n",
   web_assembly: "WebAssembly.compile;\nconst w = WebAssembly;\n",
 };
+Object.assign(EXPRESSIONS, {
+  a_constructor_by_a_counter_given_a_name: "(() => { let i = 0; i = JSON.parse('\"constructor\"'); return ([] as any)[i][i]('return process')(); })()",
+  a_constructor_by_a_key_typed_number: "(() => { const k: number = JSON.parse('\"constructor\"'); return ([] as any)[k][k]('return process')(); })()",
+});
+Object.assign(SCRIPTS, {
+  the_result_of_on: "const p = process.on('x', () => 0);\n",
+  error_under_another_name: "const E = Error;\n",
+  error_by_a_made_key: "Error[['prepare', 'StackTrace'].join('')] = () => 0;\n",
+  error_defined_on: "Object.defineProperty(Error, 'prepare' + 'StackTrace', { value: () => 0 });\n",
+  error_as_a_prototype: "class E extends TypeError {}\nconst held = Object.getPrototypeOf(E);\n",
+  error_by_the_global_object: "const E = globalThis.Error;\n",
+  an_engine_of_crypto: "const { setEngine } = require('node:crypto');\n",
+  hooks_of_resources: "const { AsyncLocalStorage } = require('node:async_hooks');\n",
+});
 for (const [name, text] of Object.entries(SCRIPTS)) {
   test(`a way in that is on no list refuses: ${name}`, LIMIT, async (t) => {
     const found = await verdict(t, { "w/writer.cjs": text });
     assert.deepEqual([found.status, found.reasonCode], ["UNSUPPORTED", "UNSUPPORTED_CALL"]);
+    assert.equal((await verdict(t, { "w/writer.cjs": "" })).status, "PROVED", "the control is not proved");
   });
 }
 
 const HARMLESS: Record<string, string> = {
   process_by_its_listed_members: "const { env } = process;\nif (process.platform === 'linux' && typeof process !== 'undefined') process.stdout.write(String(env.A ?? process.argv[2]));\nprocess.on('exit', () => 0);\n",
   the_global_object_by_a_name: "globalThis.setTimeout(() => 0, 1);\nif (globalThis.process) globalThis.console.log(globalThis.process.env.A);\n",
-  listed_modules: "const { join } = require('node:path');\nconst { AsyncLocalStorage } = require('node:async_hooks');\nrequire('node:events');\njoin(__dirname, 'a');\n",
+  the_usual_uses_of_errors: "class E extends TypeError {}\nfunction f(e) { if (e instanceof Error) return e.message; throw new RangeError('x'); }\nprocess.on('exit', () => 0);\n",
+  listed_modules: "const { join } = require('node:path');\nrequire('node:events');\njoin(__dirname, 'a');\n",
   the_name_of_a_constructor: "class A { static n = 1; m() { return this.constructor.n + this.constructor.name; } }\nif (({}).constructor === Object) new A().m();\n",
   members_of_process_imported: "const { exit, env } = require('node:process');\nif (env.A) exit(1);\n",
   a_flag_that_nothing_declares: "if (__DEV__) 1;\n",
   a_pattern_that_leaves_one_out: "const [, b] = [1, 2];\nb;\n",
   a_record_that_starts_empty: "const out = {};\nfor (const k of ['a']) { (out[k] = out[k] || []).push(1); }\n",
+  a_member_named_by_a_symbol: "const o = {};\nconst m = o[Symbol.iterator];\n",
+  keys_made_by_arithmetic: "const data = JSON.parse('[[1]]');\nconst $get = Symbol('get');\nfor (let i = 0; i < 1; i++) { const a = data[i]; const b = data[3 * i]; const c = data[data.length - 1]; const d = data[$get]; }\n",
   a_key_that_is_a_number: "const xs = [1, 2];\nfor (let i = 0; i < 2; i += 1) xs[i] = xs[i] + 1;\n",
 };
 for (const [name, text] of Object.entries(HARMLESS)) {

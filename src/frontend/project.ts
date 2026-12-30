@@ -1473,6 +1473,55 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     return names;
   }
 
+  // The names under which these files export nothing but functions that use nothing of what they are called on: no
+  // `this`, `super`, `arguments` or `eval` anywhere in them.
+  function receiverNames(sources: readonly SourceFile[]): Set<string> {
+    const clean = (node: Node): boolean => node.kind !== SyntaxKind.ThisKeyword && node.kind !== SyntaxKind.SuperKeyword
+      && !(node.kind === SyntaxKind.Identifier && ["arguments", "eval"].includes((node as unknown as { text: string }).text))
+      && !node.forEachChild((child) => (clean(child) ? undefined : true));
+    const found = new Set<string>();
+    const other = new Set<string>();
+    for (const source of sources) {
+      const functions = new Map<string, boolean>();
+      const exports: { local: string; as: string }[] = [];
+      for (const statement of source.statements) {
+        const { modifiers, name, declarationList, exportClause, moduleSpecifier, body } = statement as unknown as {
+          modifiers?: readonly { kind: SyntaxKind }[]; name?: { text: string }; body?: Node; moduleSpecifier?: Node;
+          declarationList?: { declarations: readonly { name: { text: string }; initializer?: Node }[] };
+          exportClause?: { name?: { text: string }; elements?: readonly { name: { text: string }; propertyName?: { text: string } }[] };
+        };
+        const has = (kind: SyntaxKind) => modifiers?.some((modifier) => modifier.kind === kind) === true;
+        const local: string[] = [];
+        if (statement.kind === SyntaxKind.FunctionDeclaration) {
+          // An overload has no body and says nothing.
+          if (!body) continue;
+          const of = name?.text ?? "default";
+          functions.set(of, clean(statement));
+          local.push(of);
+        }
+        for (const declaration of declarationList?.declarations ?? []) {
+          const value = declaration.initializer;
+          functions.set(declaration.name.text, value !== undefined && (value.kind === SyntaxKind.ArrowFunction
+            || value.kind === SyntaxKind.FunctionExpression) && clean(value));
+          local.push(declaration.name.text);
+        }
+        if (statement.kind === SyntaxKind.ExportDeclaration) {
+          if (exportClause?.name) other.add(exportClause.name.text);
+          for (const element of exportClause?.elements ?? []) {
+            if (moduleSpecifier) other.add(element.name.text);
+            else exports.push({ local: (element.propertyName ?? element.name).text, as: element.name.text });
+          }
+        } else if (statement.kind === SyntaxKind.ExportAssignment) other.add("default");
+        else if (has(SyntaxKind.ExportKeyword)) {
+          if (local.length === 0 && name?.text !== undefined) other.add(name.text);
+          for (const of of local) exports.push({ local: of, as: has(SyntaxKind.DefaultKeyword) ? "default" : of });
+        }
+      }
+      for (const { local, as } of exports) (functions.get(local) === true ? found : other).add(as);
+    }
+    return new Set([...found].filter((name) => !other.has(name)));
+  }
+
   // The names that these files export themselves. `module.exports` is none: it is what Node calls the whole module.
   function exportedNames(sources: readonly SourceFile[]): Set<string> {
     const names = new Set<string>();
@@ -1559,6 +1608,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     // default can get the whole of module.exports.
     const defaults = new Set([...esm].filter((name) => hasDefault(sources.get(name)!.source!)));
     const namespaces = namespaceNames(sources);
+    const receivers = receiverNames([...modules].flatMap((name) => sources.get(name)?.source ?? []));
     const exported = exportedNames([...modules].flatMap((name) => sources.get(name)?.source ?? []));
     for (const name of [...sources.keys()].sort()) {
       const { own, source } = sources.get(name)!;
@@ -1568,7 +1618,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
       if (source.isDeclarationFile) continue;
       const foreign = await foreignIn(own, source, sources);
       if (foreign) return { file: written, line: lineOf(source, foreign) };
-      for (const { node, specifier, away, namespace, byDefault } of await moduleEscapes(own.checker, source, { namespaces, exported, own: modules.has(name) })) {
+      for (const { node, specifier, away, namespace, byDefault } of await moduleEscapes(own.checker, source, { namespaces, exported, receivers, own: modules.has(name) })) {
         if (away && namespace && fixed) continue;
         const meant = await leads(name, specifier);
         if (meant.length === 0 || (byDefault && specifier !== undefined && meant.every((one) => defaults.has(one)))) continue;

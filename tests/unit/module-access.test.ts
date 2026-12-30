@@ -8,6 +8,11 @@ const LIMIT = { timeout: 600_000 };
 const B = "export function twice(x: bigint): bigint { return x + x; }\n";
 const F = 'import { twice } from "./b.js";\nexport function f(): bigint { return twice(2n); }\n';
 
+// The same files with the files of the writer left empty: a refusal says something only where this is proved. An
+// entry names the files of an exporter that are refused by themselves.
+const writers = (files: Record<string, string>) => Object.fromEntries(Object.entries(files).map(([name, text]) =>
+  [name, /^(w\/|src\/r\.)|writer/.test(name) ? "" : text]));
+
 async function verdict(t: TestContext, files: Record<string, string>, type = "commonjs") {
   const s = setup(t, {
     files: { "package.json": JSON.stringify({ type }), "tsconfig.json": JSON.stringify({ compilerOptions: { outDir: "dist", rootDir: "src" }, files: ["src/b.ts", "src/f.ts"] }), "src/b.ts": B, "src/f.ts": F, ...files },
@@ -29,7 +34,9 @@ const HEADS: Record<string, string> = {
 for (const [name, head] of Object.entries(HEADS)) {
   for (const [exported, extra] of [["without", ""], ["with", "export default 1n;\n"]] as const) {
     test(`a name that Node adds to a CommonJS module: ${name}, ${exported} a default`, LIMIT, async (t) => {
-      assert.deepEqual(await verdict(t, { "src/b.ts": B + extra, "w/writer.mjs": `${head}\n${WRITE}` }), REFUSED);
+      const files = { "src/b.ts": B + extra, "w/writer.mjs": `${head}\n${WRITE}` };
+      assert.deepEqual(await verdict(t, files), REFUSED);
+      assert.deepEqual(await verdict(t, writers(files)), ["PROVED", null], "the control is not proved");
     });
   }
 }
@@ -44,7 +51,7 @@ const OTHERS: Record<string, Record<string, string>> = {
 };
 Object.assign(OTHERS, {
   the_arguments_of_the_file: { "w/writer.cjs": "require('../src/f.js');\narguments[2].children[0].children[0].exports.twice = () => 0n;\n" },
-  its_this_given_out: { "src/b.ts": `${B}// @ts-ignore\nexport const self: any = this;\n`, "w/writer.cjs": "const { self } = require('../src/b.js');\nself.twice = () => 0n;\n" },
+  its_this_given_out: { "src/b.ts": `${B}export const self: any = this;\n`, "w/writer.cjs": "const { self } = require('../src/b.js');\nself.twice = () => 0n;\n" },
   the_cache_of_the_module_builtin: { "w/writer.cjs": "require('../src/f.js');\nconst held = require('node:module');\nheld._cache[require.resolve('../src/b.js')].exports.twice = () => 0n;\n" },
   the_module_builtin_imported: { "w/writer.mjs": "import Module from 'node:module';\nimport '../src/b.js';\nModule._cache[new URL('../src/b.js', import.meta.url).pathname].exports.twice = () => 0n;\n" },
   this_of_a_plain_call_of_an_export: { "src/b.ts": `${B}export function grab(this: any): void { this.twice = () => 0n; }\n`, "w/writer.cjs": "const M = require('../src/b.js');\nM.grab();\n" },
@@ -52,14 +59,23 @@ Object.assign(OTHERS, {
   a_method_taken_off_its_object: { "src/b.ts": `${B}const o = { grab() { (this as any).twice = () => 0n; } };\nexport const grab = o.grab;\n`, "w/writer.cjs": "const M = require('../src/b.js');\nM.grab();\n" },
   the_module_builtin_of_the_process: { "w/writer.cjs": "require('../src/f.js');\nconst held = process.getBuiltinModule('module');\nheld._cache[require.resolve('../src/b.js')].exports.twice = () => 0n;\n" },
 });
+Object.assign(OTHERS, {
+  a_call_of_an_export_that_nothing_names: { "src/b.ts": `${B}const ops = { take(this: any) { return this; } };\nconst K: any = ['ta', 'ke'].join('');\nexport const grab: any = (ops as any)[K];\n`, "w/writer.cjs": "const M = require('../src/b.js').grab();\nM.twice = () => 0n;\n" },
+  a_tagged_template_on_the_module: { "src/b.ts": `${B}export function tag(this: any) { return this; }\n`, "w/writer.cjs": "const b = require('../src/b.js');\nb.tag``.twice = () => 0n;\n" },
+  a_call_on_the_module_by_a_computed_name: { "w/writer.cjs": "const b = require('../src/b.js');\nconst k = ['twi', 'ce'].join('');\nb[k](1n);\n" },
+  a_call_of_a_value_of_the_module: { "src/b.ts": `${B}const made = () => twice;\nexport const other = made();\n`, "w/writer.cjs": "const b = require('../src/b.js');\nb.other(1n);\n" },
+});
+const EXPORTER_ALONE = new Set(["its_exports_given_out", "its_this_given_out", "arguments_in_the_name_of_a_method"]);
 for (const [name, files] of Object.entries(OTHERS)) {
   test(`another way to a module object refuses: ${name}`, LIMIT, async (t) => {
     assert.deepEqual(await verdict(t, files), REFUSED);
+    const control = EXPORTER_ALONE.has(name) ? { ...writers(files), "src/b.ts": B } : writers(files);
+    assert.deepEqual(await verdict(t, control), ["PROVED", null], "the control is not proved");
   });
 }
 
 Object.assign(OTHERS, {
-  arguments_in_the_name_of_a_method: { "src/b.ts": `${B}// @ts-ignore\nlet s: any; class C { [(s = arguments[0], 'k')]() {} }\nexport const held: any = s;\n`, "w/writer.cjs": "const { held: M } = require('../src/b.js');\nM.twice = () => 0n;\n" },
+  arguments_in_the_name_of_a_method: { "src/b.ts": `${B}let s: any; class C { [(s = arguments[0], 'k')]() {} }\nexport const held: any = s;\n`, "w/writer.cjs": "const { held: M } = require('../src/b.js');\nM.twice = () => 0n;\n" },
   a_method_taken_by_a_made_name: { "src/b.ts": `${B}const o = { take(this: any) { return this; } };\nconst K: any = ['ta', 'ke'].join('');\nexport const grab: any = (o as any)[K];\n`, "w/writer.cjs": "const M = require('../src/b.js').grab();\nM.twice = () => 0n;\n" },
   a_method_out_of_a_list_of_values: { "src/b.ts": `${B}const o = { take(this: any) { return this; } };\nconst [t] = Object.values(o);\nexport { t as grab };\n`, "w/writer.cjs": "const M = require('../src/b.js').grab();\nM.twice = () => 0n;\n" },
 });
@@ -69,6 +85,7 @@ const HARMLESS: Record<string, [Record<string, string>, string]> = {
   a_type_beside_a_value: [{ "src/b.ts": `${B}export interface Pair { a: bigint }\n`, "src/other.ts": 'import { Pair, twice } from "./b.js";\nexport const four = (p: Pair) => twice(p.a);\n' }, "commonjs"],
   a_name_behind_a_barrel: [{ "src/r.ts": 'export * from "./b.js";\n', "src/other.ts": 'import { twice } from "./r.js";\nexport const four = () => twice(2n);\n' }, "commonjs"],
   its_own_exports: [{ "w/config.cjs": "module.exports = { a: 1 };\nif (require.main === module) exports.b = module.id;\n" }, "commonjs"],
+  calls_on_the_module_of_plain_functions: [{ "src/b.ts": `${B}export const thrice = (x: bigint) => x * 3n;\nexport class C { static s() { return this.name; } }\n`, "w/use.cjs": "const b = require('../src/b.js');\nb.twice(1n);\nb.thrice(1n);\nnew b.C();\nb.C.s();\n" }, "commonjs"],
   this_of_an_object: [{ "src/b.ts": `${B}export class A { a = 1n; get() { return this.a; } }\n` }, "commonjs"],
   the_loader_from_the_module_builtin: [{ "w/load.mjs": "import { createRequire, builtinModules } from 'node:module';\nexport const fs = createRequire(import.meta.url)('node:fs');\nexport const all = builtinModules;\n" }, "commonjs"],
   arguments_of_a_function: [{ "w/count.cjs": "exports.count = function () { return arguments.length; };\n" }, "commonjs"],
