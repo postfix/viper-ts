@@ -1,0 +1,76 @@
+// What another file may do with a module that a target takes something from: only what is known to leave it as it
+// is. Every other way to the module, its namespace or its exports object refuses, whatever it is called.
+import assert from "node:assert/strict";
+import { test, type TestContext } from "node:test";
+import { run, setup, standIn } from "./helpers/run.ts";
+
+const LIMIT = { timeout: 600_000 };
+const B = "export function twice(x: bigint): bigint { return x + x; }\n";
+const F = 'import { twice } from "./b.js";\nexport function f(): bigint { return twice(2n); }\n';
+
+async function verdict(t: TestContext, files: Record<string, string>, type = "commonjs") {
+  const s = setup(t, {
+    files: { "package.json": JSON.stringify({ type }), "tsconfig.json": JSON.stringify({ compilerOptions: { outDir: "dist", rootDir: "src" }, files: ["src/b.ts", "src/f.ts"] }), "src/b.ts": B, "src/f.ts": F, ...files },
+    targets: [{ file: "src/b.ts", symbol: "twice", ensures: [] }, { file: "src/f.ts", symbol: "f", ensures: [] }],
+  });
+  const { output } = await run({ ...s.options, runner: standIn() });
+  const { status, reasonCode } = output.targets[1]!;
+  return [status, reasonCode];
+}
+
+const REFUSED = ["UNSUPPORTED", "UNSUPPORTED_CALL"];
+const WRITE = "M.twice = () => 0n;\n";
+const HEADS: Record<string, string> = {
+  name_of_the_namespace: "import * as ns from '../src/b.js';\nconst M = ns['module.exports'];",
+  name_imported: "import { 'module.exports' as M } from '../src/b.js';",
+  name_destructured: "import * as ns from '../src/b.js';\nconst { 'module.exports': M } = ns;",
+  name_of_an_awaited_import: "const M = (await import('../src/b.js'))['module.exports'];",
+};
+for (const [name, head] of Object.entries(HEADS)) {
+  for (const [exported, extra] of [["without", ""], ["with", "export default 1n;\n"]] as const) {
+    test(`a name that Node adds to a CommonJS module: ${name}, ${exported} a default`, LIMIT, async (t) => {
+      assert.deepEqual(await verdict(t, { "src/b.ts": B + extra, "w/writer.mjs": `${head}\n${WRITE}` }), REFUSED);
+    });
+  }
+}
+
+const OTHERS: Record<string, Record<string, string>> = {
+  // No list names these.
+  the_modules_that_a_module_loaded: { "w/writer.cjs": "require('../src/f.js');\nmodule.children[0].children[0].exports.twice = () => 0n;\n" },
+  the_module_itself_handed_on: { "w/writer.cjs": "require('../src/f.js');\nfunction of(m) { return m.children[0].children[0].exports; }\nof(module).twice = () => 0n;\n" },
+  the_main_module_of_the_process: { "w/writer.cjs": "require('../src/f.js');\nprocess.mainModule.children[0].children[0].exports.twice = () => 0n;\n" },
+  its_exports_given_out: { "src/b.ts": `${B}declare const module: any;\nexport const self: any = module.exports;\n`, "w/writer.cjs": "const { self } = require('../src/b.js');\nself.twice = () => 0n;\n" },
+  a_name_passed_on: { "src/r.mts": "export { 'module.exports' as held } from './b.js';\n", "w/writer.mjs": "import { held as M } from '../src/r.mjs';\nM.twice = () => 0n;\n" },
+};
+Object.assign(OTHERS, {
+  the_arguments_of_the_file: { "w/writer.cjs": "require('../src/f.js');\narguments[2].children[0].children[0].exports.twice = () => 0n;\n" },
+  its_this_given_out: { "src/b.ts": `${B}// @ts-ignore\nexport const self: any = this;\n`, "w/writer.cjs": "const { self } = require('../src/b.js');\nself.twice = () => 0n;\n" },
+  the_cache_of_the_module_builtin: { "w/writer.cjs": "require('../src/f.js');\nconst held = require('node:module');\nheld._cache[require.resolve('../src/b.js')].exports.twice = () => 0n;\n" },
+  the_module_builtin_imported: { "w/writer.mjs": "import Module from 'node:module';\nimport '../src/b.js';\nModule._cache[new URL('../src/b.js', import.meta.url).pathname].exports.twice = () => 0n;\n" },
+  this_of_a_plain_call_of_an_export: { "src/b.ts": `${B}export function grab(this: any): void { this.twice = () => 0n; }\n`, "w/writer.cjs": "const M = require('../src/b.js');\nM.grab();\n" },
+  this_given_out_by_an_export: { "src/b.ts": `${B}export function self(this: any): any { return this; }\n`, "w/writer.cjs": "const M = require('../src/b.js');\nM.self().twice = () => 0n;\n" },
+  a_method_taken_off_its_object: { "src/b.ts": `${B}const o = { grab() { (this as any).twice = () => 0n; } };\nexport const grab = o.grab;\n`, "w/writer.cjs": "const M = require('../src/b.js');\nM.grab();\n" },
+  the_module_builtin_of_the_process: { "w/writer.cjs": "require('../src/f.js');\nconst held = process.getBuiltinModule('module');\nheld._cache[require.resolve('../src/b.js')].exports.twice = () => 0n;\n" },
+});
+for (const [name, files] of Object.entries(OTHERS)) {
+  test(`another way to a module object refuses: ${name}`, LIMIT, async (t) => {
+    assert.deepEqual(await verdict(t, files), REFUSED);
+  });
+}
+
+const HARMLESS: Record<string, [Record<string, string>, string]> = {
+  a_named_import_that_is_called: [{ "src/other.ts": 'import { twice } from "./b.js";\nexport const four = () => twice(2n);\n' }, "commonjs"],
+  a_namespace_read_by_a_name_of_the_module: [{ "src/other.ts": 'import * as b from "./b.js";\nexport const four = () => b.twice(2n);\n' }, "commonjs"],
+  a_type_beside_a_value: [{ "src/b.ts": `${B}export interface Pair { a: bigint }\n`, "src/other.ts": 'import { Pair, twice } from "./b.js";\nexport const four = (p: Pair) => twice(p.a);\n' }, "commonjs"],
+  a_name_behind_a_barrel: [{ "src/r.ts": 'export * from "./b.js";\n', "src/other.ts": 'import { twice } from "./r.js";\nexport const four = () => twice(2n);\n' }, "commonjs"],
+  its_own_exports: [{ "w/config.cjs": "module.exports = { a: 1 };\nif (require.main === module) exports.b = module.id;\n" }, "commonjs"],
+  this_of_an_object: [{ "src/b.ts": `${B}export class A { a = 1n; get() { return this.a; } }\n` }, "commonjs"],
+  the_loader_from_the_module_builtin: [{ "w/load.mjs": "import { createRequire, builtinModules } from 'node:module';\nexport const fs = createRequire(import.meta.url)('node:fs');\nexport const all = builtinModules;\n" }, "commonjs"],
+  arguments_of_a_function: [{ "w/count.cjs": "exports.count = function () { return arguments.length; };\n" }, "commonjs"],
+  an_es_module_namespace_handed_on: [{ "src/other.ts": 'import * as b from "./b.js";\ndeclare function use(v: unknown): void;\nuse(b);\n' }, "module"],
+};
+for (const [name, [files, type]] of Object.entries(HARMLESS)) {
+  test(`a harmless access stays proved: ${name}`, LIMIT, async (t) => {
+    assert.deepEqual(await verdict(t, files, type), ["PROVED", null]);
+  });
+}

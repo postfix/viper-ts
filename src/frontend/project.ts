@@ -1473,6 +1473,34 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     return names;
   }
 
+  // The names that these files export themselves. `module.exports` is none: it is what Node calls the whole module.
+  function exportedNames(sources: readonly SourceFile[]): Set<string> {
+    const names = new Set<string>();
+    const bound = (node: Node | undefined) => {
+      if (!node) return;
+      if (node.kind === SyntaxKind.Identifier || node.kind === SyntaxKind.StringLiteral) names.add((node as unknown as { text: string }).text);
+      else node.forEachChild((child) => { bound((child as unknown as { name?: Node }).name); });
+    };
+    for (const source of sources) {
+      for (const statement of source.statements) {
+        const { modifiers, name, declarationList, exportClause } = statement as unknown as {
+          modifiers?: readonly { kind: SyntaxKind }[]; name?: Node;
+          declarationList?: { declarations: readonly { name: Node }[] };
+          exportClause?: { name?: Node; elements?: readonly { name: Node }[] };
+        };
+        if (statement.kind === SyntaxKind.ExportDeclaration) {
+          bound(exportClause?.name);
+          for (const element of exportClause?.elements ?? []) bound(element.name);
+        } else if (modifiers?.some(({ kind }) => kind === SyntaxKind.ExportKeyword)) {
+          bound(name);
+          for (const declaration of declarationList?.declarations ?? []) bound(declaration.name);
+        }
+      }
+    }
+    names.delete("module.exports");
+    return names;
+  }
+
   // Where a file of the project writes what one of the modules `read` is, or lets it go where it can be written:
   // also for a module that its text does not tell. What a target imports from there can then be another value.
   async function importWrite(read: readonly string[]): Promise<{ file: string; line: number; blocked?: string } | undefined> {
@@ -1531,6 +1559,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     // default can get the whole of module.exports.
     const defaults = new Set([...esm].filter((name) => hasDefault(sources.get(name)!.source!)));
     const namespaces = namespaceNames(sources);
+    const exported = exportedNames([...modules].flatMap((name) => sources.get(name)?.source ?? []));
     for (const name of [...sources.keys()].sort()) {
       const { own, source } = sources.get(name)!;
       // The search for a built-in refuses a file that it cannot read, and so does this one.
@@ -1539,7 +1568,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
       if (source.isDeclarationFile) continue;
       const foreign = await foreignIn(own, source, sources);
       if (foreign) return { file: written, line: lineOf(source, foreign) };
-      for (const { node, specifier, away, namespace, byDefault } of await moduleEscapes(own.checker, source, namespaces)) {
+      for (const { node, specifier, away, namespace, byDefault } of await moduleEscapes(own.checker, source, { namespaces, exported, own: modules.has(name) })) {
         if (away && namespace && fixed) continue;
         const meant = await leads(name, specifier);
         if (meant.length === 0 || (byDefault && specifier !== undefined && meant.every((one) => defaults.has(one)))) continue;

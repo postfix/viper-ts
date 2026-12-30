@@ -30,10 +30,23 @@ const literal = (node: Node | undefined) => node !== undefined
   && (node.kind === SyntaxKind.StringLiteral || node.kind === SyntaxKind.NoSubstitutionTemplateLiteral);
 const textOf = (node: Node | undefined) => (literal(node) ? loose(node!).text : undefined);
 
-// `namespaces`: the names under which a file exports a whole module, so that the member of that name is one.
-export async function moduleEscapes(checker: Checker, file: SourceFile, namespaces: ReadonlySet<string>): Promise<ModuleEscape[]> {
+// What a file may ask of its own `module`: the object itself and everything else on it can lead to the exports
+// objects of other files.
+const OF_MODULE = new Set(["exports", "id", "filename", "path", "paths", "loaded", "require", "hot"]);
+
+export interface Watched {
+  // The names under which a file exports a whole module, so that the member of that name is one.
+  namespaces: ReadonlySet<string>;
+  // The names that the modules in question export themselves. Only these, read from a module, are known to give
+  // what that export is: `default` and `module.exports` are what Node adds, and so may be others.
+  exported: ReadonlySet<string>;
+  // Whether this file is one of the modules in question, so that its own `exports` are what must not change.
+  own: boolean;
+}
+
+export async function moduleEscapes(checker: Checker, file: SourceFile, { namespaces, exported, own }: Watched): Promise<ModuleEscape[]> {
   // An identifier can be spelled with escapes.
-  if (!/require|import|\\u/i.test(file.text)) return [];
+  if (!/require|import|module|exports|from|arguments|\\u/i.test(file.text) && !(own && /\bthis\b/.test(file.text))) return [];
   const nodes: Node[] = [];
   const todo: Node[] = [file];
   for (let node = todo.pop(); node; node = todo.pop()) {
@@ -131,10 +144,109 @@ export async function moduleEscapes(checker: Checker, file: SourceFile, namespac
     found.push({ node: value, specifier: undefined });
   }
 
+  // A name that the module does not export is not known to give less than the module.
+  const unlisted = (name: string) => name !== "default" && !namespaces.has(name) && !exported.has(name);
+  // Whether a name of the file stands for what Node gives it, and not for a value of the file.
+  const free = async (name: Identifier) => {
+    const symbol = await checker.getSymbolAtLocation(name);
+    if (!symbol) return true;
+    const declarations = await Promise.all(symbol.declarations.map((one) => one.resolve()));
+    return declarations.every((one) => !one || one.getSourceFile().isDeclarationFile || one.kind === SyntaxKind.SourceFile
+      || loose(one).modifiers?.some(({ kind }) => kind === SyntaxKind.DeclareKeyword)
+      || loose(one.parent?.parent).modifiers?.some(({ kind }) => kind === SyntaxKind.DeclareKeyword));
+  };
+  const reaches = (node: Node) => { found.push({ node, specifier: undefined, away: true, namespace: true }); };
+  // Outside a function, `arguments` is what Node gave to the file: its own exports and `module`.
+  const ofFunction = (node: Node) => {
+    for (let at = node.parent; at.kind !== SyntaxKind.SourceFile; at = at.parent) {
+      if (at.kind === SyntaxKind.FunctionDeclaration || at.kind === SyntaxKind.FunctionExpression || at.kind === SyntaxKind.MethodDeclaration
+        || at.kind === SyntaxKind.Constructor || at.kind === SyntaxKind.GetAccessor || at.kind === SyntaxKind.SetAccessor) return true;
+    }
+    return false;
+  };
+  for (const name of names) {
+    const { text } = name;
+    if (text !== "module" && text !== "mainModule" && text !== "arguments" && !(own && text === "exports")) continue;
+    if (due()) await turn();
+    count();
+    const value = wrapped(name);
+    const parent = loose(value.parent);
+    if ((parent.kind >= SyntaxKind.FirstTypeNode && parent.kind <= SyntaxKind.LastTypeNode) || parent.kind === SyntaxKind.TypeOfExpression) continue;
+    if (text === "arguments") {
+      if (!((parent.name === value && parent.kind !== SyntaxKind.ShorthandPropertyAssignment)) && !ofFunction(name)) reaches(value);
+      continue;
+    }
+    if (text === "mainModule") {
+      // `process.mainModule`: the module that Node started, with all that it loaded. Its `require` is followed above.
+      if (parent.kind !== SyntaxKind.PropertyAccessExpression || parent.name !== value) continue;
+      const up = loose(wrapped(value.parent).parent);
+      if (up.kind === SyntaxKind.BinaryExpression && !assigns((wrapped(value.parent).parent as BinaryExpression).operatorToken.kind)) continue;
+      if (up.kind === SyntaxKind.PropertyAccessExpression && (up.name as Identifier).text === "require") continue;
+      reaches(value.parent);
+      continue;
+    }
+    // A name of a declaration or of a member is no value.
+    if ((parent.name === value && parent.kind !== SyntaxKind.ShorthandPropertyAssignment)
+      || (value.parent as unknown as { propertyName?: Node }).propertyName === value || !await free(name)) continue;
+    // `require.main === module` compares.
+    if (parent.kind === SyntaxKind.BinaryExpression && !assigns((value.parent as BinaryExpression).operatorToken.kind)) continue;
+    if (text === "module" && parent.expression === value && (parent.kind === SyntaxKind.PropertyAccessExpression
+      || parent.kind === SyntaxKind.ElementAccessExpression)) {
+      const member = parent.kind === SyntaxKind.PropertyAccessExpression ? (parent.name as Identifier).text
+        : textOf(bare((value.parent as unknown as { argumentExpression: Node }).argumentExpression));
+      if (member !== undefined && OF_MODULE.has(member) && !(own && member === "exports")) continue;
+    }
+    reaches(value);
+  }
+
+  // `this` can be the exports object: at the top of a CommonJS file, and in a function that is called as a member
+  // of it. A member of a class or of an object is called on that one, as long as nobody takes it off.
+  if (own) {
+    let taken: Set<string> | undefined;
+    // The names of members that are read other than to call them.
+    const takenOff = () => taken ??= new Set(nodes.flatMap((node) => {
+      if (node.kind === SyntaxKind.BindingElement) {
+        const { propertyName, name } = node as unknown as { propertyName?: Node; name: Node };
+        const of = loose(propertyName ?? name).text;
+        return of === undefined ? [] : [of];
+      }
+      if (node.kind !== SyntaxKind.PropertyAccessExpression) return [];
+      const up = loose(wrapped(node).parent);
+      return up.kind === SyntaxKind.CallExpression && up.expression === wrapped(node) ? [] : [(loose(node).name as Identifier).text];
+    }));
+    for (const node of nodes) {
+      if (node.kind !== SyntaxKind.ThisKeyword) continue;
+      if (due()) await turn();
+      count();
+      let at: Node = node.parent;
+      while (at.kind !== SyntaxKind.SourceFile && at.kind !== SyntaxKind.FunctionDeclaration && at.kind !== SyntaxKind.FunctionExpression
+        && at.kind !== SyntaxKind.MethodDeclaration && at.kind !== SyntaxKind.Constructor && at.kind !== SyntaxKind.GetAccessor
+        && at.kind !== SyntaxKind.SetAccessor && at.kind !== SyntaxKind.PropertyDeclaration
+        && at.kind !== SyntaxKind.ClassStaticBlockDeclaration) at = at.parent;
+      if (at.kind === SyntaxKind.SourceFile || at.kind === SyntaxKind.FunctionDeclaration || at.kind === SyntaxKind.FunctionExpression) reaches(node);
+      else if (at.kind === SyntaxKind.MethodDeclaration) {
+        const of = loose((at as unknown as { name: Node }).name).text;
+        if (of === undefined || takenOff().has(of)) reaches(node);
+      }
+    }
+  }
+
   for (const node of nodes) {
     if (due()) await turn();
     count();
-    if (node.kind === SyntaxKind.CallExpression && (node as CallExpression).expression.kind === SyntaxKind.ImportKeyword) {
+    if (node.kind === SyntaxKind.ExportDeclaration) {
+      // `export { x } from`: a name that the module does not export hands out what Node gives under it.
+      const { moduleSpecifier, exportClause, isTypeOnly } = node as unknown as {
+        moduleSpecifier?: Node; isTypeOnly?: boolean;
+        exportClause?: { elements?: readonly { name: Node; propertyName?: Node; isTypeOnly?: boolean }[] };
+      };
+      if (!moduleSpecifier || isTypeOnly) continue;
+      for (const element of exportClause?.elements ?? []) {
+        if (!element.isTypeOnly && unlisted(loose(element.propertyName ?? element.name).text!)) {
+          found.push({ node: element.name, specifier: textOf(moduleSpecifier), away: true, namespace: true });
+        }
+      }
+    } else if (node.kind === SyntaxKind.CallExpression && (node as CallExpression).expression.kind === SyntaxKind.ImportKeyword) {
       // A promise of the module: only `await` gives the module to what can be followed.
       const call = wrapped(node);
       const parent = loose(call.parent);
@@ -165,6 +277,7 @@ export async function moduleEscapes(checker: Checker, file: SourceFile, namespac
         if (element.isTypeOnly) continue;
         if (imported === "default") hold(element.name, specifier, { byDefault: true });
         else if (namespaces.has(imported)) hold(element.name, specifier, { namespace: true });
+        else if (unlisted(imported)) found.push({ node: element.name, specifier, away: true, namespace: true });
       }
     }
   }
@@ -198,6 +311,10 @@ export async function moduleEscapes(checker: Checker, file: SourceFile, namespac
         : bare((at.parent as unknown as { argumentExpression: Node }).argumentExpression);
       const member_ = loose(read!).text;
       if (member_ === "default" || (member_ !== undefined && namespaces.has(member_))) values.push({ node: at.parent, specifier, ...kind });
+      else if (member_ !== undefined && unlisted(member_)) {
+        // A namespace object of an ES module has no other names. The default of a module is judged as a default.
+        found.push({ node: at.parent, specifier, away: true, ...(byDefault ? { byDefault } : { namespace: true }) });
+      }
       // A write of a member, also of a member of a member.
       let member = wrapped(at.parent);
       for (;;) {
@@ -232,7 +349,10 @@ export async function moduleEscapes(checker: Checker, file: SourceFile, namespac
           else {
             for (const element of elements) {
               const taken = loose(element.propertyName ?? element.name).text!;
-              if (taken !== "default" && !namespaces.has(taken)) continue;
+              if (taken !== "default" && !namespaces.has(taken)) {
+                if (unlisted(taken)) found.push({ node: element.name, specifier, away: true, ...(byDefault ? { byDefault } : { namespace: true }) });
+                continue;
+              }
               if (element.name.kind === SyntaxKind.Identifier) hold(element.name, specifier, kind);
               else escapes();
             }
