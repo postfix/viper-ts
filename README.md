@@ -7,6 +7,9 @@ Viper-TS is designed to make formal verification practical for ordinary TypeScri
 
 > **The qualification record lists the open capability gates for the pinned toolchain.** [The support guide](doc/support.md) describes the supported TypeScript subset, including dense arrays of scalars or records and bounded quantifiers in contracts. [The qualification record](semantics/qualification.json) lists the evidence for each rule. There is no published package or runner. [The development specification](doc/SPEC-DRAFT.md) defines the release requirements.
 
+> [!WARNING]
+> **A `PROVED` result can be wrong when another file changes a module that your function uses.** Known since 30 December 2026, not fixed on `main` yet. If another file of the program writes to a member of an imported module, Viper-TS can miss that write and still report `PROVED`, although the function breaks its contract when it runs. Until this is fixed, do not rely on `PROVED` for a function that uses an imported module unless you have checked that no file of the program changes that module. A fix is in progress.
+
 ## Why Viper-TS?
 
 TypeScript catches many static type errors, but its types do not prove arbitrary functional properties, runtime input validity, or the absence of incorrect heap mutations. Property-based testing can discover counterexamples but cannot generally prove a contract for every admitted input.
