@@ -80,6 +80,8 @@ export interface Claim {
   permissionPolicy?: typeof PERMISSION_POLICY;
   // The files that the searches for replaced built-ins and early calls read (project.ts), sorted by path.
   searchedFiles?: { path: string; sha256: string }[];
+  // The packages that the program takes something from, where search.not-searched is assumed.
+  packages?: string[];
   // Where code of the searched files reads a property by a name that only the run knows, as `path:line`: every one.
   computedReads?: { places: string[] };
   // Where such code takes a built-in as a value: no place says where it is then used.
@@ -504,6 +506,11 @@ export const takenText = ({ name, place }: NonNullable<Claim["takenBuiltins"]>[n
 export const handedText = ({ name, place }: NonNullable<Claim["handedBuiltins"]>[number]) =>
   `${name} is handed to other code here, which could run any code, and is assumed not to: ${place}`;
 
+// The line that is printed beside a proof of a program that uses packages.
+export const packagesLine = (packages: readonly string[]) => `search.not-searched, ${packages.length} ${
+  packages.length === 1 ? "package" : "packages"} in node_modules: what they do, and what they hand to the program, ` +
+  "is assumed to leave the built-ins and this module alone";
+
 function computedReadAssumptions({ computedReads, takenBuiltins, handedBuiltins }: ReturnType<typeof computedReadsOf>): Assumption[] {
   const entry = (id: string, text: string): Assumption => ({ id, text, source: "viper-ts", origin: "verifier" });
   return [
@@ -535,7 +542,9 @@ function closureAssumptions({ loops, more = 0, imports, constants, called, math,
     own("search.not-searched", "the files in searchedFiles are those that were read. Not searched: folders named node_modules " +
       "and .git, files outside the project folder, links, declaration files, " +
       "files of other kinds (such as .html), and code that the program loading the project brings in. No command line flag and no " +
-      "NODE_OPTIONS loads or changes code before the program runs");
+      "NODE_OPTIONS loads or changes code before the program runs. Packages in node_modules are not searched; what they do, " +
+      "and what they hand to the program, such as a function that loads or runs code, is assumed to leave the built-ins " +
+      "and this module alone");
     own("declared-types", "at run time every value has its declared type, where nothing one step from it in the searched files " +
       "shows otherwise: the parameters of the target, and every value that becomes a computed key or is read from an object. " +
       "A cast, any or unknown further away, and a caller outside the searched files, can give another value");

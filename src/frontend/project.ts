@@ -110,6 +110,8 @@ export interface ProjectTarget {
   calledEarly(files: readonly string[], functionValues?: boolean): Promise<string | undefined>;
   /** The files that the searches for replaced built-ins and for early calls read, by path, with their hashes. */
   searchedFiles(searches: { builtins: boolean; calls: boolean }): Promise<{ path: string; sha256: string }[]>;
+  // The names of the packages that the files of the program take something from, sorted.
+  packagesUsed(searches: { builtins: boolean; calls: boolean }): Promise<string[]>;
   // Where an import of one of the modules `read` can be replaced through require().
   importWrite(read: readonly string[], places?: Set<string>): Promise<{ file: string; line: number; blocked?: string } | undefined>;
   // The compile target is missing or below ES2021: see numberLiteralProblem.
@@ -450,6 +452,11 @@ const specifierOf = (statement: ImportDeclaration | ExportDeclaration) => (state
 
 // The specifiers that a path, a URL or an "imports" entry of package.json takes, and no name of a package.
 const NO_PACKAGE_NAME = /^(\.\.?(\/|$)|\/|#|[a-z][a-z0-9+.-]*:)/i;
+
+// The modules of Node, which are no packages.
+const OF_NODE = new Set(("assert async_hooks buffer child_process cluster console constants crypto dgram diagnostics_channel dns "
+  + "domain events fs http http2 https inspector module net os path perf_hooks process punycode querystring readline repl "
+  + "stream string_decoder sys timers tls trace_events tty url util v8 vm wasi worker_threads zlib").split(" "));
 
 // Node reads a name with a scheme as a URL, after it has dropped tabs and line ends and what is before the name in
 // blanks and control characters. What such a URL loads, the ending does not say: `data:` holds the code itself.
@@ -1650,6 +1657,49 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     }).sort((a, b) => (a.path < b.path ? -1 : 1));
   }
 
+  // The specifiers by which a file takes something that is there at run time.
+  const specifiers = new Map<SourceFile, Node[]>();
+  function specifiersOf(source: SourceFile): Node[] {
+    let found = specifiers.get(source);
+    if (found) return found;
+    specifiers.set(source, found = []);
+    const todo: Node[] = [source];
+    for (let node = todo.pop(); node; node = todo.pop()) {
+      node.forEachChild((child) => { todo.push(child); });
+      const { moduleSpecifier, moduleReference, importClause, isTypeOnly, expression, arguments: given } = node as unknown as {
+        moduleSpecifier?: Node; moduleReference?: { expression?: Node }; importClause?: { phaseModifier?: SyntaxKind };
+        isTypeOnly?: boolean; expression?: Node & { text?: string }; arguments?: readonly Node[];
+      };
+      const taken = node.kind === SyntaxKind.ImportDeclaration || node.kind === SyntaxKind.ExportDeclaration
+        ? (isTypeOnly || importClause?.phaseModifier === SyntaxKind.TypeKeyword ? undefined : moduleSpecifier)
+        : node.kind === SyntaxKind.ImportEqualsDeclaration ? (isTypeOnly ? undefined : moduleReference?.expression)
+          : node.kind === SyntaxKind.CallExpression && (expression!.kind === SyntaxKind.ImportKeyword || expression!.text === "require")
+            ? given![0] : undefined;
+      if (taken?.kind === SyntaxKind.StringLiteral || taken?.kind === SyntaxKind.NoSubstitutionTemplateLiteral) found.push(taken);
+    }
+    return found;
+  }
+
+  async function packagesUsed({ builtins }: { builtins: boolean; calls: boolean }): Promise<string[]> {
+    const read = new Map<string, { own: Project; source: SourceFile | undefined }>(await (graph ??= loadGraph()));
+    // Also the files of the project folder that no program has.
+    if (builtins) for (const [name, one] of (await (searchable ??= searchedSources())).sources) if (!read.has(name)) read.set(name, one);
+    const names = new Set<string>();
+    for (const { own, source } of read.values()) {
+      for (const node of source && !source.isDeclarationFile ? specifiersOf(source) : []) {
+        const text = (node as unknown as { text: string }).text;
+        if (NO_PACKAGE_NAME.test(text)) continue;
+        const parts = text.split("/");
+        if (OF_NODE.has(parts[0]!)) continue;
+        // Another name for a file of the project, as of `paths`.
+        const declarations = (await own.checker.getSymbolAtLocation(node))?.declarations ?? [];
+        if (declarations.some(({ kind, path }) => kind === SyntaxKind.SourceFile && !installed(path) && !/\.d(\.[^./]+)?\.[cm]?ts$/.test(path))) continue;
+        names.add(parts.slice(0, text.startsWith("@") ? 2 : 1).join("/"));
+      }
+    }
+    return [...names].sort();
+  }
+
   // Design "A changed Math": the same answer for every target, so it is found once.
   const searched = new Map<Intrinsic, { places: Set<string>; found: Promise<{ file: string; line: number; blocked?: string } | undefined> }>();
   async function searchFor(intrinsic: Intrinsic, places: Set<string>) {
@@ -1792,7 +1842,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
         for (const place of search.places) places?.add(place);
         return found;
       },
-      ...constantsFor(own, source, node, printsSeparatedLiterals), calledEarly, searchedFiles, importWrite,
+      ...constantsFor(own, source, node, printsSeparatedLiterals), calledEarly, searchedFiles, packagesUsed, importWrite,
       ...(javascript === undefined ? {} : { javascript }),
     };
     origins.set(opened, { own, name });

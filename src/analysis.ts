@@ -1047,6 +1047,10 @@ async function lowerTarget(run: TargetRun, { found, target, check, parsed, used,
     ? { file, symbol, claim: { ...linked, features, ...(searchedFiles.length > 0 && { searchedFiles }) } }
     : { file: contracts[at]!.file, symbol: contracts[at]!.symbol, claim: judged[at]!.claim });
   const reads = options.receiptVersion === undefined ? computedReadsOf(judged[index]!.readPlaces ?? new Set()) : {};
+  const assumptions = assumptionsOf(file, check.parameters, texts(contract.requires), claimEffects, closureOf(index, member), needs.capabilities.includes("scalar.string"),
+    needs.capabilities.includes("heap.array"), needs.capabilities.includes("heap.array.tagged"), reads);
+  const packages = options.receiptVersion === undefined && assumptions.some(({ id }) => id === "search.not-searched")
+    ? await project.analyze(() => found.packagesUsed(searches)) : [];
   const claim: Claim = {
     kind: contract.ensures.length > 0 ? "functional" : "safety-only",
     // A target without a loop or a call keeps the profile of M3, and so its receipt is that of M3. One with a
@@ -1058,8 +1062,7 @@ async function lowerTarget(run: TargetRun, { found, target, check, parsed, used,
     ...(options.receiptVersion === undefined && {
       result: { type: check.returnType!, ...(check.returnNullable && { nullable: [...check.returnNullable] }) },
     }),
-    assumptions: assumptionsOf(file, check.parameters, texts(contract.requires), claimEffects, closureOf(index, member), needs.capabilities.includes("scalar.string"),
-      needs.capabilities.includes("heap.array"), needs.capabilities.includes("heap.array.tagged"), reads),
+    assumptions,
     conditionalOn: "external-callers",
     preconditions: texts(contract.requires),
     postconditions: texts(contract.ensures),
@@ -1067,6 +1070,7 @@ async function lowerTarget(run: TargetRun, { found, target, check, parsed, used,
     ...linked,
     ...(searchedFiles.length > 0 && { searchedFiles }),
     ...reads,
+    ...(packages.length > 0 && { packages }),
     ...(options.receiptVersion !== 2 && { permissionPolicy: PERMISSION_POLICY }),
   };
   // Also when the target is over a limit below: its callers are judged by the input alone.

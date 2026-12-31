@@ -19,7 +19,7 @@ import { fitBundle, olderObligations } from "./evidence/fit.ts";
 import { decideConfinement } from "./confine.ts";
 import { probeReplay, replayInContainer, type ReplayRequest, type ReplayResult } from "./evidence/container.ts";
 import type { Input } from "./evidence/input.ts";
-import { explained, explainTarget, exitCode, RECEIPT_VERSION, type Caveat, type Diagnostic, type OlderVersion, type Receipt, type ReasonCode, type Status, type TargetResult } from "./evidence/receipt.ts";
+import { explained, explainTarget, exitCode, packagesLine, RECEIPT_VERSION, type Caveat, type Diagnostic, type OlderVersion, type Receipt, type ReasonCode, type Status, type TargetResult } from "./evidence/receipt.ts";
 import type { replayTarget } from "./evidence/replay.ts";
 import type { CapabilityId } from "./frontend/capabilities.ts";
 import type { parseClauses } from "./frontend/contracts.ts";
@@ -98,7 +98,7 @@ export interface VerifyOutput {
   diagnostics: Receipt["diagnostics"];
   receipt: string | null;
   // `diagnostics` is left out of a target that has none.
-  targets: { file: string; symbol: string; status: Status; reasonCode: ReasonCode | null; diagnostics?: Diagnostic[]; caveats?: Caveat[] }[];
+  targets: { file: string; symbol: string; status: Status; reasonCode: ReasonCode | null; diagnostics?: Diagnostic[]; caveats?: Caveat[]; assumed?: string }[];
 }
 
 export const json = (value: unknown) => Buffer.from(`${JSON.stringify(value, null, 2)}\n`);
@@ -415,10 +415,11 @@ function containerFor(
 }
 
 // What is printed for a target. Its diagnostics are already cut and limited, as in receipt.json.
-const summary = ({ target, status, reasonCode, diagnostics, caveats }: TargetResult) => ({
+const summary = ({ target, status, reasonCode, diagnostics, caveats, claim }: TargetResult) => ({
   file: target.relativePath, symbol: target.symbol, status, reasonCode, ...(diagnostics.length > 0 && { diagnostics }),
   // Not of a run that ended for a reason of its own, which replaces the status.
   ...(status === "PROVED" && caveats && { caveats }),
+  ...(status === "PROVED" && claim?.packages && { assumed: packagesLine(claim.packages) }),
 });
 
 // The result when there is no receipt.

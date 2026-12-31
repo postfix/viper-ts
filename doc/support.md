@@ -457,6 +457,8 @@ A plainly false claim can also be `SOLVER_UNKNOWN`: for `return x;` on `(x, y, z
 
 **Loaders.** A loader that is taken as a value is listed too, as a built-in taken as a value (`claim.takenBuiltins`, assumption `outside-taken-builtins`, mark `BUILTIN_TAKEN_ASSUMED`): `require`, the module object (`module`, `require.main`, `process.mainModule`, their `parent` and `children`), `createRequire` and the `arguments` of a file outside every function. The timers `setTimeout`, `setInterval` and `setImmediate` too, because a browser runs a text that they are given: a call is judged where it stands (a text is refused), a timer that is taken as a value is listed. Calls of them are read; a test, a comparison, `require.resolve`, and reading `module.exports`, `id`, `filename`, `path`, `paths` or `loaded` use them where they stand, as does naming the result of `createRequire(…)`. Every other use (held, passed, returned, put in an object, `bind`, `call`, taken apart) lists the place.
 
+**Packages.** Packages in node_modules are not searched; what they do, and what they hand to the program, such as a function that loads or runs code, is assumed to leave the built-ins and this module alone (`search.not-searched`). When the program takes something from a package, the claim names the packages (`claim.packages`) and `verify` prints one line with their number beside the proof (`targets[].assumed`). It is a general assumption, as those of the runtime are, and no caveat. The packages are those that an `import`, an `export … from`, `require()` or `import()` of a file of the program names in a text; the modules of Node are none.
+
 **Known loss.** A text `'constructor'` that is stored as data is refused.
 
 ### When PROVED says less

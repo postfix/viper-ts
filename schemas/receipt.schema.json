@@ -290,6 +290,12 @@
             "properties": { "name": { "$ref": "#/definitions/text" }, "place": { "$ref": "#/definitions/text" } }
           }
         },
+        "packages": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "$ref": "#/definitions/text" }
+        },
         "searchedFiles": {
           "type": "array",
           "minItems": 1,
