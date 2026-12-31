@@ -2,9 +2,9 @@
 // nowhere. Every other way counts, also one that nobody has named.
 import { NodeFlags, SyntaxKind, type BinaryExpression, type Identifier, type Node, type SourceFile } from "typescript/ast";
 import { SignatureKind, TypeFlags, isUnionType, type Checker, type Type } from "typescript/async";
-import { inEmittedHelper } from "./helpers.ts";
+import { helpersOf, inEmittedHelper } from "./helpers.ts";
 import { due, turn } from "./math.ts";
-import { bare, loose, outer, wrapped } from "./reached.ts";
+import { bare, loose, outer, target, wrapped } from "./reached.ts";
 
 const names = (text: string) => text.split(" ");
 const group = (reason: string, text: string) => Object.fromEntries(names(text).map((name) => [name, reason]));
@@ -156,6 +156,64 @@ function processStays(name: Node): boolean {
   return usedUp(value);
 }
 
+// The global objects whose prototypes every object or every function shares, a module object and `Math` too. What
+// is written there runs with each of them as `this` when it is converted.
+const SHARING = new Set(["Object", "Function"]);
+
+// Whether `Object.prototype` leads nowhere where it stands: a member of it is read, or it is compared, or an object
+// is made on it.
+function sharedStays(prototype: Node): boolean {
+  const value = wrapped(prototype);
+  const parent = loose(value.parent);
+  if (access(value.parent) && parent.expression === value) {
+    const member = wrapped(value.parent);
+    const up = member.parent;
+    return !target(member) && up.kind !== SyntaxKind.DeleteExpression && up.kind !== SyntaxKind.PostfixUnaryExpression
+      && !(up.kind === SyntaxKind.PrefixUnaryExpression && loose(up).operator !== SyntaxKind.ExclamationToken)
+      && !((up.kind === SyntaxKind.ForInStatement || up.kind === SyntaxKind.ForOfStatement) && loose(up).initializer === member);
+  }
+  const callee = parent.kind === SyntaxKind.CallExpression && parent.arguments![0] === value ? loose(bare(parent.expression!)) : undefined;
+  if (callee?.kind === SyntaxKind.PropertyAccessExpression && loose(callee.name!).text === "create"
+    && loose(callee.expression!).text === "Object") return true;
+  return usedUp(value);
+}
+
+// Whether `Object` or `Function` as a value gives nobody its prototype: a member of it is read by another name, or
+// it is called, extended or compared.
+function sharingStays(name: Node, helpers: ReadonlySet<string>): boolean {
+  const value = wrapped(name);
+  const parent = loose(value.parent);
+  if (access(value.parent) && parent.expression === value) {
+    return keyOf(value.parent) !== "prototype" || sharedStays(value.parent);
+  }
+  // The compiler writes `Object` and `Function` as the design type of a member, which its own helper only records.
+  // A function of the file that only has the name of the helper can write on them.
+  const taker = parent.kind === SyntaxKind.ArrayLiteralExpression ? loose(value.parent.parent) : parent;
+  if (taker.kind === SyntaxKind.CallExpression && loose(taker.expression!).text === "__metadata") return helpers.has("__metadata");
+  // Another use of `Function` as a value is judged with the code that no file holds (foreign.ts).
+  if (loose(name).text === "Function") return true;
+  if ((parent.kind === SyntaxKind.CallExpression || parent.kind === SyntaxKind.NewExpression) && parent.expression === value) return true;
+  if (parent.kind === SyntaxKind.ExpressionWithTypeArguments || parent.kind === SyntaxKind.HeritageClause) return true;
+  // A pattern that takes other members by their names.
+  if (parent.kind === SyntaxKind.VariableDeclaration && parent.initializer === value && parent.name!.kind === SyntaxKind.ObjectBindingPattern) {
+    const { elements } = parent.name as unknown as { elements: readonly { dotDotDotToken?: Node; propertyName?: Node; name: Node }[] };
+    return elements.every(({ dotDotDotToken, propertyName, name: own }) =>
+      !dotDotDotToken && loose(propertyName ?? own).text !== "prototype");
+  }
+  return usedUp(value);
+}
+
+// A name of a member or of a declaration, a type, a label and a tag of JSX are no values.
+function standsForValue(node: Identifier): boolean {
+  const parent = loose(node.parent);
+  return !((parent.name === node && parent.kind !== SyntaxKind.ShorthandPropertyAssignment)
+    || (node.parent as unknown as { propertyName?: Node }).propertyName === node
+    || (node.parent as unknown as { label?: Node }).label === node
+    || (node.parent as unknown as { tagName?: Node }).tagName === node && /^[a-z]/.test(node.text)
+    || typeNode(node.parent) || parent.kind === SyntaxKind.QualifiedName || parent.kind === SyntaxKind.TypeOfExpression
+    || parent.kind === SyntaxKind.ExportSpecifier || parent.kind === SyntaxKind.MetaProperty);
+}
+
 // What a search is told of the places that it accepts.
 export interface Accepted {
   place(node: Node): void;
@@ -188,6 +246,32 @@ export async function beyondList(checker: Checker, file: SourceFile, nodes: read
       return false;
     }
     return true;
+  };
+  const helpers = helpersOf(file);
+  // Where a variable takes `Reflect`, or a member of it, its uses are places too: a call there reads as `Reflect` does.
+  const takenNames = new Set<unknown>();
+  const placeUses = (from: Node) => {
+    const todo = [from];
+    for (let use = todo.pop(); use; use = todo.pop()) {
+      const value = wrapped(use);
+      const parent = loose(value.parent);
+      const bound = parent.kind === SyntaxKind.VariableDeclaration && parent.initializer === value ? parent.name!
+        : parent.kind === SyntaxKind.BinaryExpression && (value.parent as BinaryExpression).right === value
+          && (value.parent as BinaryExpression).operatorToken.kind === SyntaxKind.EqualsToken ? (value.parent as BinaryExpression).left
+        : undefined;
+      const names = !bound ? [] : bound.kind === SyntaxKind.Identifier ? [bound]
+        : ((bound as unknown as { elements?: readonly { name?: Node }[] }).elements ?? []).flatMap(({ name }) => (name ? [name] : []));
+      for (const name of names) {
+        const symbol = symbolOf.get(name);
+        if (!symbol || takenNames.has(symbol.id)) continue;
+        takenNames.add(symbol.id);
+        for (const other of identifiers) {
+          if (other === name || symbolOf.get(other)?.id !== symbol.id) continue;
+          accepted.place(other);
+          todo.push(other);
+        }
+      }
+    }
   };
   // Whether the key is a number by what makes it, not by what its type says, and so is no name. A symbol is not
   // taken as one: what `Symbol` is can be written.
@@ -245,6 +329,7 @@ export async function beyondList(checker: Checker, file: SourceFile, nodes: read
       if (key === undefined) return false;
       if (key === "process") return processStays(wrapped(value.parent));
       if (NOWHERE.has(key)) return usedUp(wrapped(value.parent));
+      if (SHARING.has(key)) return sharingStays(wrapped(value.parent), helpers);
       if (!GLOBAL_OBJECTS.has(key)) return true;
       value = wrapped(value.parent);
     }
@@ -275,16 +360,14 @@ export async function beyondList(checker: Checker, file: SourceFile, nodes: read
       case SyntaxKind.Identifier: {
         const { text } = node as Identifier;
         // Every use of `Reflect`, under whatever name it is then called.
-        if (text === "Reflect" && !declared.has(text) && !typeNode(node.parent!) && parent!.kind !== SyntaxKind.QualifiedName) accepted.place(node);
+        if (text === "Reflect" && !declared.has(text) && !typeNode(node.parent!) && parent!.kind !== SyntaxKind.QualifiedName) {
+          accepted.place(node);
+          placeUses(node);
+        }
+        // `Object` and `Function` of the run, unless the file declares the name itself.
+        if (SHARING.has(text) && !declared.has(text) && standsForValue(node as Identifier) && !sharingStays(node, helpers)) return node;
         if (JUDGED_ELSEWHERE.has(text) || text in HARMLESS_GLOBALS) continue;
-        // A name of a member or of a declaration, a type, a label and a tag of JSX are no values.
-        if ((parent!.name === node && parent!.kind !== SyntaxKind.ShorthandPropertyAssignment)
-          || (node.parent as unknown as { propertyName?: Node }).propertyName === node
-          || (node.parent as unknown as { label?: Node }).label === node
-          || (node.parent as unknown as { tagName?: Node }).tagName === node && /^[a-z]/.test(text)
-          || typeNode(node.parent) || parent!.kind === SyntaxKind.QualifiedName || parent!.kind === SyntaxKind.TypeOfExpression
-          || parent!.kind === SyntaxKind.ExportSpecifier || parent!.kind === SyntaxKind.MetaProperty
-          || !await free(node as Identifier)) continue;
+        if (!standsForValue(node as Identifier) || !await free(node as Identifier)) continue;
         if (ERRORS.includes(text)) {
           if (!errorStays(node)) return node;
         } else if (text === "process") {

@@ -7,7 +7,7 @@ import {
 import type { Checker } from "typescript/async";
 import { helpersOf } from "./helpers.ts";
 import { count, due, turn } from "./math.ts";
-import { assigns, bare, consumed, EITHER, loose, outer, target, wrapped } from "./reached.ts";
+import { assigns, bare, EITHER, loose, outer, target, wrapped } from "./reached.ts";
 
 export interface ModuleEscape {
   node: Node;
@@ -32,6 +32,28 @@ const textOf = (node: Node | undefined) => (literal(node) ? loose(node!).text : 
 // What a file may ask of its own `module`: the object itself and everything else on it can lead to the exports
 // objects of other files.
 const OF_MODULE = new Set(["exports", "id", "filename", "path", "paths", "loaded", "require", "hot"]);
+
+// Where a value goes no further and no code runs with it. A conversion is not one of these places: it calls
+// `toString`, `valueOf` or `Symbol.toPrimitive`, which a shared prototype can give.
+const INERT = new Set([
+  SyntaxKind.TypeOfExpression, SyntaxKind.VoidExpression, SyntaxKind.DeleteExpression, SyntaxKind.ExpressionStatement,
+  SyntaxKind.IfStatement, SyntaxKind.WhileStatement, SyntaxKind.DoStatement, SyntaxKind.ForStatement,
+  SyntaxKind.SwitchStatement, SyntaxKind.CaseClause,
+]);
+const runsNothing = (value: Node) => INERT.has(value.parent.kind)
+  || (value.parent.kind === SyntaxKind.PrefixUnaryExpression && loose(value.parent).operator === SyntaxKind.ExclamationToken);
+const LOGICAL_ASSIGN = new Set([SyntaxKind.BarBarEqualsToken, SyntaxKind.AmpersandAmpersandEqualsToken, SyntaxKind.QuestionQuestionEqualsToken]);
+
+// Whether the operator only compares the value: `==` converts it where the other side is not `null` or `undefined`,
+// and `in` converts it on the left. What `instanceof` calls could only come from a write that is refused elsewhere.
+function comparesOnly({ left, right, operatorToken: { kind } }: BinaryExpression, value: Node): boolean {
+  if (kind === SyntaxKind.EqualsEqualsEqualsToken || kind === SyntaxKind.ExclamationEqualsEqualsToken
+    || kind === SyntaxKind.InstanceOfKeyword) return true;
+  if (kind === SyntaxKind.InKeyword) return right === value;
+  if (kind !== SyntaxKind.EqualsEqualsToken && kind !== SyntaxKind.ExclamationEqualsToken) return false;
+  const other = bare(left === value ? right : left);
+  return other.kind === SyntaxKind.NullKeyword || (other.kind === SyntaxKind.Identifier && loose(other).text === "undefined");
+}
 
 export interface Watched {
   // The names under which a file exports a whole module, so that the member of that name is one.
@@ -289,7 +311,7 @@ export async function moduleEscapes(checker: Checker, file: SourceFile, { namesp
           const read = wrapped(at.parent);
           const up = loose(read.parent);
           // A call would give the module to a function that nothing names.
-          if (!consumed(read)) escapes();
+          if (!runsNothing(read)) escapes();
           else if (up.kind === SyntaxKind.DeleteExpression || up.kind === SyntaxKind.PrefixUnaryExpression
             || up.kind === SyntaxKind.PostfixUnaryExpression) escapes();
           continue;
@@ -362,14 +384,17 @@ export async function moduleEscapes(checker: Checker, file: SourceFile, { namesp
       case SyntaxKind.ImportEqualsDeclaration:
         continue;
       case SyntaxKind.AwaitExpression:
+        // `await` calls `then`, also the one of a shared prototype, with the module as `this`.
+        escapes();
         values.push({ node: at.parent, specifier, ...kind });
         continue;
       case SyntaxKind.BinaryExpression: {
         const { left, right, operatorToken: { kind: operator } } = at.parent as BinaryExpression;
         if (assigns(operator)) {
-          // A variable that had the module is given another value.
-          if (at === right) escapes();
+          // A variable that had the module is given another value. `+=` and its kind convert what it holds.
+          if (at === right || (operator !== SyntaxKind.EqualsToken && !LOGICAL_ASSIGN.has(operator))) escapes();
         } else if (EITHER.has(operator)) values.push({ node: at.parent, specifier, ...kind });
+        else if (!comparesOnly(at.parent as BinaryExpression, at)) escapes();
         continue;
       }
       case SyntaxKind.ConditionalExpression:
@@ -391,7 +416,7 @@ export async function moduleEscapes(checker: Checker, file: SourceFile, { namesp
         continue;
       }
       default:
-        if (!consumed(at)) escapes();
+        if (!runsNothing(at)) escapes();
     }
   }
   // In the order of the file.

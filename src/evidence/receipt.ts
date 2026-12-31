@@ -80,9 +80,8 @@ export interface Claim {
   permissionPolicy?: typeof PERMISSION_POLICY;
   // The files that the searches for replaced built-ins and early calls read (project.ts), sorted by path.
   searchedFiles?: { path: string; sha256: string }[];
-  // Where code of the searched files reads a property by a name that only the run knows, as `path:line`; and how
-  // many more places there are.
-  computedReads?: { places: string[]; more?: number };
+  // Where code of the searched files reads a property by a name that only the run knows, as `path:line`: every one.
+  computedReads?: { places: string[] };
 }
 
 export interface ClaimResult { type: ValueType; nullable?: Nullish[] }
@@ -461,8 +460,6 @@ export function closureOf(index: number, member: (index: number) => ClosureMembe
 export const contractDigestOf = ({ inputDomain, preconditions, postconditions, effects, constants }: Claim) =>
   sha256(Buffer.from(stableStringify({ inputDomain, preconditions, postconditions, effects, ...(constants && { constants }) })));
 
-// The places that one claim names; the others are counted.
-const MAX_READ_PLACES = 16;
 
 // The places of the searches of one claim, as the claim holds them: in the order of their paths and lines.
 export function computedReadsOf(found: ReadonlySet<string>): Claim["computedReads"] {
@@ -472,17 +469,13 @@ export function computedReadsOf(found: ReadonlySet<string>): Claim["computedRead
     const [[one, line], [other, next]] = [split(a), split(b)];
     return one === other ? line - next : one < other ? -1 : 1;
   });
-  return places.length > MAX_READ_PLACES
-    ? { places: places.slice(0, MAX_READ_PLACES), more: places.length - MAX_READ_PLACES } : { places };
+  return { places };
 }
-
-// How many places the claim rests on.
-export const computedReadCount = ({ places, more = 0 }: NonNullable<Claim["computedReads"]>) => places.length + more;
 
 function computedReadAssumptions(reads: Claim["computedReads"]): Assumption[] {
   const entry = (where: string): Assumption => ({ id: "outside-computed-reads",
     text: `a property read by a run-time name does not hand out code that changes the proved function: ${where}`, source: "viper-ts", origin: "verifier" });
-  return reads ? [...reads.places.map(entry), ...(reads.more === undefined ? [] : [entry(`and at ${reads.more} more places`)])] : [];
+  return reads?.places.map(entry) ?? [];
 }
 
 function closureAssumptions({ loops, more = 0, imports, constants, called, math, number, object, replaced }: Closure): Assumption[] {
@@ -726,7 +719,7 @@ function checkAside({ status, claim, replay, candidateInputs, caveats = [], clau
     (callee === undefined || (clauseId === undefined && callee < (claim.callees?.length ?? 0)));
   if (!caveats.every(ofClaim)) return "a caveat that does not fit the target";
   // A proof that rests on such places says so, with the number of its claim.
-  const read = status === "PROVED" && claim?.computedReads ? [computedReadCount(claim.computedReads)] : [];
+  const read = status === "PROVED" && claim?.computedReads ? [claim.computedReads.places.length] : [];
   const marks = caveats.filter(({ code }) => code === "COMPUTED_READS_ASSUMED").map(({ places }) => places);
   if (!isDeepStrictEqual(marks, read)) return "the mark of the computed reads is not that of the claim";
   const answered = ({ clauseId, answer, witness }: ClauseAnswer, i: number) => clauseId === claim!.postconditions[i]!.id &&

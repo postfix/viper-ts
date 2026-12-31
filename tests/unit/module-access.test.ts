@@ -103,3 +103,58 @@ for (const [name, [files, type]] of Object.entries(HARMLESS)) {
     assert.deepEqual(await verdict(t, files, type), ["PROVED", null]);
   });
 }
+
+// A conversion runs code of the object or of a prototype with the value as `this`.
+const CONVERTED: Record<string, string> = {
+  template: "const t = `${M}`;",
+  unary_plus: "const t = +M;",
+  unary_minus: "const t = -M;",
+  tilde: "const t = ~M;",
+  computed_name: "const t = { [M]: 1 };",
+  computed_method: "const t = { [M]() {} };",
+  plus: "const t = '' + M;",
+  plus_assign: "let t = '';\nt += M;",
+  less_than: "const t = M < 1;",
+  loose_equality: "const t = M == 'x';",
+  left_of_in: "const t = M in {};",
+  increment: "let x = M;\nx++;",
+  awaited: "(async () => { await M; })();",
+};
+for (const [name, line] of Object.entries(CONVERTED)) {
+  test(`a conversion of a module object is a use of it: ${name}`, LIMIT, async (t) => {
+    const files = { "w/writer.cjs": `${line.replaceAll("M", "require('../src/b.js')")}\n` };
+    assert.deepEqual(await verdict(t, files), REFUSED);
+    assert.deepEqual(await verdict(t, writers(files)), ["PROVED", null], "the control is not proved");
+  });
+}
+// Every object shares these prototypes, a module object too: what is written there runs with it as `this`.
+const HOOKS: Record<string, string> = {
+  member: "Object.prototype.toString = function () {};",
+  element: "Object.prototype[Symbol.toPrimitive] = function () {};",
+  defined: "Object.defineProperty(Object.prototype, Symbol.toPrimitive, { value: 1 });",
+  assigned: "Object.assign(Object.prototype, { valueOf: () => 1 });",
+  held: "const p = Object.prototype;\np.valueOf = () => 1;",
+  deleted: "delete Object.prototype.toString;",
+  of_functions: "Function.prototype.toString = function () {};",
+  of_the_global_object: "globalThis.Object.prototype.toString = function () {};",
+  by_a_function_named_as_the_helper: "function __metadata(_k, v) { v.prototype.toString = () => 'k'; }\n__metadata('design:type', Object);",
+  by_a_method_of_functions_named_as_the_helper: "function __metadata(_k, v) { v.prototype.toString = () => 'k'; }\n__metadata('design:type', Function);",
+  of_a_held_object: "const O = Object;\nO.prototype.toString = function () {};",
+  taken_by_a_pattern: "const { prototype: p } = Object;\np.valueOf = () => 1;",
+};
+for (const [name, line] of Object.entries(HOOKS)) {
+  test(`a write onto a prototype that every object shares refuses: ${name}`, LIMIT, async (t) => {
+    const files = { "w/writer.cjs": `require('../src/b.js');\n${line}\n` };
+    assert.deepEqual(await verdict(t, files), REFUSED);
+    assert.deepEqual(await verdict(t, writers(files)), ["PROVED", null], "the control is not proved");
+  });
+}
+for (const [name, line] of Object.entries({
+  tests: "const b = require('../src/b.js');\nif (!b || typeof b === 'object' && b !== null && b != null) void b;\nif (b == undefined || 'twice' in b) b;",
+  design_types_of_compiler_output: "var __metadata = (this && this.__metadata) || function (k, v) {\n    if (typeof Reflect === \"object\" && typeof Reflect.metadata === \"function\") return Reflect.metadata(k, v);\n};\n__metadata('design:type', Object);\n__metadata('design:paramtypes', [Object, Number]);\n__metadata('design:returntype', Function);",
+  members_of_the_shared_prototype: "Object.prototype.hasOwnProperty.call({}, 'a');\nObject.prototype.toString.call(1n);\nconst has = Object.prototype.hasOwnProperty;\nObject.create(Object.prototype);\n({}) instanceof Object;\nObject.keys({}) === Object.prototype;",
+})) {
+  test(`what runs no code of a shared prototype stays proved: ${name}`, LIMIT, async (t) => {
+    assert.deepEqual(await verdict(t, { "w/writer.cjs": `${line}\n` }), ["PROVED", null]);
+  });
+}

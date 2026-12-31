@@ -127,10 +127,15 @@ test("a replaced Object.create does not make its objects safe: the read is liste
   assert.deepEqual(places, ["w/other.cjs:3"]);
 });
 
-test("very many places are named up to a limit and then counted", LIMIT, async (t) => {
+test("a call through another name of Reflect is a place too", LIMIT, async (t) => {
+  const { places } = await verdict(t, `${HEAD}const R = Reflect;\nconst S = R;\ntake(S.get(o, s));\nconst { get } = Reflect;\ntake(get(o, s));\nexport {};\n`);
+  assert.deepEqual(places, [2, 3, 4, 5, 6].map((line) => `w/other.ts:${line}`));
+});
+
+test("the receipt names every place, however many", LIMIT, async (t) => {
   const reads = Array.from({ length: 20 }, () => "take(o[k]);\n").join("");
   const { places, marks } = await verdict(t, `${HEAD}${reads}export {};\n`);
-  assert.deepEqual(places, [...Array.from({ length: 16 }, (_, i) => `w/other.ts:${i + 2}`), "and at 4 more places"]);
+  assert.deepEqual(places, Array.from({ length: 20 }, (_, i) => `w/other.ts:${i + 2}`));
   assert.deepEqual(marks, ["COMPUTED_READS_ASSUMED 20"]);
 });
 

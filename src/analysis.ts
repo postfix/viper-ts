@@ -12,7 +12,7 @@ import {
   calleeRow, type CallAt,
 } from "./decision.ts";
 import {
-  assumptionsOf, computedReadCount, computedReadsOf, MAX_CANDIDATES, PERMISSION_POLICY, closureOf, contractDigestOf, explainObligation, explainTarget, MAX_TRACE_STATE, obligationsFile, searchNote,
+  assumptionsOf, computedReadsOf, MAX_CANDIDATES, PERMISSION_POLICY, closureOf, contractDigestOf, explainObligation, explainTarget, MAX_TRACE_STATE, obligationsFile, searchNote,
   type Caveat, type Claim, type ClauseWitness, type ClosureMember, type Diagnostic, type ReasonCode, type ReceiptTrace, type Replay, type SourcePosition,
   type Status, type TargetResult, type ClaimConstant, type Value, type CandidateInputs,
 } from "./evidence/receipt.ts";
@@ -1333,7 +1333,7 @@ async function proveTarget(
   async function caveatsOf(): Promise<Caveat[]> {
     if (options.receiptVersion !== undefined) return [];
     const assumed: Caveat[] = claim.computedReads
-      ? [{ code: "COMPUTED_READS_ASSUMED", places: computedReadCount(claim.computedReads), span: found.span }] : [];
+      ? [{ code: "COMPUTED_READS_ASSUMED", places: claim.computedReads.places.length, span: found.span }] : [];
     const marked = loopCaveats(
       unendingLoops(ir),
       ir.callees.map(({ target: of }) => targets[of]!.caveats ?? []),

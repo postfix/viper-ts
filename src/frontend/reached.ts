@@ -28,16 +28,12 @@ const MADE = new Set([
 ]);
 
 // Where the value of its operand or condition goes no further.
-export const CONSUMING = new Set([
+const CONSUMING = new Set([
   SyntaxKind.TypeOfExpression, SyntaxKind.VoidExpression, SyntaxKind.PrefixUnaryExpression, SyntaxKind.PostfixUnaryExpression,
   SyntaxKind.DeleteExpression, SyntaxKind.TemplateSpan, SyntaxKind.ExpressionStatement, SyntaxKind.IfStatement,
   SyntaxKind.WhileStatement, SyntaxKind.DoStatement, SyntaxKind.ForStatement, SyntaxKind.SwitchStatement,
   SyntaxKind.CaseClause, SyntaxKind.ComputedPropertyName,
 ]);
-
-// Whether the value goes no further where it stands. A tag gets the values of its template as they are.
-export const consumed = (value: Node) => CONSUMING.has(value.parent.kind)
-  && !(value.parent.kind === SyntaxKind.TemplateSpan && value.parent.parent.parent.kind === SyntaxKind.TaggedTemplateExpression);
 
 // Operators that give a number or a bigint whatever their operands are.
 const ARITHMETIC = new Set([

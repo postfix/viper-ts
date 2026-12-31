@@ -267,8 +267,7 @@
           "additionalProperties": false,
           "required": ["places"],
           "properties": {
-            "places": { "type": "array", "minItems": 1, "maxItems": 16, "items": { "$ref": "#/definitions/text" } },
-            "more": { "type": "integer", "minimum": 1 }
+            "places": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/text" } }
           }
         },
         "searchedFiles": {
