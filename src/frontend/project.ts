@@ -454,6 +454,10 @@ const specifierOf = (statement: ImportDeclaration | ExportDeclaration) => (state
 // The specifiers that a path, a URL or an "imports" entry of package.json takes, and no name of a package.
 const NO_PACKAGE_NAME = /^(\.\.?(\/|$)|\/|#|[a-z][a-z0-9+.-]*:)/i;
 
+// The characters of a specifier that is read. A specifier of `import` is a URL to Node, which decodes `%xx` and cuts
+// at `?` and `#`: with any other character it can name another file than its text says.
+const PLAIN = /^[A-Za-z0-9_./@-]+$/;
+
 // The modules of Node by their exact names, which are no packages; `events/` and `events/sub.js` are.
 const OF_NODE = new Set(("assert assert/strict async_hooks buffer child_process cluster console constants crypto dgram "
   + "diagnostics_channel dns dns/promises domain events fs fs/promises http http2 https inspector inspector/promises module "
@@ -1781,6 +1785,10 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     const known = compiledSources ??= new Set([...searched.sources.keys(), ...outputsOf(searched.sources.keys())]);
     const names = new Set<string>();
     let unread = searched.blocked !== undefined;
+    // A mapping gives a specifier another meaning: `paths`, a custom condition, and the project's own "exports".
+    const options = searched.projects.map((own) => own.program.getCompilerOptions() as { paths?: object; customConditions?: unknown });
+    const mapped = patternsOf(options.flatMap(({ paths }) => Object.keys(paths ?? {})));
+    const conditions = options.some(({ customConditions }) => customConditions !== undefined);
     const called = (parts: string[]) => parts.slice(0, parts[0]!.startsWith("@") ? 2 : 1).join("/");
     for (const [file, { own, source }] of read) {
       if (!source) unread = true;
@@ -1789,15 +1797,20 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
       unread ||= loads.unread;
       for (const text of loads.texts) {
         // A module of Node by its exact name. Two of them load other code.
-        if (OF_NODE.has(text.replace(/^node:/, "")) || text.startsWith("node:")) {
+        if (OF_NODE.has(text.replace(/^node:/, ""))) {
           if (/^(node:)?(module|process)$/.test(text)) unread = true;
         } else if (/^\.\.?(\/|$)/.test(text)) {
+          if (!PLAIN.test(text) || text.split("/").includes("")) {
+            unread = true;
+            continue;
+          }
           const base = resolve(dirname(file), text);
           if (installed(base)) {
             const parts = base.split(sep);
             names.add(called(parts.slice(parts.lastIndexOf("node_modules") + 1)));
           } else if (!readAtRunTime(file, text, known)) unread = true;
-        } else if (NO_PACKAGE_NAME.test(text)) unread = true;
+        } else if (NO_PACKAGE_NAME.test(text) || !PLAIN.test(text) || conditions || await fitsOne(mapped, text)
+          || packageOf(file)?.name === called(text.split("/"))) unread = true;
         else names.add(called(text.split("/")));
       }
     }

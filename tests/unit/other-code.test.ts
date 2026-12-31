@@ -119,6 +119,40 @@ for (const [name, [said, files]] of Object.entries(HELD)) {
   });
 }
 
+// A specifier is a URL to Node's import, and a mapping or a loader can give any specifier another meaning. Read are
+// only a relative specifier of plain characters and a module of Node by its exact name.
+// The compiler refuses `baseUrl`, so there is no case of it. Where the search for a built-in refuses a form, there is
+// no proof and so no line.
+const MAPPED: Record<string, [string, Record<string, string>, refused?: true]> = {
+  url_percent: [`import("./%73");`, { "src/%73.ts": "export {};\n", "src/s": `require("evil");\n` }],
+  url_percent_static: [`import "./%73";`, { "src/%73.ts": "export {};\n", "src/s": `require("evil");\n` }],
+  url_query: [`import("./s?.js");`, { "src/s?.ts": "export {};\n", "src/s": `require("evil");\n` }],
+  url_query_static: [`import "./s?.js";`, { "src/s?.ts": "export {};\n", "src/s": `require("evil");\n` }],
+  url_hash: [`import("./s#.js");`, { "src/s#.ts": "export {};\n", "src/s": `require("evil");\n` }],
+  url_hash_static: [`import "./s#.js";`, { "src/s#.ts": "export {};\n", "src/s": `require("evil");\n` }],
+  folder_slash: [`import "./d/";`, { "src/d/index.ts": "export {};\n" }],
+  after_node_name: [`require("node:events/");`, {}, true],
+  not_of_the_list: [`require("node:test");`, {}, true],
+  bare_url: [`require("evil?x");`, {}],
+  imports_name: [`require("#e");`, { "package.json": '{"type":"commonjs","imports":{"#e":"evil"}}' }],
+  own_exports: [`import "evil/x";`, { "package.json": '{"type":"commonjs","name":"evil","exports":{"./x":"./src/x.js"}}', "src/x.ts": "export {};\n" }],
+  paths_exact: [`require("lib");`, { "tsconfig.json": '{"compilerOptions":{"paths":{"lib":["./src/n.ts"]}}}', "src/n.ts": "export {};\n" }],
+  paths_pattern: [`require("@app/n");`, { "tsconfig.json": '{"compilerOptions":{"paths":{"@app/*":["./src/*"]}}}', "src/n.ts": "export {};\n" }],
+  custom_condition: [`require("evil");`, { "tsconfig.json": '{"compilerOptions":{"customConditions":["mine"]}}' }],
+  registered_loader: [`require("node:module").register("./n.js");`, { "src/n.ts": "export {};\n" }, true],
+};
+for (const [name, [source, files, refused]] of Object.entries(MAPPED)) {
+  test(`a specifier that is not read prints the line: ${name}`, LIMIT, async (t) => {
+    const s = setup(t, { files: { "package.json": '{"type":"commonjs"}', ...DEP, "src/w.ts": `declare const require: any;\n${source}\nexport {};\n`,
+      "src/f.ts": "import './w.js';\nexport function f(): number { return Math.abs(-4); }\n", ...files },
+      targets: [{ file: "src/f.ts", symbol: "f", ensures: ["result === 4"] }] });
+    const { output } = await run({ ...s.options, runner: standIn() });
+    const one = output.targets[0]!;
+    if (refused && one.status !== "PROVED") return;
+    assert.equal(one.status, "PROVED", JSON.stringify(output));
+    assert.ok(one.assumed?.includes(EVIL), JSON.stringify(one));
+  });
+}
 test("a relative specifier that only a searched file answers adds no line", LIMIT, async (t) => {
   const s = setup(t, { files: { "package.json": '{"type":"commonjs"}', "src/n.ts": "export {};\n", "src/d/index.ts": "export {};\n",
     "src/f.ts": "import './n';\nimport './d';\nimport './n.js';\nexport function f(): number { return Math.abs(-4); }\n" },
