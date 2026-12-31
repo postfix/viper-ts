@@ -25,12 +25,16 @@ const COMPARES = new Set([
 ]);
 
 // What loads and runs code: `require`, the module object, which has one, and what makes another.
-type Loader = "require" | "module" | "createRequire";
+// A timer is one too: a browser runs a text that it is given.
+type Loader = "require" | "module" | "createRequire" | "setTimeout" | "setInterval" | "setImmediate";
 // The members of each that give no way to load anything else, or are followed themselves.
 const FOLLOWED: Record<Loader, ReadonlySet<string>> = {
   require: new Set(["resolve", "main", "cache", "extensions"]),
   module: new Set(["exports", "id", "filename", "path", "paths", "loaded", "require", "parent", "children"]),
   createRequire: new Set(),
+  setTimeout: new Set(),
+  setInterval: new Set(),
+  setImmediate: new Set(),
 };
 // What has `arguments` of its own.
 const WITH_ARGUMENTS = new Set([SyntaxKind.FunctionDeclaration, SyntaxKind.FunctionExpression, SyntaxKind.MethodDeclaration,
@@ -128,7 +132,11 @@ export async function foreignCode(
     const symbol = await checker.getSymbolAtLocation(name);
     for (const handle of symbol?.declarations ?? []) {
       const declaration = await handle.resolve();
-      if (!declaration || !(OWN.has(declaration.kind)
+      // A function without a body and a class with `declare` write no JavaScript.
+      const ambient = (declaration?.kind === SyntaxKind.FunctionDeclaration && !(declaration as unknown as { body?: Node }).body)
+        || (declaration?.kind === SyntaxKind.ClassDeclaration
+          && [...(declaration as unknown as { modifiers?: Iterable<Node> }).modifiers ?? []].some(({ kind }) => kind === SyntaxKind.DeclareKeyword));
+      if (!declaration || ambient || !(OWN.has(declaration.kind)
         || (declaration.kind === SyntaxKind.VariableDeclaration && loose(declaration).initializer))) return true;
     }
     return !symbol?.declarations.length;
@@ -141,7 +149,7 @@ export async function foreignCode(
     switch (node.kind) {
       case SyntaxKind.Identifier: {
         const name = nameOf(node)!;
-        if (name !== "module" && name !== "arguments" && !loaders.has(name) && !makers.has(name)) return undefined;
+        if (name !== "module" && name !== "arguments" && !loaders.has(name) && !makers.has(name) && !TIMERS.has(name)) return undefined;
         const parent = loose(node.parent);
         // A name that declares or names a member is no value; a shorthand property is one.
         if ((parent.name === node && parent.kind !== SyntaxKind.ShorthandPropertyAssignment)
@@ -151,12 +159,19 @@ export async function foreignCode(
         if (makers.has(name)) return "createRequire";
         if (name === "arguments") return outsideFunctions(node) ? "require" : undefined;
         if (name === "module") return await ofRun(node) ? "module" : undefined;
+        if (TIMERS.has(name) && !loaders.has(name)) return await ofRun(node) ? name as Loader : undefined;
         return name !== "require" || madeRequire || await ofRun(node) ? "require" : undefined;
       }
       case SyntaxKind.PropertyAccessExpression:
       case SyntaxKind.ElementAccessExpression: {
         const key = keyOf(node);
         if (key === "createRequire") return "createRequire";
+        // `window.setTimeout`: a member of the global object.
+        if (TIMERS.has(key!)) {
+          const of = bare(loose(node).expression!);
+          const on = of.kind === SyntaxKind.PropertyAccessExpression ? nameOf(loose(of).name) : nameOf(of);
+          return GLOBALS.has(on!) && (of.kind !== SyntaxKind.Identifier || await isGlobal(of)) ? key as Loader : undefined;
+        }
         if (!LOADING_MEMBERS.has(key!)) return undefined;
         const of = bare(loose(node).expression!);
         if (key === "mainModule") return nameOf(of) === "process" ? "module" : undefined;

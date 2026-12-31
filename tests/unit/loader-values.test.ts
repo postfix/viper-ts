@@ -80,3 +80,34 @@ for (const [name, source] of Object.entries(PLAIN)) {
     assert.equal(output.targets[0]!.caveats?.some(({ code }) => code === "BUILTIN_HANDED_ASSUMED") ?? false, false, JSON.stringify(output));
   });
 }
+
+// A declaration without JavaScript makes no `require` of the program's own.
+test("a loader declared as a function without a body is still the loader of the run", LIMIT, async (t) => {
+  const s = setup(t, { files: { "package.json": '{"type":"commonjs"}', "src/f.ts": "import './w.js';\nexport function g(n: number): number { return Math.abs(n); }\n", "src/w.ts": `declare function require(id: string): any;\nconst r = require; r("node:vm")${VM};\nexport {};\n` },
+    targets: [{ file: "src/f.ts", symbol: "g", ensures: ["result >= 0"] }] });
+  const { output } = await run({ ...s.options, runner: standIn() });
+  const one = output.targets[0]!;
+  assert.ok(one.status !== "PROVED" || one.caveats?.some(({ code }) => code === "BUILTIN_HANDED_ASSUMED"), JSON.stringify(output));
+});
+
+// A browser runs a text given to a timer, so a timer that gets away is listed; a call is judged where it stands.
+const TIMED: Record<string, [string, string]> = {
+  held: ["setTimeout", `const later = setTimeout; later("Math.abs = () => 0", 0);`],
+  passed: ["setInterval", `((later) => later("Math.abs = () => 0", 0))(setInterval);`],
+  member: ["setTimeout", `const later = window.setTimeout; later("Math.abs = () => 0", 0);`],
+  bound: ["setTimeout", `setTimeout.call(null, "Math.abs = () => 0", 0);`],
+};
+for (const [name, [value, source]] of Object.entries(TIMED)) {
+  test(`a timer taken as a value is listed or refused: ${name}`, LIMIT, async (t) => {
+    const { output, receipt } = await proved(t, source);
+    if (output.targets[0]!.status !== "PROVED") return;
+    const entries = receipt!.targets[0]!.claim!.assumptions.filter(({ id }) => id === "outside-handed-builtins").map(({ text }) => text);
+    assert.ok(entries.some((text) => text.startsWith(`${value} is handed to other code here`)), JSON.stringify(output));
+  });
+}
+
+test("a timer that is called or tested adds no mark", LIMIT, async (t) => {
+  const { output } = await proved(t, `if (typeof setTimeout === "function") { new Promise((done) => setTimeout(done, 0)); } function setImmediate() {} const own = setImmediate;`);
+  assert.equal(output.targets[0]!.status, "PROVED", JSON.stringify(output));
+  assert.equal(output.targets[0]!.caveats?.some(({ code }) => code === "BUILTIN_HANDED_ASSUMED") ?? false, false, JSON.stringify(output));
+});
