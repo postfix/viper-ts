@@ -1759,19 +1759,40 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     return !(up.kind === SyntaxKind.CallExpression && up.expression === value && literal(up.arguments![0]));
   }
 
+  // The searched sources, and the files that the builds of this program write. A source that no build of a project
+  // holds, such as an excluded one, has no output, and what stands at that path was not searched.
+  async function readAndBuilt(sources: Searched["sources"]): Promise<Set<string>> {
+    const all = new Set(sources.keys());
+    for (const project of projects) {
+      const options = project.program.getCompilerOptions();
+      if (options.noEmit || options.emitDeclarationOnly) continue;
+      for (const name of await project.program.getSourceFileNames()) {
+        const output = installed(name) ? undefined : outputOf(options, project.configFileName!, name);
+        if (output !== undefined) all.add(output);
+      }
+    }
+    return all;
+  }
+
+  // Whether the path is a link or passes through one inside the project.
+  const throughLink = (path: string) => !outside(snapshot.root, path)
+    && snapshot.own(() => realOf(path) !== join(realOf(snapshot.root), relative(snapshot.root, path)));
+
   // Whether what Node loads for a relative specifier is a file that was searched: each file that it could take, from
-  // the file itself and from where the compiler writes it, is absent or searched, and one is found. A folder with a
-  // package.json can lead anywhere.
+  // the file itself and from where the compiler writes it, is absent, or read and behind no link, and one is found. A
+  // folder with a package.json can lead anywhere.
   function readAtRunTime(from: string, specifier: string, known: ReadonlySet<string>): boolean {
     const written = outputsOf([from]).map((output) => resolve(dirname(output), specifier));
     const bases = [resolve(dirname(from), specifier), ...written];
     let found = leadsTo(from, specifier, known).length > 0;
     for (const base of bases) {
       if (outside(snapshot.root, base) || files.fileExists(join(base, "package.json"))) return false;
+      // Also where no file stands yet at the path: its folder can be a link.
+      if (base !== snapshot.root && (throughLink(base) || throughLink(dirname(base)))) return false;
       for (const at of [base, ...["", "/index"].flatMap((folder) => [".js", ".json", ".node"].map((ending) => `${base}${folder}${ending}`))]) {
         if (!files.fileExists(at)) continue;
         // A JSON file runs no code, so one that the specifier names is read.
-        if (!known.has(at) && !(at === base && specifier.endsWith(".json"))) return false;
+        if (throughLink(at) || (!known.has(at) && !(at === base && specifier.endsWith(".json")))) return false;
         found = true;
       }
     }
@@ -1782,7 +1803,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     const searched = await (searchable ??= searchedSources());
     const read = new Map<string, { own: Project; source: SourceFile | undefined }>(await (graph ??= loadGraph()));
     for (const [name, one] of searched.sources) if (!read.has(name)) read.set(name, one);
-    const known = compiledSources ??= new Set([...searched.sources.keys(), ...outputsOf(searched.sources.keys())]);
+    const known = await readAndBuilt(searched.sources);
     const names = new Set<string>();
     let unread = searched.blocked !== undefined;
     // A mapping gives a specifier another meaning: `paths`, a custom condition, and the project's own "exports".

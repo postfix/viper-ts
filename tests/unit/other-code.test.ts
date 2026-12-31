@@ -1,5 +1,7 @@
 // Code that the program starts, and code that a package hands out: neither is searched.
 import assert from "node:assert/strict";
+import { symlinkSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { validateReceipt } from "../../src/evidence/receipt.ts";
 import { run, setup, standIn } from "./helpers/run.ts";
@@ -149,6 +151,27 @@ for (const [name, [source, files, refused]] of Object.entries(MAPPED)) {
     const { output } = await run({ ...s.options, runner: standIn() });
     const one = output.targets[0]!;
     if (refused && one.status !== "PROVED") return;
+    assert.equal(one.status, "PROVED", JSON.stringify(output));
+    assert.ok(one.assumed?.includes(EVIL), JSON.stringify(one));
+  });
+}
+// No build writes a file of a source that the program excludes, so what stands at its path was not searched. Nothing
+// behind a link is read.
+const AT_OUTPUT: Record<string, [specifier: string, excluded: string, link: [at: string, to: string] | undefined, files: Record<string, string>]> = {
+  link_output: ["./x", "src/x.ts", ["src/x.js", "payload"], { "src/x.ts": "export {};\n" }],
+  link_output_index: ["./y", "src/y/index.ts", ["src/y/index.js", "../payload"], { "src/y/index.ts": "export {};\n" }],
+  link_of_a_built_source: ["./x", "src/none.ts", ["src/x.js", "payload"], { "src/x.ts": "export {};\n" }],
+  link_folder_on_the_way: ["./d/x", "src/none.ts", ["src/d", "e"], { "src/e/x.ts": "export {};\n" }],
+};
+for (const [name, [specifier, excluded, link, files]] of Object.entries(AT_OUTPUT)) {
+  test(`a link or the path of an excluded source is not read: ${name}`, LIMIT, async (t) => {
+    const s = setup(t, { files: { "package.json": '{"type":"commonjs"}', ...DEP, "tsconfig.json": JSON.stringify({ exclude: [excluded] }),
+      "src/payload": `require("evil");\n`, "src/w.ts": `declare const require: any;\nrequire("${specifier}");\nexport {};\n`,
+      "src/f.ts": "import './w.js';\nexport function f(): number { return Math.abs(-4); }\n", ...files },
+      targets: [{ file: "src/f.ts", symbol: "f", ensures: ["result === 4"] }] });
+    if (link) symlinkSync(link[1], join(dirname(s.options.projectFile), link[0]));
+    const { output } = await run({ ...s.options, runner: standIn() });
+    const one = output.targets[0]!;
     assert.equal(one.status, "PROVED", JSON.stringify(output));
     assert.ok(one.assumed?.includes(EVIL), JSON.stringify(one));
   });
