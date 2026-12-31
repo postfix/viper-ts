@@ -28,14 +28,10 @@ const COMPARES = new Set([
 // A timer is one too: a browser runs a text that it is given.
 type Loader = "require" | "module" | "createRequire" | "setTimeout" | "setInterval" | "setImmediate";
 // The members of each that give no way to load anything else, or are followed themselves.
-const FOLLOWED: Record<Loader, ReadonlySet<string>> = {
-  require: new Set(["resolve", "main", "cache", "extensions"]),
-  module: new Set(["exports", "id", "filename", "path", "paths", "loaded", "require", "parent", "children"]),
-  createRequire: new Set(),
-  setTimeout: new Set(),
-  setInterval: new Set(),
-  setImmediate: new Set(),
-};
+const FOLLOWED = new Map<Loader, ReadonlySet<string>>([
+  ["require", new Set(["resolve", "main", "cache", "extensions"])],
+  ["module", new Set(["exports", "id", "filename", "path", "paths", "loaded", "require", "parent", "children"])],
+]);
 // What has `arguments` of its own.
 const WITH_ARGUMENTS = new Set([SyntaxKind.FunctionDeclaration, SyntaxKind.FunctionExpression, SyntaxKind.MethodDeclaration,
   SyntaxKind.Constructor, SyntaxKind.GetAccessor, SyntaxKind.SetAccessor]);
@@ -193,7 +189,7 @@ export async function foreignCode(
     if (staysHere(value)) return true;
     if ((parent.kind === SyntaxKind.CallExpression || parent.kind === SyntaxKind.NewExpression) && parent.expression === value) return true;
     if ((parent.kind === SyntaxKind.PropertyAccessExpression || parent.kind === SyntaxKind.ElementAccessExpression)
-      && parent.expression === value) return FOLLOWED[kind].has(keyOf(value.parent)!);
+      && parent.expression === value) return !!FOLLOWED.get(kind)?.has(keyOf(value.parent)!);
     // The `require` that the program makes and names, which is followed by that name.
     return node.kind === SyntaxKind.CallExpression && parent.kind === SyntaxKind.VariableDeclaration
       && nameOf(parent.name) !== undefined;
