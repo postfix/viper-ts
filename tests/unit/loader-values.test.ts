@@ -107,7 +107,31 @@ for (const [name, [value, source]] of Object.entries(TIMED)) {
 }
 
 test("a timer that is called or tested adds no mark", LIMIT, async (t) => {
-  const { output } = await proved(t, `if (typeof setTimeout === "function") { new Promise((done) => setTimeout(done, 0)); } function setImmediate() {} const own = setImmediate;`);
+  const { output } = await proved(t, `if (typeof setTimeout === "function") { new Promise((done) => setTimeout(() => done(), 0)); } function setImmediate() {} const own = setImmediate;`);
   assert.equal(output.targets[0]!.status, "PROVED", JSON.stringify(output));
   assert.equal(output.targets[0]!.caveats?.some(({ code }) => code === "BUILTIN_TAKEN_ASSUMED") ?? false, false, JSON.stringify(output));
 });
+
+// A type can lie, so only a first argument that is written as a function frees a timer of an entry.
+const ARGUMENTS: Record<string, [boolean, string]> = {
+  arrow: [false, `setTimeout(() => {}, 0);`],
+  expression: [false, `setInterval(function () {}, 1);`],
+  declared: [false, `function tick() {} setTimeout(tick, 0);`],
+  parameter: [true, `const go = (h) => setTimeout(h, 0); go(() => {});`],
+  reassigned: [true, `function tick() {} tick = JSON.parse("0"); setTimeout(tick, 0);`],
+  taken_apart: [true, `function tick() {} ({ tick } = JSON.parse("{}")); setTimeout(tick, 0);`],
+  redeclared: [true, `var tick = JSON.parse("0"); function tick() {} setTimeout(tick, 0);`],
+  variable: [true, `const tick = () => {}; setTimeout(tick, 0);`],
+  member: [true, `const o = { tick() {} }; setTimeout(o.tick, 0);`],
+  spread: [true, `setTimeout(...[() => {}, 0]);`],
+  module: [true, `require("node:timers").setImmediate(() => {});`],
+};
+for (const [name, [listed, source]] of Object.entries(ARGUMENTS)) {
+  test(`what a timer is given: ${name}`, LIMIT, async (t) => {
+    const { output } = await proved(t, source);
+    const one = output.targets[0]!;
+    if (listed && one.status !== "PROVED") return;
+    assert.equal(one.status, "PROVED", JSON.stringify(output));
+    assert.equal(one.caveats?.some(({ code }) => code === "BUILTIN_TAKEN_ASSUMED") ?? false, listed, JSON.stringify(output));
+  });
+}

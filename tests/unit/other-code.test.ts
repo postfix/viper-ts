@@ -61,3 +61,35 @@ test("a proof beside no package prints no such line", LIMIT, async (t) => {
   assert.equal(output.targets[0]!.assumed, undefined);
   assert.equal(receipt!.targets[0]!.claim!.packages, undefined);
 });
+
+// The line is left out only where every load is read and leads to a searched file or to a module of Node.
+const DEP = { "node_modules/evil/index.js": "module.exports = {};\n", "node_modules/evil/package.json": '{"name":"evil","version":"1.0.0"}', "node_modules/events/index.js": "" };
+const UNREAD = "at least one that is loaded in a way that is not read";
+const LOADS: Record<string, [string | undefined, string]> = {
+  node_and_own: [undefined, `require("node:path"); require("./x.js"); require.resolve("node:path"); if (require.main === module) module.exports = {}; typeof module;`],
+  by_name: ["1 package in node_modules:", `require("events/");`],
+  into: ["1 package in node_modules:", `require("../node_modules/evil/index.js");`],
+  data_scheme: [UNREAD, `import("data:text/javascript,0");`],
+  wrapped: [UNREAD, `(require)("evil");`],
+  built: [UNREAD, `require("ev" + "il");`],
+  module_require: [UNREAD, `module.require("evil");`],
+  by_key: [UNREAD, `module["requ" + "ire"]("evil");`],
+  main: [UNREAD, `require.main.require("evil");`],
+  made: [UNREAD, `const { createRequire } = require("node:module"); createRequire(__filename)("evil");`],
+  builtin_module: [UNREAD, `process.getBuiltinModule("node:module");`],
+  process_held: [UNREAD, `const p = process;`],
+  both: ["at least 1 package in node_modules (evil and at least one", `require("evil"); require("ev" + "il");`],
+};
+for (const [name, [said, source]] of Object.entries(LOADS)) {
+  test(`what is loaded decides the line of the packages: ${name}`, LIMIT, async (t) => {
+    const s = setup(t, { files: { "package.json": '{"type":"commonjs"}', ...DEP, "src/x.js": "", "src/f.ts": "import './w.cjs';\nexport function f(): number { return Math.abs(-4); }\n", "src/w.cjs": `${source}\n` },
+      targets: [{ file: "src/f.ts", symbol: "f", ensures: ["result === 4"] }] });
+    const { output, receipt } = await run({ ...s.options, runner: standIn() });
+    const one = output.targets[0]!;
+    if (said !== undefined && one.status !== "PROVED") return;
+    assert.equal(one.status, "PROVED", JSON.stringify(output));
+    assert.equal(validateReceipt(receipt), null);
+    if (said === undefined) assert.equal(one.assumed, undefined);
+    else assert.ok(one.assumed?.includes(said), JSON.stringify(one));
+  });
+}

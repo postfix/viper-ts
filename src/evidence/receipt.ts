@@ -80,8 +80,10 @@ export interface Claim {
   permissionPolicy?: typeof PERMISSION_POLICY;
   // The files that the searches for replaced built-ins and early calls read (project.ts), sorted by path.
   searchedFiles?: { path: string; sha256: string }[];
-  // The packages that the program takes something from, where search.not-searched is assumed.
+  // The packages that the program loads, where search.not-searched is assumed, and whether it loads anything in a
+  // way that is not read.
   packages?: string[];
+  packagesUnread?: boolean;
   // Where code of the searched files reads a property by a name that only the run knows, as `path:line`: every one.
   computedReads?: { places: string[] };
   // Where such code takes a built-in as a value: no place says where it is then used.
@@ -507,9 +509,15 @@ export const handedText = ({ name, place }: NonNullable<Claim["handedBuiltins"]>
   `${name} is handed to other code here, which could run any code, and is assumed not to: ${place}`;
 
 // The line that is printed beside a proof of a program that uses packages.
-export const packagesLine = (packages: readonly string[]) => `search.not-searched, ${packages.length} ${
-  packages.length === 1 ? "package" : "packages"} in node_modules: what they do, and what they hand to the program, ` +
-  "is assumed to leave the built-ins and this module alone";
+export function packagesLine(packages: readonly string[], unread: boolean): string {
+  const count = Math.max(packages.length, 1);
+  const counted = `${count} ${count === 1 ? "package" : "packages"} in node_modules`;
+  const trusted = "what they do, and what they hand to the program, is assumed to leave the built-ins and this module alone";
+  if (!unread) return `search.not-searched, ${counted}: ${trusted}`;
+  // A load that is not read can be of any package, so the number is the least one.
+  const named = packages.length > 0 ? `${packages.join(", ")} and ` : "";
+  return `search.not-searched, at least ${counted} (${named}at least one that is loaded in a way that is not read): ${trusted}`;
+}
 
 function computedReadAssumptions({ computedReads, takenBuiltins, handedBuiltins }: ReturnType<typeof computedReadsOf>): Assumption[] {
   const entry = (id: string, text: string): Assumption => ({ id, text, source: "viper-ts", origin: "verifier" });

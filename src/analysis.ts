@@ -1050,7 +1050,7 @@ async function lowerTarget(run: TargetRun, { found, target, check, parsed, used,
   const assumptions = assumptionsOf(file, check.parameters, texts(contract.requires), claimEffects, closureOf(index, member), needs.capabilities.includes("scalar.string"),
     needs.capabilities.includes("heap.array"), needs.capabilities.includes("heap.array.tagged"), reads);
   const packages = options.receiptVersion === undefined && assumptions.some(({ id }) => id === "search.not-searched")
-    ? await project.analyze(() => found.packagesUsed(searches)) : [];
+    ? await project.analyze(() => found.packagesUsed()) : undefined;
   const claim: Claim = {
     kind: contract.ensures.length > 0 ? "functional" : "safety-only",
     // A target without a loop or a call keeps the profile of M3, and so its receipt is that of M3. One with a
@@ -1070,7 +1070,8 @@ async function lowerTarget(run: TargetRun, { found, target, check, parsed, used,
     ...linked,
     ...(searchedFiles.length > 0 && { searchedFiles }),
     ...reads,
-    ...(packages.length > 0 && { packages }),
+    ...(packages && packages.names.length > 0 && { packages: packages.names }),
+    ...(packages?.unread && { packagesUnread: true }),
     ...(options.receiptVersion !== 2 && { permissionPolicy: PERMISSION_POLICY }),
   };
   // Also when the target is over a limit below: its callers are judged by the input alone.

@@ -110,8 +110,9 @@ export interface ProjectTarget {
   calledEarly(files: readonly string[], functionValues?: boolean): Promise<string | undefined>;
   /** The files that the searches for replaced built-ins and for early calls read, by path, with their hashes. */
   searchedFiles(searches: { builtins: boolean; calls: boolean }): Promise<{ path: string; sha256: string }[]>;
-  // The names of the packages that the files of the program take something from, sorted.
-  packagesUsed(searches: { builtins: boolean; calls: boolean }): Promise<string[]>;
+  // The names of the packages that the files of the program load, sorted, and whether a file loads something in a way
+  // that is not read, which can be another package.
+  packagesUsed(): Promise<{ names: string[]; unread: boolean }>;
   // Where an import of one of the modules `read` can be replaced through require().
   importWrite(read: readonly string[], places?: Set<string>): Promise<{ file: string; line: number; blocked?: string } | undefined>;
   // The compile target is missing or below ES2021: see numberLiteralProblem.
@@ -453,10 +454,21 @@ const specifierOf = (statement: ImportDeclaration | ExportDeclaration) => (state
 // The specifiers that a path, a URL or an "imports" entry of package.json takes, and no name of a package.
 const NO_PACKAGE_NAME = /^(\.\.?(\/|$)|\/|#|[a-z][a-z0-9+.-]*:)/i;
 
-// The modules of Node, which are no packages.
-const OF_NODE = new Set(("assert async_hooks buffer child_process cluster console constants crypto dgram diagnostics_channel dns "
-  + "domain events fs http http2 https inspector module net os path perf_hooks process punycode querystring readline repl "
-  + "stream string_decoder sys timers tls trace_events tty url util v8 vm wasi worker_threads zlib").split(" "));
+// The modules of Node by their exact names, which are no packages; `events/` and `events/sub.js` are.
+const OF_NODE = new Set(("assert assert/strict async_hooks buffer child_process cluster console constants crypto dgram "
+  + "diagnostics_channel dns dns/promises domain events fs fs/promises http http2 https inspector inspector/promises module "
+  + "net os path path/posix path/win32 perf_hooks process punycode querystring readline readline/promises repl stream "
+  + "stream/consumers stream/promises stream/web string_decoder sys timers timers/promises tls trace_events tty url util "
+  + "util/types v8 vm wasi worker_threads zlib").split(" "));
+// The members that load, of whatever object they are read.
+const LOADER_MEMBERS = new Set(["require", "createRequire", "getBuiltinModule", "mainModule", "_load"]);
+// What of the module object gives no way to load.
+const MODULE_DATA = new Set(["exports", "id", "filename", "path", "paths", "loaded"]);
+// The operators that ask a value and pass nothing of it on.
+const ASKING = new Set([SyntaxKind.EqualsEqualsToken, SyntaxKind.EqualsEqualsEqualsToken,
+  SyntaxKind.ExclamationEqualsToken, SyntaxKind.ExclamationEqualsEqualsToken]);
+const WITH_ARGUMENTS = new Set([SyntaxKind.FunctionDeclaration, SyntaxKind.FunctionExpression, SyntaxKind.MethodDeclaration,
+  SyntaxKind.Constructor, SyntaxKind.GetAccessor, SyntaxKind.SetAccessor]);
 
 // Node reads a name with a scheme as a URL, after it has dropped tabs and line ends and what is before the name in
 // blanks and control characters. What such a URL loads, the ending does not say: `data:` holds the code itself.
@@ -1657,47 +1669,123 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     }).sort((a, b) => (a.path < b.path ? -1 : 1));
   }
 
-  // The specifiers by which a file takes something that is there at run time.
-  const specifiers = new Map<SourceFile, Node[]>();
-  function specifiersOf(source: SourceFile): Node[] {
-    let found = specifiers.get(source);
+  // What one file loads: the texts that are read, and whether it loads anything in a way that is not. Only the forms
+  // here are read, so that a form that is missing counts as one that is not.
+  const loadsOf = new Map<SourceFile, { texts: string[]; unread: boolean }>();
+  function loadsIn(source: SourceFile, options: { importHelpers?: boolean; jsx?: unknown }): { texts: string[]; unread: boolean } {
+    let found = loadsOf.get(source);
     if (found) return found;
-    specifiers.set(source, found = []);
+    loadsOf.set(source, found = { texts: [], unread: false });
+    const { texts } = found;
+    const literal = (node: Node | undefined) => {
+      if (node?.kind !== SyntaxKind.StringLiteral && node?.kind !== SyntaxKind.NoSubstitutionTemplateLiteral) return false;
+      texts.push((node as unknown as { text: string }).text);
+      return true;
+    };
+    let jsx = false;
     const todo: Node[] = [source];
     for (let node = todo.pop(); node; node = todo.pop()) {
-      node.forEachChild((child) => { todo.push(child); });
-      const { moduleSpecifier, moduleReference, importClause, isTypeOnly, expression, arguments: given } = node as unknown as {
+      const parts = node as unknown as {
         moduleSpecifier?: Node; moduleReference?: { expression?: Node }; importClause?: { phaseModifier?: SyntaxKind };
-        isTypeOnly?: boolean; expression?: Node & { text?: string }; arguments?: readonly Node[];
+        isTypeOnly?: boolean; expression?: Node; arguments?: readonly Node[]; text?: string; modifiers?: Iterable<Node>;
+        argumentExpression?: Node;
       };
-      const taken = node.kind === SyntaxKind.ImportDeclaration || node.kind === SyntaxKind.ExportDeclaration
-        ? (isTypeOnly || importClause?.phaseModifier === SyntaxKind.TypeKeyword ? undefined : moduleSpecifier)
-        : node.kind === SyntaxKind.ImportEqualsDeclaration ? (isTypeOnly ? undefined : moduleReference?.expression)
-          : node.kind === SyntaxKind.CallExpression && (expression!.kind === SyntaxKind.ImportKeyword || expression!.text === "require")
-            ? given![0] : undefined;
-      if (taken?.kind === SyntaxKind.StringLiteral || taken?.kind === SyntaxKind.NoSubstitutionTemplateLiteral) found.push(taken);
+      // Types and declarations write no JavaScript.
+      if ((node.kind >= SyntaxKind.FirstTypeNode && node.kind <= SyntaxKind.LastTypeNode)
+        || node.kind === SyntaxKind.InterfaceDeclaration || node.kind === SyntaxKind.TypeAliasDeclaration
+        || [...parts.modifiers ?? []].some(({ kind }) => kind === SyntaxKind.DeclareKeyword)) continue;
+      node.forEachChild((child) => { todo.push(child); });
+      switch (node.kind) {
+        case SyntaxKind.ImportDeclaration:
+        case SyntaxKind.ExportDeclaration:
+          if (!parts.isTypeOnly && parts.importClause?.phaseModifier !== SyntaxKind.TypeKeyword) literal(parts.moduleSpecifier);
+          break;
+        case SyntaxKind.ImportEqualsDeclaration:
+          if (!parts.isTypeOnly) literal(parts.moduleReference?.expression);
+          break;
+        case SyntaxKind.CallExpression:
+          if (parts.expression!.kind === SyntaxKind.ImportKeyword && !literal(parts.arguments![0])) found.unread = true;
+          break;
+        case SyntaxKind.JsxElement:
+        case SyntaxKind.JsxSelfClosingElement:
+        case SyntaxKind.JsxFragment:
+          jsx = true;
+          break;
+        case SyntaxKind.ElementAccessExpression: {
+          const key = parts.argumentExpression! as unknown as { kind: SyntaxKind; text?: string };
+          if (key.kind === SyntaxKind.StringLiteral && LOADER_MEMBERS.has(key.text!)) found.unread = true;
+          break;
+        }
+        case SyntaxKind.Identifier:
+          if (loaderMention(node, parts.text!, literal)) found.unread = true;
+          break;
+      }
     }
+    // What the compiler writes of its own.
+    if (options.importHelpers) texts.push("tslib");
+    if (jsx && (options.jsx !== undefined || source.text.includes("@jsx"))) found.unread = true;
     return found;
   }
 
-  async function packagesUsed({ builtins }: { builtins: boolean; calls: boolean }): Promise<string[]> {
+  // Whether the name is a mention of a loader that is not read.
+  function loaderMention(node: Node, name: string, literal: (argument: Node | undefined) => boolean): boolean {
+    const parent = node.parent as unknown as Node & {
+      name?: Node; propertyName?: Node; expression?: Node; arguments?: readonly Node[]; operatorToken?: { kind: SyntaxKind };
+    };
+    // A member of that name of any object, and one that a pattern or an import takes.
+    if (LOADER_MEMBERS.has(name) && ((parent.kind === SyntaxKind.PropertyAccessExpression && parent.name === node)
+      || parent.propertyName === node || (parent.kind === SyntaxKind.BindingElement && parent.name === node
+        && node.parent.parent.kind === SyntaxKind.ObjectBindingPattern) || parent.kind === SyntaxKind.ImportSpecifier)) return true;
+    if (name !== "require" && name !== "module" && name !== "process" && name !== "arguments") return false;
+    // `globalThis.process` is `process` too.
+    const value = name === "process" && parent.kind === SyntaxKind.PropertyAccessExpression && parent.name === node ? parent as Node : node;
+    const up = value.parent as unknown as typeof parent;
+    if (value === node && parent.name === node && parent.kind !== SyntaxKind.ShorthandPropertyAssignment) return false;
+    if (name === "arguments") {
+      for (let at = node.parent; at.kind !== SyntaxKind.SourceFile; at = at.parent) if (WITH_ARGUMENTS.has(at.kind)) return false;
+      return true;
+    }
+    const compared = (of: typeof parent) => of.kind === SyntaxKind.TypeOfExpression || of.kind === SyntaxKind.IfStatement
+      || (of.kind === SyntaxKind.BinaryExpression && ASKING.has(of.operatorToken!.kind));
+    if (compared(up)) return false;
+    const member = up.kind === SyntaxKind.PropertyAccessExpression && up.expression === value
+      ? (up.name as unknown as { text: string }).text : undefined;
+    if (name === "process") return member === undefined;
+    if (name === "module") return member === undefined || !MODULE_DATA.has(member);
+    if (member === "resolve") return false;
+    if (member === "main") return !compared(up.parent as unknown as typeof parent);
+    return !(up.kind === SyntaxKind.CallExpression && up.expression === value && literal(up.arguments![0]));
+  }
+
+  async function packagesUsed(): Promise<{ names: string[]; unread: boolean }> {
+    const searched = await (searchable ??= searchedSources());
     const read = new Map<string, { own: Project; source: SourceFile | undefined }>(await (graph ??= loadGraph()));
-    // Also the files of the project folder that no program has.
-    if (builtins) for (const [name, one] of (await (searchable ??= searchedSources())).sources) if (!read.has(name)) read.set(name, one);
+    for (const [name, one] of searched.sources) if (!read.has(name)) read.set(name, one);
+    const known = compiledSources ??= new Set([...searched.sources.keys(), ...outputsOf(searched.sources.keys())]);
     const names = new Set<string>();
-    for (const { own, source } of read.values()) {
-      for (const node of source && !source.isDeclarationFile ? specifiersOf(source) : []) {
-        const text = (node as unknown as { text: string }).text;
-        if (NO_PACKAGE_NAME.test(text)) continue;
-        const parts = text.split("/");
-        if (OF_NODE.has(parts[0]!)) continue;
-        // Another name for a file of the project, as of `paths`.
-        const declarations = (await own.checker.getSymbolAtLocation(node))?.declarations ?? [];
-        if (declarations.some(({ kind, path }) => kind === SyntaxKind.SourceFile && !installed(path) && !/\.d(\.[^./]+)?\.[cm]?ts$/.test(path))) continue;
-        names.add(parts.slice(0, text.startsWith("@") ? 2 : 1).join("/"));
+    let unread = searched.blocked !== undefined;
+    const called = (parts: string[]) => parts.slice(0, parts[0]!.startsWith("@") ? 2 : 1).join("/");
+    for (const [file, { own, source }] of read) {
+      if (!source) unread = true;
+      if (!source || source.isDeclarationFile) continue;
+      const loads = loadsIn(source, own.program.getCompilerOptions());
+      unread ||= loads.unread;
+      for (const text of loads.texts) {
+        // A module of Node by its exact name. Two of them load other code.
+        if (OF_NODE.has(text.replace(/^node:/, "")) || text.startsWith("node:")) {
+          if (/^(node:)?(module|process)$/.test(text)) unread = true;
+        } else if (/^\.\.?(\/|$)/.test(text)) {
+          const base = resolve(dirname(file), text);
+          if (installed(base)) {
+            const parts = base.split(sep);
+            names.add(called(parts.slice(parts.lastIndexOf("node_modules") + 1)));
+          } else if (outside(snapshot.root, base) || files.fileExists(join(base, "package.json"))
+            || !(text.endsWith(".json") || leadsTo(file, text, known).length > 0)) unread = true;
+        } else if (NO_PACKAGE_NAME.test(text)) unread = true;
+        else names.add(called(text.split("/")));
       }
     }
-    return [...names].sort();
+    return { names: [...names].sort(), unread };
   }
 
   // Design "A changed Math": the same answer for every target, so it is found once.

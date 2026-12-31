@@ -419,7 +419,8 @@ const summary = ({ target, status, reasonCode, diagnostics, caveats, claim }: Ta
   file: target.relativePath, symbol: target.symbol, status, reasonCode, ...(diagnostics.length > 0 && { diagnostics }),
   // Not of a run that ended for a reason of its own, which replaces the status.
   ...(status === "PROVED" && caveats && { caveats }),
-  ...(status === "PROVED" && claim?.packages && { assumed: packagesLine(claim.packages) }),
+  ...(status === "PROVED" && (claim?.packages || claim?.packagesUnread)
+    && { assumed: packagesLine(claim.packages ?? [], !!claim.packagesUnread) }),
 });
 
 // The result when there is no receipt.

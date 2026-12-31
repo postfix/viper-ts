@@ -212,7 +212,7 @@ const isAssignment = (kind: SyntaxKind) => kind >= SyntaxKind.FirstAssignment &&
 // Whether the expression `node` is written: by an assignment, also inside a pattern, `++`, `--` or `delete`, or as
 // the target of a loop.
 const writes = new WeakMap<Node, boolean>();
-const written = (node: Node): boolean => climbed(writes, node, writtenHere);
+export const written = (node: Node): boolean => climbed(writes, node, writtenHere);
 // The answer at this node, or nothing when that of its parent is the answer.
 function writtenHere(node: Node): boolean | undefined {
   const parent = node.parent;

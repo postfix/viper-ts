@@ -5,7 +5,7 @@ import { SyntaxKind, type BinaryExpression, type Identifier, type Node, type Sou
 import { isUnionType, SignatureKind, TypeFlags, type Checker, type Type } from "typescript/async";
 import { beyondList, type Accepted } from "./allowed.ts";
 import { handedAsDesignType, inEmittedHelper } from "./helpers.ts";
-import { due, turn } from "./math.ts";
+import { due, turn, written } from "./math.ts";
 import { bare, loose, wrapped } from "./reached.ts";
 
 const GLOBALS = new Set(["globalThis", "window", "self", "global"]);
@@ -19,6 +19,8 @@ const LOADER = /^(node:)?module$/;
 const HARMLESS = new Set(["createRequire", "builtinModules", "isBuiltin"]);
 // A specifier with another ending names no code.
 const CODE = /^(\.[cm]?[jt]sx?)?$/;
+// The module of Node's timers, which hands out the same ones.
+const OF_TIMERS = /^(node:)?timers(\/promises)?$/;
 const COMPARES = new Set([
   SyntaxKind.EqualsEqualsToken, SyntaxKind.EqualsEqualsEqualsToken, SyntaxKind.ExclamationEqualsToken,
   SyntaxKind.ExclamationEqualsEqualsToken, SyntaxKind.InstanceOfKeyword,
@@ -222,6 +224,22 @@ export async function foreignCode(
     const { elements } = parent.name as unknown as { elements: readonly { dotDotDotToken?: Node; propertyName?: Node; name: Node }[] };
     return elements.every(({ dotDotDotToken, propertyName, name }) => !dotDotDotToken && HARMLESS.has(nameOf(propertyName ?? name)!));
   };
+  // Whether the value is written as a function. A declared type can lie, so no type is asked.
+  const writtenFunction = async (value: Node): Promise<boolean> => {
+    const at = bare(value);
+    if (at.kind === SyntaxKind.ArrowFunction || at.kind === SyntaxKind.FunctionExpression) return true;
+    if (at.kind !== SyntaxKind.Identifier) return false;
+    const symbol = await checker.getSymbolAtLocation(at);
+    for (const handle of symbol?.declarations ?? []) {
+      const declaration = await handle.resolve() as (Node & { body?: Node }) | undefined;
+      // In a script, a function at the top is a member of the global object, which a key can write.
+      if (declaration?.kind !== SyntaxKind.FunctionDeclaration || !declaration.body || handle.path !== file.path
+        || (declaration.parent.kind === SyntaxKind.SourceFile && !file.externalModuleIndicator)) return false;
+    }
+    return !!symbol?.declarations.length && !nodes.some((other) => other.kind === SyntaxKind.Identifier && nameOf(other) === nameOf(at)
+      // A `var` of the name writes it too.
+      && (written(other) || (other.parent.kind === SyntaxKind.VariableDeclaration && loose(other.parent).name === other) || (other.parent.kind === SyntaxKind.ShorthandPropertyAssignment && written(other.parent.parent))));
+  };
   // Whether a load of `specifier` runs code that the search does not read.
   const loads = (specifier: string) => /^(data|file):/i.test(specifier) || RUNS.test(specifier)
     || (/^(\.\.?(\/|$)|\/)/.test(specifier) && CODE.test(/\.[^./]*$/.exec(specifier.replace(/^.*\//, ""))?.[0] ?? "") && !searched(specifier));
@@ -246,6 +264,7 @@ export async function foreignCode(
         };
         const specifier = textOf(moduleSpecifier);
         if (specifier === undefined || isTypeOnly || importClause?.phaseModifier === SyntaxKind.TypeKeyword) continue;
+        if (OF_TIMERS.test(specifier)) accepted.place(node, "setTimeout");
         // An `import` that names only types is left out of the JavaScript, and one of a file that is not there
         // fails before the program runs.
         if (loads(specifier) && !declared(specifier)) return node;
@@ -260,6 +279,7 @@ export async function foreignCode(
       case SyntaxKind.ImportEqualsDeclaration: {
         const specifier = textOf((node as unknown as { moduleReference: { expression?: Node } }).moduleReference.expression);
         if (specifier !== undefined && (loads(specifier) || LOADER.test(specifier))) return node;
+        if (specifier !== undefined && OF_TIMERS.test(specifier)) accepted.place(node, "setTimeout");
         continue;
       }
       case SyntaxKind.CallExpression:
@@ -270,6 +290,9 @@ export async function foreignCode(
         const member = callee.kind === SyntaxKind.PropertyAccessExpression ? loose(callee) : undefined;
         if (first && TIMERS.has(called!) && bare(first).kind !== SyntaxKind.ArrowFunction
           && bare(first).kind !== SyntaxKind.FunctionExpression && await mayText(first)) return node;
+        // Of a timer of the run, not of a member of that name of another object.
+        const timer = first && TIMERS.has(called!) ? await loader(callee) : undefined;
+        if (timer && !await writtenFunction(first!)) accepted.place(node, timer);
         const loading = callee.kind === SyntaxKind.ImportKeyword
           || (callee.kind === SyntaxKind.Identifier && loaders.has(called!))
           || await loader(callee) === "require"
@@ -284,6 +307,7 @@ export async function foreignCode(
           continue;
         }
         if (loads(specifier)) return node;
+        if (OF_TIMERS.test(specifier)) accepted.place(node, "setTimeout");
         if (LOADER.test(specifier) && !onlyHarmless(callee.kind === SyntaxKind.ImportKeyword
           && loose(wrapped(node).parent).kind === SyntaxKind.AwaitExpression ? wrapped(node).parent : node)) return node;
         continue;

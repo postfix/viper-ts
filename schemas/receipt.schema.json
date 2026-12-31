@@ -296,6 +296,7 @@
           "uniqueItems": true,
           "items": { "$ref": "#/definitions/text" }
         },
+        "packagesUnread": { "const": true },
         "searchedFiles": {
           "type": "array",
           "minItems": 1,
