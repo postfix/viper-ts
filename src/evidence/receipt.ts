@@ -81,7 +81,8 @@ export interface Claim {
   // The files that the searches for replaced built-ins and early calls read (project.ts), sorted by path.
   searchedFiles?: { path: string; sha256: string }[];
   // Where code of the searched files reads a property by a name that only the run knows, as `path:line`: every one.
-  computedReads?: { places: string[] };
+  // `taken`: the places among them where a built-in is taken as a value.
+  computedReads?: { places: string[]; taken?: string[] };
 }
 
 export interface ClaimResult { type: ValueType; nullable?: Nullish[] }
@@ -465,17 +466,21 @@ export const contractDigestOf = ({ inputDomain, preconditions, postconditions, e
 export function computedReadsOf(found: ReadonlySet<string>): Claim["computedReads"] {
   if (found.size === 0) return undefined;
   const split = (place: string) => [place.slice(0, place.lastIndexOf(":")), Number(place.slice(place.lastIndexOf(":") + 1))] as const;
-  const places = [...found].sort((a, b) => {
+  // A search marks a place where a built-in is taken as a value with `*`.
+  const bare = (place: string) => place.replace(/\*$/, "");
+  const places = [...new Set([...found].map(bare))].sort((a, b) => {
     const [[one, line], [other, next]] = [split(a), split(b)];
     return one === other ? line - next : one < other ? -1 : 1;
   });
-  return { places };
+  const taken = places.filter((place) => found.has(`${place}*`));
+  return { places, ...(taken.length > 0 && { taken }) };
 }
 
 function computedReadAssumptions(reads: Claim["computedReads"]): Assumption[] {
   const entry = (where: string): Assumption => ({ id: "outside-computed-reads",
     text: `a property read by a run-time name does not hand out code that changes the proved function: ${where}`, source: "viper-ts", origin: "verifier" });
-  return reads?.places.map(entry) ?? [];
+  const taken = new Set(reads?.taken);
+  return reads?.places.map((place) => entry(taken.has(place) ? `${place} (Reflect is taken as a value here: every use of it)` : place)) ?? [];
 }
 
 function closureAssumptions({ loops, more = 0, imports, constants, called, math, number, object, replaced }: Closure): Assumption[] {

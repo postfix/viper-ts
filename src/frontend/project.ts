@@ -1426,7 +1426,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
   let compiledSources: Set<string> | undefined;
   // The places of one search where a file reads a property by a name that only the run knows.
   const placesOf = (places: Set<string>) => (source: SourceFile): Accepted => ({
-    place: (node: Node) => { places.add(`${shown(source.fileName)}:${lineOf(source, node)}`); },
+    place: (node: Node, taken?: boolean) => { places.add(`${shown(source.fileName)}:${lineOf(source, node)}${taken ? "*" : ""}`); },
   });
 
   async function foreignIn(own: Project, source: SourceFile, sources: Searched["sources"], accepted: Accepted) {

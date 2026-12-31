@@ -33,8 +33,14 @@ const textOf = (node: Node | undefined) => (literal(node) ? loose(node!).text : 
 // objects of other files.
 const OF_MODULE = new Set(["exports", "id", "filename", "path", "paths", "loaded", "require", "hot"]);
 
-// Where a value goes no further and no code runs with it. A conversion is not one of these places: it calls
-// `toString`, `valueOf` or `Symbol.toPrimitive`, which a shared prototype can give.
+// The one table of the places where a value goes no further and no code runs with it. Every other place counts as
+// one that can write the value, so what is not listed here needs no entry of its own: ToPrimitive, ToString,
+// ToNumber, ToNumeric (unary `+ - ~`, `++`, `--`, every operator of arithmetic, comparison and `+=`, templates),
+// ToPropertyKey (computed names, element keys, the left of `in`), abstract equality, the left of `instanceof`
+// (`Symbol.hasInstance` of the right side gets the value), spread, iteration and patterns of a list, calls of
+// built-ins such as `String`, `JSON`, `Date`, `Error` and `Array.prototype.join`, `extends`, and `await` (`then`).
+// What the table and `comparesOnly` name runs no such code: tests for truth, `typeof`, `void`, `delete`, `switch`
+// and `case` and `===` (strict equality), `== null`, and the right of `in` and `instanceof`.
 const INERT = new Set([
   SyntaxKind.TypeOfExpression, SyntaxKind.VoidExpression, SyntaxKind.DeleteExpression, SyntaxKind.ExpressionStatement,
   SyntaxKind.IfStatement, SyntaxKind.WhileStatement, SyntaxKind.DoStatement, SyntaxKind.ForStatement,
@@ -45,11 +51,11 @@ const runsNothing = (value: Node) => INERT.has(value.parent.kind)
 const LOGICAL_ASSIGN = new Set([SyntaxKind.BarBarEqualsToken, SyntaxKind.AmpersandAmpersandEqualsToken, SyntaxKind.QuestionQuestionEqualsToken]);
 
 // Whether the operator only compares the value: `==` converts it where the other side is not `null` or `undefined`,
-// and `in` converts it on the left. What `instanceof` calls could only come from a write that is refused elsewhere.
+// `in` converts it on the left, and `instanceof` gives its left side to the right side's method. What `instanceof`
+// calls on its right side could only come from a write that is refused elsewhere.
 function comparesOnly({ left, right, operatorToken: { kind } }: BinaryExpression, value: Node): boolean {
-  if (kind === SyntaxKind.EqualsEqualsEqualsToken || kind === SyntaxKind.ExclamationEqualsEqualsToken
-    || kind === SyntaxKind.InstanceOfKeyword) return true;
-  if (kind === SyntaxKind.InKeyword) return right === value;
+  if (kind === SyntaxKind.EqualsEqualsEqualsToken || kind === SyntaxKind.ExclamationEqualsEqualsToken) return true;
+  if (kind === SyntaxKind.InKeyword || kind === SyntaxKind.InstanceOfKeyword) return right === value;
   if (kind !== SyntaxKind.EqualsEqualsToken && kind !== SyntaxKind.ExclamationEqualsToken) return false;
   const other = bare(left === value ? right : left);
   return other.kind === SyntaxKind.NullKeyword || (other.kind === SyntaxKind.Identifier && loose(other).text === "undefined");

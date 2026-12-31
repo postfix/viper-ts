@@ -156,6 +156,18 @@ function processStays(name: Node): boolean {
   return usedUp(value);
 }
 
+// Whether the prototype of a built-in, where it is named on the value, is only read or compared. What is written
+// there runs with every value of its kind as `this`.
+function prototypeStays(holder: Node): boolean {
+  const value = wrapped(holder);
+  const up = value.parent;
+  if (access(up) && loose(up).expression === value) return keyOf(up) !== "prototype" || sharedStays(up);
+  const parent = loose(up);
+  if (parent.kind !== SyntaxKind.VariableDeclaration || parent.initializer !== value || parent.name!.kind !== SyntaxKind.ObjectBindingPattern) return true;
+  const { elements } = parent.name as unknown as { elements: readonly { propertyName?: Node; name: Node }[] };
+  return elements.every(({ propertyName, name }) => loose(propertyName ?? name).text !== "prototype");
+}
+
 // The global objects whose prototypes every object or every function shares, a module object and `Math` too. What
 // is written there runs with each of them as `this` when it is converted.
 const SHARING = new Set(["Object", "Function"]);
@@ -175,6 +187,9 @@ function sharedStays(prototype: Node): boolean {
   const callee = parent.kind === SyntaxKind.CallExpression && parent.arguments![0] === value ? loose(bare(parent.expression!)) : undefined;
   if (callee?.kind === SyntaxKind.PropertyAccessExpression && loose(callee.name!).text === "create"
     && loose(callee.expression!).text === "Object") return true;
+  // The second argument of `setPrototypeOf` is not written.
+  const setter = parent.kind === SyntaxKind.CallExpression && parent.arguments![1] === value ? loose(bare(parent.expression!)) : undefined;
+  if (setter?.kind === SyntaxKind.PropertyAccessExpression && loose(setter.name!).text === "setPrototypeOf") return true;
   return usedUp(value);
 }
 
@@ -216,7 +231,8 @@ function standsForValue(node: Identifier): boolean {
 
 // What a search is told of the places that it accepts.
 export interface Accepted {
-  place(node: Node): void;
+  // `taken`: a built-in is taken as a value there, so the place stands for every use of it.
+  place(node: Node, taken?: boolean): void;
 }
 
 // The first place in the file that is none of the ways that are known to lead nowhere.
@@ -248,30 +264,16 @@ export async function beyondList(checker: Checker, file: SourceFile, nodes: read
     return true;
   };
   const helpers = helpersOf(file);
-  // Where a variable takes `Reflect`, or a member of it, its uses are places too: a call there reads as `Reflect` does.
-  const takenNames = new Set<unknown>();
-  const placeUses = (from: Node) => {
-    const todo = [from];
-    for (let use = todo.pop(); use; use = todo.pop()) {
-      const value = wrapped(use);
-      const parent = loose(value.parent);
-      const bound = parent.kind === SyntaxKind.VariableDeclaration && parent.initializer === value ? parent.name!
-        : parent.kind === SyntaxKind.BinaryExpression && (value.parent as BinaryExpression).right === value
-          && (value.parent as BinaryExpression).operatorToken.kind === SyntaxKind.EqualsToken ? (value.parent as BinaryExpression).left
-        : undefined;
-      const names = !bound ? [] : bound.kind === SyntaxKind.Identifier ? [bound]
-        : ((bound as unknown as { elements?: readonly { name?: Node }[] }).elements ?? []).flatMap(({ name }) => (name ? [name] : []));
-      for (const name of names) {
-        const symbol = symbolOf.get(name);
-        if (!symbol || takenNames.has(symbol.id)) continue;
-        takenNames.add(symbol.id);
-        for (const other of identifiers) {
-          if (other === name || symbolOf.get(other)?.id !== symbol.id) continue;
-          accepted.place(other);
-          todo.push(other);
-        }
-      }
+  // Whether the name is not one that code of the files gives a value to.
+  const builtIn = async (name: Identifier) => {
+    for (const handle of symbolOf.get(name)?.declarations ?? []) {
+      const one = await handle.resolve();
+      if (one && one.kind !== SyntaxKind.SourceFile && !one.getSourceFile().isDeclarationFile
+        && !loose(one).modifiers?.some(({ kind }) => kind === SyntaxKind.DeclareKeyword)
+        && !(one.parent?.parent as unknown as { modifiers?: readonly { kind: SyntaxKind }[] } | undefined)?.modifiers
+          ?.some(({ kind }) => kind === SyntaxKind.DeclareKeyword)) return false;
     }
+    return true;
   };
   // Whether the key is a number by what makes it, not by what its type says, and so is no name. A symbol is not
   // taken as one: what `Symbol` is can be written.
@@ -330,7 +332,7 @@ export async function beyondList(checker: Checker, file: SourceFile, nodes: read
       if (key === "process") return processStays(wrapped(value.parent));
       if (NOWHERE.has(key)) return usedUp(wrapped(value.parent));
       if (SHARING.has(key)) return sharingStays(wrapped(value.parent), helpers);
-      if (!GLOBAL_OBJECTS.has(key)) return true;
+      if (!GLOBAL_OBJECTS.has(key)) return prototypeStays(value.parent);
       value = wrapped(value.parent);
     }
     return usedUp(value);
@@ -361,11 +363,13 @@ export async function beyondList(checker: Checker, file: SourceFile, nodes: read
         const { text } = node as Identifier;
         // Every use of `Reflect`, under whatever name it is then called.
         if (text === "Reflect" && !declared.has(text) && !typeNode(node.parent!) && parent!.kind !== SyntaxKind.QualifiedName) {
-          accepted.place(node);
-          placeUses(node);
+          // Also `globalThis.Reflect`.
+          const value = wrapped(access(node.parent!) && parent!.name === node ? node.parent! : node);
+          accepted.place(node, !(access(value.parent) && loose(value.parent).expression === value));
         }
         // `Object` and `Function` of the run, unless the file declares the name itself.
-        if (SHARING.has(text) && !declared.has(text) && standsForValue(node as Identifier) && !sharingStays(node, helpers)) return node;
+        if (standsForValue(node as Identifier) && await builtIn(node as Identifier)
+          && !(SHARING.has(text) ? sharingStays(node, helpers) : prototypeStays(node))) return node;
         if (JUDGED_ELSEWHERE.has(text) || text in HARMLESS_GLOBALS) continue;
         if (!standsForValue(node as Identifier) || !await free(node as Identifier)) continue;
         if (ERRORS.includes(text)) {

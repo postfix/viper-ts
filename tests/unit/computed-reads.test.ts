@@ -82,7 +82,8 @@ for (const [name, line] of Object.entries(LISTED)) {
   test(`a read by a run-time name is listed: ${name}`, LIMIT, async (t) => {
     const { result, places, marks } = await verdict(t, `${HEAD}${line}\nexport {};\n`);
     assert.deepEqual(result, PROVED);
-    assert.deepEqual(places, ["w/other.ts:2"]);
+    const taken = name === "reflect_taken_apart" || name === "reflect_under_another_name" ? " (Reflect is taken as a value here: every use of it)" : "";
+    assert.deepEqual(places, [`w/other.ts:2${taken}`]);
     assert.deepEqual(marks, ["COMPUTED_READS_ASSUMED 1"]);
   });
 }
@@ -127,9 +128,10 @@ test("a replaced Object.create does not make its objects safe: the read is liste
   assert.deepEqual(places, ["w/other.cjs:3"]);
 });
 
-test("a call through another name of Reflect is a place too", LIMIT, async (t) => {
+test("where Reflect is taken as a value, the entry says that every use of it is meant", LIMIT, async (t) => {
   const { places } = await verdict(t, `${HEAD}const R = Reflect;\nconst S = R;\ntake(S.get(o, s));\nconst { get } = Reflect;\ntake(get(o, s));\nexport {};\n`);
-  assert.deepEqual(places, [2, 3, 4, 5, 6].map((line) => `w/other.ts:${line}`));
+  const taken = " (Reflect is taken as a value here: every use of it)";
+  assert.deepEqual(places, [`w/other.ts:2${taken}`, `w/other.ts:5${taken}`]);
 });
 
 test("the receipt names every place, however many", LIMIT, async (t) => {

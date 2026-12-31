@@ -158,3 +158,50 @@ for (const [name, line] of Object.entries({
     assert.deepEqual(await verdict(t, { "w/writer.cjs": `${line}\n` }), ["PROVED", null]);
   });
 }
+
+// The other places of the language where code of a module object or of what stands beside it runs with it: ToString,
+// ToNumber and ToPropertyKey in calls of built-ins, spread, iteration, `instanceof` and `extends`.
+const RUN_WITH: Record<string, string> = {
+  to_string: "String(M);",
+  to_number: "Number(M);",
+  times: "const t = M * 2;",
+  key_of_an_element: "const t = ({})[M];",
+  computed_field: "class C { [M] = 1 }\nnew C();",
+  json: "JSON.stringify(M);",
+  date: "new Date(M);",
+  joined: "[M].join();",
+  error_message: "new Error(M);",
+  spread_list: "const t = [...M];",
+  spread_object: "const t = { ...M };",
+  spread_arguments: "((..._) => 0)(...M);",
+  iterated: "for (const x of M) {}",
+  taken_apart_as_a_list: "const [a] = M;",
+  delegated: "function* g() { yield* M; }\ng();",
+  left_of_instanceof: "class C { static [Symbol.hasInstance](m) { return !m; } }\nconst t = M instanceof C;",
+  extended: "class C extends M {}",
+};
+for (const [name, line] of Object.entries(RUN_WITH)) {
+  test(`what runs code with a module object is a use of it: ${name}`, LIMIT, async (t) => {
+    const files = { "w/writer.cjs": `${line.replaceAll("M", "require('../src/b.js')")}\n` };
+    assert.deepEqual(await verdict(t, files), REFUSED);
+    assert.deepEqual(await verdict(t, writers(files)), ["PROVED", null], "the control is not proved");
+  });
+}
+const BUILT_IN_HOOKS: Record<string, string> = {
+  member: "Array.prototype.join = function () { return ''; };",
+  defined: "Object.defineProperty(String.prototype, 'at', { value: 1 });",
+  held: "const p = Map.prototype;\np.get = () => 1;",
+  of_the_global_object: "globalThis.Set.prototype.has = () => true;",
+  deleted: "delete Number.prototype.toFixed;",
+};
+for (const [name, line] of Object.entries(BUILT_IN_HOOKS)) {
+  test(`a write onto a prototype of a built-in refuses: ${name}`, LIMIT, async (t) => {
+    const files = { "w/writer.cjs": `require('../src/b.js');\n${line}\n` };
+    assert.deepEqual(await verdict(t, files), REFUSED);
+    assert.deepEqual(await verdict(t, writers(files)), ["PROVED", null], "the control is not proved");
+  });
+}
+test("reading a built-in prototype and writing one of the file stays proved", LIMIT, async (t) => {
+  const line = "Array.prototype.slice.call([1]);\n[1].filter(Boolean);\nObject.create(Array.prototype);\nObject.setPrototypeOf({}, Array.prototype);\n({}) instanceof Array;\nfunction F() {}\nF.prototype.y = 1;\nclass A {}\nA.prototype.y = 1;";
+  assert.deepEqual(await verdict(t, { "w/writer.cjs": `${line}\n` }), ["PROVED", null]);
+});
