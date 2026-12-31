@@ -2759,6 +2759,11 @@
    "id": "manifest",
    "sha256": "ce64d679e8321475551da219dcb43452652a0d891f6b48e0c5f88ef6a63721b3",
    "reason": "The refusals of a replaced built-in and of an early call have codes of their own: three cases expect BUILTIN_MAY_CHANGE or CALL_MAY_BE_EARLY"
+  },
+  {
+   "id": "manifest",
+   "sha256": "c2c53b26f186fc646e75d72bff571f8a268828adc3d35497e1a258cf79d05197",
+   "reason": "Reviewed again: the three cases whose refusal codes changed (BUILTIN_MAY_CHANGE, CALL_MAY_BE_EARLY)"
   }
  ]
 }

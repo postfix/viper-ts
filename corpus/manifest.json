@@ -16017,9 +16017,9 @@
    },
    "review": {
     "role": "independent reviewer",
-    "claim": "refused: other.ts, a file of the project, assigns Math.abs, so the call need not have the meaning of ECMAScript",
+    "claim": "refused: other.ts, a file of the project, assigns Math.abs; with it loaded, f(3) gives -3 in Node 24.24.0. src.ts does not import it: the refusal rests on the rule that any file of the project can change Math (doc/support.md). Code and message (other.ts:1) fit; without the assignment f is PROVED with the stand-in prover, gates opened",
     "witness": "-",
-    "sha256": "3461ed519974f6f7798448dff07e578d9cbbe0713a42c9527d5175533aef0d03"
+    "sha256": "950478a0e232eea5f8e5c85a07309376254a7cf9e6cbd5688a62522da6326421"
    }
   },
   {
@@ -16044,9 +16044,9 @@
    },
    "review": {
     "role": "independent reviewer",
-    "claim": "refused: other.ts uses globalThis as a value, through which Math can be changed",
+    "claim": "refused: other.ts keeps globalThis as a value, which doc/support.md refuses also where nothing is changed; code outside it can change Math through g (seen in Node 24.24.0: f(3) gives -1 after g.Math.floor is replaced). Code and message (other.ts:1) fit; without that line f is PROVED with the stand-in prover, gates opened",
     "witness": "-",
-    "sha256": "980283f9b3d07e4c82800e914ba5d58c96dff19c5eff255a110d458eed9a634b"
+    "sha256": "ae453c9a06a4557e5ecbea0e9d96fcae38ba0fa5c6968e1bc9ceda9769695a6a"
    }
   },
   {
@@ -16651,9 +16651,9 @@
    },
    "review": {
     "role": "independent reviewer",
-    "claim": "refused: e.ts, in an import cycle with src.ts, calls f when it loads. Loaded from src.ts, that is before k.ts has run, and the read of N throws a ReferenceError. Seen in Node 24.24.0",
+    "claim": "refused: e.ts, in an import cycle with src.ts, calls f when it loads, before k.ts has run; loading src.ts throws ReferenceError on N (seen in Node 24.24.0). CALL_MAY_BE_EARLY and its message fit; with e.ts only re-exporting f it is PROVED with the stand-in prover, gates opened",
     "witness": "-",
-    "sha256": "89cb847d6056d513419cdd48c5f6bb2e66989bdd3833141b82ef22be6e3affc2"
+    "sha256": "f0de6b6b9f38bdace58bb1f7ceb958105abb4232e89f5a6d9abdcc71e33a4dc2"
    }
   },
   {
