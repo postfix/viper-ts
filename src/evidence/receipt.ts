@@ -84,8 +84,8 @@ export interface Claim {
   computedReads?: { places: string[] };
   // Where such code takes a built-in as a value: no place says where it is then used.
   takenBuiltins?: { name: string; place: string }[];
-  // Where such code hands `Function` or `Object` to other code as a design type.
-  designTypes?: { name: string; place: string }[];
+  // Where such code hands to other code what can run any code: `Function` or `Object` as a design type, or a loader.
+  handedBuiltins?: { name: string; place: string }[];
 }
 
 export interface ClaimResult { type: ValueType; nullable?: Nullish[] }
@@ -190,11 +190,11 @@ export type ReceiptTrace = Omit<TraceReport, "first"> & { first?: Omit<FalseClau
 // Why a PROVED target is not a plain one. `clauseId` is that of a clause of its ensures; `callee` is the index in
 // claim.callees whose mark the target has from there.
 export interface Caveat {
-  code: "MAY_NOT_END" | "PROVES_FALSE" | "PROVES_FALSE_UNCHECKED" | "CLAUSE_ALWAYS_TRUE" | "CLAUSE_UNCHECKED" | "COMPUTED_READS_ASSUMED" | "BUILTIN_TAKEN_ASSUMED" | "DESIGN_TYPES_ASSUMED";
+  code: "MAY_NOT_END" | "PROVES_FALSE" | "PROVES_FALSE_UNCHECKED" | "CLAUSE_ALWAYS_TRUE" | "CLAUSE_UNCHECKED" | "COMPUTED_READS_ASSUMED" | "BUILTIN_TAKEN_ASSUMED" | "BUILTIN_HANDED_ASSUMED";
   clauseId?: string;
   callee?: number;
   // Of COMPUTED_READS_ASSUMED: at how many places a property is read by a name that only the run knows. Of
-  // BUILTIN_TAKEN_ASSUMED and DESIGN_TYPES_ASSUMED: at how many places a built-in is taken as a value or handed over.
+  // BUILTIN_TAKEN_ASSUMED and BUILTIN_HANDED_ASSUMED: at how many places a built-in is taken as a value or handed over.
   places?: number;
   // Of these two: what is assumed, with each place.
   entries?: string[];
@@ -471,7 +471,7 @@ export const contractDigestOf = ({ inputDomain, preconditions, postconditions, e
 // The places of the searches of one claim, as the claim holds them: in the order of their paths and lines. A search
 // writes a place where a built-in is taken as a value as `path:line*name`, and one where it is handed over as a
 // design type as `path:line!name`.
-export function computedReadsOf(found: ReadonlySet<string>): Pick<Claim, "computedReads" | "takenBuiltins" | "designTypes"> {
+export function computedReadsOf(found: ReadonlySet<string>): Pick<Claim, "computedReads" | "takenBuiltins" | "handedBuiltins"> {
   const split = (place: string) => [place.slice(0, place.lastIndexOf(":")), Number(place.slice(place.lastIndexOf(":") + 1))] as const;
   const order = (a: string, b: string) => {
     const [[one, line], [other, next]] = [split(a), split(b)];
@@ -484,9 +484,9 @@ export function computedReadsOf(found: ReadonlySet<string>): Pick<Claim, "comput
     return place === undefined ? [] : [{ name: name!, place }];
   }).sort((a, b) => order(a.place, b.place) || (a.name < b.name ? -1 : 1));
   const takenBuiltins = named("*");
-  const designTypes = named("!");
+  const handedBuiltins = named("!");
   return { ...(places.length > 0 && { computedReads: { places } }), ...(takenBuiltins.length > 0 && { takenBuiltins }),
-    ...(designTypes.length > 0 && { designTypes }) };
+    ...(handedBuiltins.length > 0 && { handedBuiltins }) };
 }
 
 // The entries that stand beside the printed result; the receipt has every one. Of taken built-ins and design types.
@@ -501,16 +501,16 @@ export function printedMark(found: NonNullable<Claim["takenBuiltins"]>, text: (o
 export const takenText = ({ name, place }: NonNullable<Claim["takenBuiltins"]>[number]) =>
   `${name} is taken as a value here: every use of it, also in other files, is assumed not to hand out code that changes the proved function: ${place}`;
 
-export const designText = ({ name, place }: NonNullable<Claim["designTypes"]>[number]) =>
+export const handedText = ({ name, place }: NonNullable<Claim["handedBuiltins"]>[number]) =>
   `${name} is handed to other code here, which could run any code, and is assumed not to: ${place}`;
 
-function computedReadAssumptions({ computedReads, takenBuiltins, designTypes }: ReturnType<typeof computedReadsOf>): Assumption[] {
+function computedReadAssumptions({ computedReads, takenBuiltins, handedBuiltins }: ReturnType<typeof computedReadsOf>): Assumption[] {
   const entry = (id: string, text: string): Assumption => ({ id, text, source: "viper-ts", origin: "verifier" });
   return [
     ...(computedReads?.places ?? []).map((where) => entry("outside-computed-reads",
       `a property read by a run-time name does not hand out code that changes the proved function: ${where}`)),
     ...(takenBuiltins ?? []).map((taken) => entry("outside-taken-builtins", takenText(taken))),
-    ...(designTypes ?? []).map((handed) => entry("outside-design-types", designText(handed))),
+    ...(handedBuiltins ?? []).map((handed) => entry("outside-handed-builtins", handedText(handed))),
   ];
 }
 
@@ -761,8 +761,8 @@ function checkAside({ status, claim, replay, candidateInputs, caveats = [], clau
   const said = (mark: Caveat["code"]) => caveats.filter(({ code }) => code === mark).map(({ places, entries }) => ({ places, entries }));
   const taken = status === "PROVED" && claim?.takenBuiltins ? [printedMark(claim.takenBuiltins, takenText)] : [];
   if (!isDeepStrictEqual(said("BUILTIN_TAKEN_ASSUMED"), taken)) return "the mark of the built-ins taken as values is not that of the claim";
-  const handed = status === "PROVED" && claim?.designTypes ? [printedMark(claim.designTypes, designText)] : [];
-  if (!isDeepStrictEqual(said("DESIGN_TYPES_ASSUMED"), handed)) return "the mark of the design types is not that of the claim";
+  const handed = status === "PROVED" && claim?.handedBuiltins ? [printedMark(claim.handedBuiltins, handedText)] : [];
+  if (!isDeepStrictEqual(said("BUILTIN_HANDED_ASSUMED"), handed)) return "the mark of the design types is not that of the claim";
   const answered = ({ clauseId, answer, witness }: ClauseAnswer, i: number) => clauseId === claim!.postconditions[i]!.id &&
     (answer === "meaningful") === (witness !== undefined) && (witness === undefined || checkInput(fromFile(witness.input), claim!.inputDomain) === null) &&
     // The mark of a clause and its answer say the same.

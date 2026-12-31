@@ -258,6 +258,6 @@ for (const [name, line] of Object.entries(DESIGN_TYPES)) {
     const s = setup(t, { files: { "package.json": '{"type":"commonjs"}', "tsconfig.json": JSON.stringify({ compilerOptions: { outDir: "dist", rootDir: "src" }, files: ["src/b.ts", "src/f.ts"] }), "src/b.ts": B, "src/f.ts": F, "w/writer.cjs": `require('../src/b.js');\n${line}\n` }, targets: [{ file: "src/b.ts", symbol: "twice", ensures: [] }, { file: "src/f.ts", symbol: "f", ensures: [] }] });
     const { output } = await run({ ...s.options, runner: standIn() });
     assert.equal(output.targets[1]!.status, "PROVED", JSON.stringify(output));
-    assert.ok(output.targets[1]!.caveats?.some(({ code }) => code === "DESIGN_TYPES_ASSUMED"), JSON.stringify(output));
+    assert.ok(output.targets[1]!.caveats?.some(({ code }) => code === "BUILTIN_HANDED_ASSUMED"), JSON.stringify(output));
   });
 }

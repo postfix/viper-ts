@@ -136,8 +136,8 @@ for (const [name, source] of [["a service and an entity", DECORATED], ["every he
     const { output, receipt } = await judged(t, files);
     assert.equal(output.status, "PROVED", JSON.stringify(output));
     assert.equal(validateReceipt(receipt), null);
-    assert.ok(output.targets[0]!.caveats?.some(({ code }) => code === "DESIGN_TYPES_ASSUMED"), JSON.stringify(output));
-    const entries = receipt!.targets[0]!.claim!.assumptions.filter(({ id }) => id === "outside-design-types").map(({ text }) => text);
+    assert.ok(output.targets[0]!.caveats?.some(({ code }) => code === "BUILTIN_HANDED_ASSUMED"), JSON.stringify(output));
+    const entries = receipt!.targets[0]!.claim!.assumptions.filter(({ id }) => id === "outside-handed-builtins").map(({ text }) => text);
     for (const place of handed) assert.ok(entries.some((one) => one.endsWith(place)), `${place}: ${JSON.stringify(entries)}`);
     assert.ok(entries.every((one) => /^(Function|Object) is handed to other code here, which could run any code/.test(one)), JSON.stringify(entries));
   });

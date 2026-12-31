@@ -24,6 +24,26 @@ const COMPARES = new Set([
   SyntaxKind.ExclamationEqualsEqualsToken, SyntaxKind.InstanceOfKeyword,
 ]);
 
+// What loads and runs code: `require`, the module object, which has one, and what makes another.
+type Loader = "require" | "module" | "createRequire";
+// The members of each that give no way to load anything else, or are followed themselves.
+const FOLLOWED: Record<Loader, ReadonlySet<string>> = {
+  require: new Set(["resolve", "main", "cache", "extensions"]),
+  module: new Set(["exports", "id", "filename", "path", "paths", "loaded", "require", "parent", "children"]),
+  createRequire: new Set(),
+};
+// What has `arguments` of its own.
+const WITH_ARGUMENTS = new Set([SyntaxKind.FunctionDeclaration, SyntaxKind.FunctionExpression, SyntaxKind.MethodDeclaration,
+  SyntaxKind.Constructor, SyntaxKind.GetAccessor, SyntaxKind.SetAccessor]);
+// Whether the name stands outside every function, where the `arguments` of a CommonJS file are those of the
+// function around it, with `require` and `module` among them.
+function outsideFunctions(node: Node): boolean {
+  for (let at = node.parent; at.kind !== SyntaxKind.SourceFile; at = at.parent) if (WITH_ARGUMENTS.has(at.kind)) return false;
+  return true;
+}
+// The members that can give a loader again; no other one is looked into, so that a long chain costs one look.
+const LOADING_MEMBERS = new Set(["main", "mainModule", "require", "parent", "children"]);
+
 const TESTS = new Set([SyntaxKind.IfStatement, SyntaxKind.TypeOfExpression, SyntaxKind.ExpressionStatement]);
 // What a name is declared by where it is one of the program's own and not the global object. A variable counts with
 // its value only: what gives it the global object is refused where that stands.
@@ -79,19 +99,32 @@ export async function foreignCode(
     nodes.push(node);
     node.forEachChild((child) => { todo.push(child); });
   }
+  // The names under which `createRequire` is taken from `node:module`.
+  const makers = new Set(["createRequire"]);
+  for (const node of nodes) {
+    if (node.kind !== SyntaxKind.ImportSpecifier && node.kind !== SyntaxKind.BindingElement) continue;
+    const { propertyName, name } = node as unknown as { propertyName?: Node; name: Node };
+    if (nameOf(propertyName) === "createRequire" && nameOf(name) !== undefined) makers.add(nameOf(name)!);
+  }
   const loaders = new Set(["require"]);
+  // Whether the program itself makes a `require` of that name.
+  let madeRequire = false;
   for (const node of nodes) {
     if (node.kind !== SyntaxKind.VariableDeclaration) continue;
     const { name, initializer } = loose(node);
     const call = initializer && bare(initializer);
-    if (call?.kind === SyntaxKind.CallExpression && nameOf(loose(call).expression) === "createRequire") loaders.add(nameOf(name)!);
+    if (call?.kind !== SyntaxKind.CallExpression) continue;
+    const made = bare(loose(call).expression!);
+    if (!makers.has(nameOf(made.kind === SyntaxKind.PropertyAccessExpression ? loose(made).name : made)!)) continue;
+    loaders.add(nameOf(name)!);
+    madeRequire ||= nameOf(name) === "require";
   }
   const mayText = async (node: Node) => {
     const type = await checker.getTypeAtLocation(node);
     return !type || mayBeText(type);
   };
-  const isGlobal = async (name: Node) => {
-    if (!GLOBALS.has(nameOf(name)!)) return false;
+  // Whether the name is one of the run and not one of the program's own.
+  const ofRun = async (name: Node) => {
     const symbol = await checker.getSymbolAtLocation(name);
     for (const handle of symbol?.declarations ?? []) {
       const declaration = await handle.resolve();
@@ -99,6 +132,56 @@ export async function foreignCode(
         || (declaration.kind === SyntaxKind.VariableDeclaration && loose(declaration).initializer))) return true;
     }
     return !symbol?.declarations.length;
+  };
+  const isGlobal = async (name: Node) => GLOBALS.has(nameOf(name)!) && ofRun(name);
+  const keyOf = (node: Node) => node.kind === SyntaxKind.PropertyAccessExpression ? nameOf(loose(node).name)
+    : textOf(bare((node as unknown as { argumentExpression: Node }).argumentExpression));
+  // What loader the expression gives.
+  const loader = async (node: Node): Promise<Loader | undefined> => {
+    switch (node.kind) {
+      case SyntaxKind.Identifier: {
+        const name = nameOf(node)!;
+        if (name !== "module" && name !== "arguments" && !loaders.has(name) && !makers.has(name)) return undefined;
+        const parent = loose(node.parent);
+        // A name that declares or names a member is no value; a shorthand property is one.
+        if ((parent.name === node && parent.kind !== SyntaxKind.ShorthandPropertyAssignment)
+          || (node.parent as unknown as { propertyName?: Node }).propertyName === node
+          || parent.kind === SyntaxKind.ImportSpecifier || parent.kind === SyntaxKind.QualifiedName
+          || (parent.kind >= SyntaxKind.FirstTypeNode && parent.kind <= SyntaxKind.LastTypeNode)) return undefined;
+        if (makers.has(name)) return "createRequire";
+        if (name === "arguments") return outsideFunctions(node) ? "require" : undefined;
+        if (name === "module") return await ofRun(node) ? "module" : undefined;
+        return name !== "require" || madeRequire || await ofRun(node) ? "require" : undefined;
+      }
+      case SyntaxKind.PropertyAccessExpression:
+      case SyntaxKind.ElementAccessExpression: {
+        const key = keyOf(node);
+        if (key === "createRequire") return "createRequire";
+        if (!LOADING_MEMBERS.has(key!)) return undefined;
+        const of = bare(loose(node).expression!);
+        if (key === "mainModule") return nameOf(of) === "process" ? "module" : undefined;
+        const on = await loader(of);
+        if (key === "main") return on === "require" ? "module" : undefined;
+        if (on !== "module") return undefined;
+        return key === "require" ? "require" : "module";
+      }
+      case SyntaxKind.CallExpression:
+        return await loader(bare(loose(node).expression!)) === "createRequire" ? "require" : undefined;
+      default:
+        return undefined;
+    }
+  };
+  // Whether the loader is used where it stands, so that no other code gets it.
+  const usedHere = (node: Node, kind: Loader): boolean => {
+    const value = wrapped(node);
+    const parent = loose(value.parent);
+    if (staysHere(value)) return true;
+    if ((parent.kind === SyntaxKind.CallExpression || parent.kind === SyntaxKind.NewExpression) && parent.expression === value) return true;
+    if ((parent.kind === SyntaxKind.PropertyAccessExpression || parent.kind === SyntaxKind.ElementAccessExpression)
+      && parent.expression === value) return FOLLOWED[kind].has(keyOf(value.parent)!);
+    // The `require` that the program makes and names, which is followed by that name.
+    return node.kind === SyntaxKind.CallExpression && parent.kind === SyntaxKind.VariableDeclaration
+      && nameOf(parent.name) !== undefined;
   };
   // Whether the name stands for the global object and lets it go, from where code can reach `eval` under any name.
   const letsGlobalGo = async (name: Node) => {
@@ -141,6 +224,8 @@ export async function foreignCode(
     if (inEmittedHelper(node, file)) continue;
     const parts = loose(node);
     const parent = node.parent && loose(node.parent);
+    const given = await loader(node);
+    if (given && !usedHere(node, given)) accepted.handed(node, given);
     switch (node.kind) {
       case SyntaxKind.ImportDeclaration:
       case SyntaxKind.ExportDeclaration: {
@@ -176,7 +261,7 @@ export async function foreignCode(
           && bare(first).kind !== SyntaxKind.FunctionExpression && await mayText(first)) return node;
         const loading = callee.kind === SyntaxKind.ImportKeyword
           || (callee.kind === SyntaxKind.Identifier && loaders.has(called!))
-          || (callee.kind === SyntaxKind.CallExpression && nameOf(loose(callee).expression) === "createRequire")
+          || await loader(callee) === "require"
           || (called === "require" && member && ["module", "main", "mainModule"].includes(
             nameOf(member.expression!.kind === SyntaxKind.Identifier ? member.expression : loose(member.expression!).name)!));
         if (!loading || !first) continue;

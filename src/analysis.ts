@@ -12,7 +12,7 @@ import {
   calleeRow, type CallAt,
 } from "./decision.ts";
 import {
-  assumptionsOf, computedReadsOf, printedMark, takenText, designText, MAX_CANDIDATES, PERMISSION_POLICY, closureOf, contractDigestOf, explainObligation, explainTarget, MAX_TRACE_STATE, obligationsFile, searchNote,
+  assumptionsOf, computedReadsOf, printedMark, takenText, handedText, MAX_CANDIDATES, PERMISSION_POLICY, closureOf, contractDigestOf, explainObligation, explainTarget, MAX_TRACE_STATE, obligationsFile, searchNote,
   type Caveat, type Claim, type ClauseWitness, type ClosureMember, type Diagnostic, type ReasonCode, type ReceiptTrace, type Replay, type SourcePosition,
   type Status, type TargetResult, type ClaimConstant, type Value, type CandidateInputs,
 } from "./evidence/receipt.ts";
@@ -1335,7 +1335,7 @@ async function proveTarget(
     const assumed: Caveat[] = claim.computedReads
       ? [{ code: "COMPUTED_READS_ASSUMED", places: claim.computedReads.places.length, span: found.span }] : [];
     if (claim.takenBuiltins) assumed.push({ code: "BUILTIN_TAKEN_ASSUMED", ...printedMark(claim.takenBuiltins, takenText), span: found.span });
-    if (claim.designTypes) assumed.push({ code: "DESIGN_TYPES_ASSUMED", ...printedMark(claim.designTypes, designText), span: found.span });
+    if (claim.handedBuiltins) assumed.push({ code: "BUILTIN_HANDED_ASSUMED", ...printedMark(claim.handedBuiltins, handedText), span: found.span });
     const marked = loopCaveats(
       unendingLoops(ir),
       ir.callees.map(({ target: of }) => targets[of]!.caveats ?? []),
