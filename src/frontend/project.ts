@@ -1687,13 +1687,11 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     for (let node = todo.pop(); node; node = todo.pop()) {
       const parts = node as unknown as {
         moduleSpecifier?: Node; moduleReference?: { expression?: Node }; importClause?: { phaseModifier?: SyntaxKind };
-        isTypeOnly?: boolean; expression?: Node; arguments?: readonly Node[]; text?: string; modifiers?: Iterable<Node>;
-        argumentExpression?: Node;
+        isTypeOnly?: boolean; expression?: Node; arguments?: readonly Node[]; text?: string; argumentExpression?: Node;
       };
-      // Types and declarations write no JavaScript.
-      if ((node.kind >= SyntaxKind.FirstTypeNode && node.kind <= SyntaxKind.LastTypeNode)
-        || node.kind === SyntaxKind.InterfaceDeclaration || node.kind === SyntaxKind.TypeAliasDeclaration
-        || [...parts.modifiers ?? []].some(({ kind }) => kind === SyntaxKind.DeclareKeyword)) continue;
+      // A type writes no JavaScript. Nothing else is left out for its kind: a decorator of a member with `declare`,
+      // for one, runs.
+      if (node.kind >= SyntaxKind.FirstTypeNode && node.kind <= SyntaxKind.LastTypeNode) continue;
       node.forEachChild((child) => { todo.push(child); });
       switch (node.kind) {
         case SyntaxKind.ImportDeclaration:
@@ -1757,6 +1755,25 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     return !(up.kind === SyntaxKind.CallExpression && up.expression === value && literal(up.arguments![0]));
   }
 
+  // Whether what Node loads for a relative specifier is a file that was searched: each file that it could take, from
+  // the file itself and from where the compiler writes it, is absent or searched, and one is found. A folder with a
+  // package.json can lead anywhere.
+  function readAtRunTime(from: string, specifier: string, known: ReadonlySet<string>): boolean {
+    const written = outputsOf([from]).map((output) => resolve(dirname(output), specifier));
+    const bases = [resolve(dirname(from), specifier), ...written];
+    let found = leadsTo(from, specifier, known).length > 0;
+    for (const base of bases) {
+      if (outside(snapshot.root, base) || files.fileExists(join(base, "package.json"))) return false;
+      for (const at of [base, ...["", "/index"].flatMap((folder) => [".js", ".json", ".node"].map((ending) => `${base}${folder}${ending}`))]) {
+        if (!files.fileExists(at)) continue;
+        // A JSON file runs no code, so one that the specifier names is read.
+        if (!known.has(at) && !(at === base && specifier.endsWith(".json"))) return false;
+        found = true;
+      }
+    }
+    return found;
+  }
+
   async function packagesUsed(): Promise<{ names: string[]; unread: boolean }> {
     const searched = await (searchable ??= searchedSources());
     const read = new Map<string, { own: Project; source: SourceFile | undefined }>(await (graph ??= loadGraph()));
@@ -1779,8 +1796,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
           if (installed(base)) {
             const parts = base.split(sep);
             names.add(called(parts.slice(parts.lastIndexOf("node_modules") + 1)));
-          } else if (outside(snapshot.root, base) || files.fileExists(join(base, "package.json"))
-            || !(text.endsWith(".json") || leadsTo(file, text, known).length > 0)) unread = true;
+          } else if (!readAtRunTime(file, text, known)) unread = true;
         } else if (NO_PACKAGE_NAME.test(text)) unread = true;
         else names.add(called(text.split("/")));
       }

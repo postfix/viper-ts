@@ -93,3 +93,37 @@ for (const [name, [said, source]] of Object.entries(LOADS)) {
     else assert.ok(one.assumed?.includes(said), JSON.stringify(one));
   });
 }
+
+// Every token of a file is looked at, whatever holds it, and a relative specifier is read only where every file that
+// Node could take for it is one that was searched.
+const EVIL = "at least one that is loaded in a way that is not read";
+const HELD: Record<string, [string, Record<string, string>]> = {
+  declared_decorator: ["1 package in node_modules:", { "src/w.ts": `declare const require: any;\nconst d = (x: any) => (_t: any, _k: any) => {};\nclass C { @d(require("evil")) declare y: any; }\nexport {};\n`, "tsconfig.json": `{"compilerOptions":{"experimentalDecorators":true}}` }],
+  default_value: ["1 package in node_modules:", { "src/w.ts": `declare const require: any;\nexport function g(a: any = require("evil")) { return a; }\n` }],
+  enum_value: ["1 package in node_modules:", { "src/w.ts": `declare const require: any;\nexport enum E { A = require("evil") }\n` }],
+  namespace_body: ["1 package in node_modules:", { "src/w.ts": `declare const require: any;\nexport namespace N { require("evil"); }\n` }],
+  computed_name: ["1 package in node_modules:", { "src/w.ts": `declare const require: any;\nexport class C { [require("evil")]() {} }\n` }],
+  extensionless: [EVIL, { "src/w.ts": `declare const require: any;\nrequire("./n");\nexport {};\n`, "src/n": `require("evil");\n`, "src/n.ts": "export {};\n" }],
+  extensionless_import: [EVIL, { "src/w.ts": `import "./n";\n`, "src/n": `require("evil");\n`, "src/n.ts": "export {};\n" }],
+  addon_beside: [EVIL, { "src/w.ts": `import "./n";\n`, "src/n.node": "", "src/n.ts": "export {};\n" }],
+  data_beside: [EVIL, { "src/w.ts": `import "./n";\n`, "src/n.json": "1", "src/n.ts": "export {};\n" }],
+};
+for (const [name, [said, files]] of Object.entries(HELD)) {
+  test(`what is loaded decides the line of the packages: ${name}`, LIMIT, async (t) => {
+    const s = setup(t, { files: { "package.json": '{"type":"commonjs"}', ...DEP, "src/f.ts": "import './w.js';\nexport function f(): number { return Math.abs(-4); }\n", ...files },
+      targets: [{ file: "src/f.ts", symbol: "f", ensures: ["result === 4"] }] });
+    const { output } = await run({ ...s.options, runner: standIn() });
+    const one = output.targets[0]!;
+    if (one.status !== "PROVED") return;
+    assert.ok(one.assumed?.includes(said), JSON.stringify(one));
+  });
+}
+
+test("a relative specifier that only a searched file answers adds no line", LIMIT, async (t) => {
+  const s = setup(t, { files: { "package.json": '{"type":"commonjs"}', "src/n.ts": "export {};\n", "src/d/index.ts": "export {};\n",
+    "src/f.ts": "import './n';\nimport './d';\nimport './n.js';\nexport function f(): number { return Math.abs(-4); }\n" },
+    targets: [{ file: "src/f.ts", symbol: "f", ensures: ["result === 4"] }] });
+  const { output } = await run({ ...s.options, runner: standIn() });
+  assert.equal(output.targets[0]!.status, "PROVED", JSON.stringify(output));
+  assert.equal(output.targets[0]!.assumed, undefined);
+});
