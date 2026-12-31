@@ -59,9 +59,9 @@ for (const [name, [value, source]] of Object.entries(HANDED)) {
     const { output, receipt } = await proved(t, source);
     const one = output.targets[0]!;
     if (one.status !== "PROVED") return;
-    assert.ok(one.caveats?.some(({ code }) => code === "BUILTIN_HANDED_ASSUMED"), JSON.stringify(output));
-    const entries = receipt!.targets[0]!.claim!.assumptions.filter(({ id }) => id === "outside-handed-builtins").map(({ text }) => text);
-    assert.ok(entries.some((text) => text.startsWith(`${value} is handed to other code here, which could run any code`) && text.endsWith("src/w.cjs:1")), JSON.stringify(entries));
+    assert.ok(one.caveats?.some(({ code }) => code === "BUILTIN_TAKEN_ASSUMED"), JSON.stringify(output));
+    const entries = receipt!.targets[0]!.claim!.assumptions.filter(({ id }) => id === "outside-taken-builtins").map(({ text }) => text);
+    assert.ok(entries.some((text) => text.startsWith(`${value} is taken as a value here: every use of it`) && text.endsWith("src/w.cjs:1")), JSON.stringify(entries));
   });
 }
 
@@ -77,7 +77,7 @@ for (const [name, source] of Object.entries(PLAIN)) {
   test(`an ordinary use of a loader adds no mark: ${name}`, LIMIT, async (t) => {
     const { output } = await proved(t, source);
     assert.equal(output.targets[0]!.status, "PROVED", JSON.stringify(output));
-    assert.equal(output.targets[0]!.caveats?.some(({ code }) => code === "BUILTIN_HANDED_ASSUMED") ?? false, false, JSON.stringify(output));
+    assert.equal(output.targets[0]!.caveats?.some(({ code }) => code === "BUILTIN_TAKEN_ASSUMED") ?? false, false, JSON.stringify(output));
   });
 }
 
@@ -87,7 +87,7 @@ test("a loader declared as a function without a body is still the loader of the 
     targets: [{ file: "src/f.ts", symbol: "g", ensures: ["result >= 0"] }] });
   const { output } = await run({ ...s.options, runner: standIn() });
   const one = output.targets[0]!;
-  assert.ok(one.status !== "PROVED" || one.caveats?.some(({ code }) => code === "BUILTIN_HANDED_ASSUMED"), JSON.stringify(output));
+  assert.ok(one.status !== "PROVED" || one.caveats?.some(({ code }) => code === "BUILTIN_TAKEN_ASSUMED"), JSON.stringify(output));
 });
 
 // A browser runs a text given to a timer, so a timer that gets away is listed; a call is judged where it stands.
@@ -101,13 +101,13 @@ for (const [name, [value, source]] of Object.entries(TIMED)) {
   test(`a timer taken as a value is listed or refused: ${name}`, LIMIT, async (t) => {
     const { output, receipt } = await proved(t, source);
     if (output.targets[0]!.status !== "PROVED") return;
-    const entries = receipt!.targets[0]!.claim!.assumptions.filter(({ id }) => id === "outside-handed-builtins").map(({ text }) => text);
-    assert.ok(entries.some((text) => text.startsWith(`${value} is handed to other code here`)), JSON.stringify(output));
+    const entries = receipt!.targets[0]!.claim!.assumptions.filter(({ id }) => id === "outside-taken-builtins").map(({ text }) => text);
+    assert.ok(entries.some((text) => text.startsWith(`${value} is taken as a value here: every use of it`)), JSON.stringify(output));
   });
 }
 
 test("a timer that is called or tested adds no mark", LIMIT, async (t) => {
   const { output } = await proved(t, `if (typeof setTimeout === "function") { new Promise((done) => setTimeout(done, 0)); } function setImmediate() {} const own = setImmediate;`);
   assert.equal(output.targets[0]!.status, "PROVED", JSON.stringify(output));
-  assert.equal(output.targets[0]!.caveats?.some(({ code }) => code === "BUILTIN_HANDED_ASSUMED") ?? false, false, JSON.stringify(output));
+  assert.equal(output.targets[0]!.caveats?.some(({ code }) => code === "BUILTIN_TAKEN_ASSUMED") ?? false, false, JSON.stringify(output));
 });

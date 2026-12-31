@@ -84,7 +84,7 @@ export interface Claim {
   computedReads?: { places: string[] };
   // Where such code takes a built-in as a value: no place says where it is then used.
   takenBuiltins?: { name: string; place: string }[];
-  // Where such code hands to other code what can run any code: `Function` or `Object` as a design type, or a loader.
+  // Where such code hands to other code what can run any code: `Function` or `Object` as a design type.
   handedBuiltins?: { name: string; place: string }[];
 }
 

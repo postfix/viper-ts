@@ -236,7 +236,7 @@ export async function foreignCode(
     const parts = loose(node);
     const parent = node.parent && loose(node.parent);
     const given = await loader(node);
-    if (given && !usedHere(node, given)) accepted.handed(node, given);
+    if (given && !usedHere(node, given)) accepted.place(node, given);
     switch (node.kind) {
       case SyntaxKind.ImportDeclaration:
       case SyntaxKind.ExportDeclaration: {
