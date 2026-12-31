@@ -3,7 +3,7 @@
 // write every built-in and every module. It counts by what is used, not by what is done with it.
 import { SyntaxKind, type BinaryExpression, type Identifier, type Node, type SourceFile } from "typescript/ast";
 import { isUnionType, SignatureKind, TypeFlags, type Checker, type Type } from "typescript/async";
-import { beyondList } from "./allowed.ts";
+import { beyondList, type Accepted } from "./allowed.ts";
 import { inEmittedHelper } from "./helpers.ts";
 import { due, turn } from "./math.ts";
 import { bare, loose, wrapped } from "./reached.ts";
@@ -68,6 +68,7 @@ async function mayBeText(type: Type): Promise<boolean> {
 // whether a declaration file stands for it.
 export async function foreignCode(
   checker: Checker, file: SourceFile, searched: (specifier: string) => boolean, declared: (specifier: string) => boolean,
+  accepted: Accepted,
 ): Promise<Node | undefined> {
   const nodes: Node[] = [];
   const todo: Node[] = [file];
@@ -133,7 +134,7 @@ export async function foreignCode(
 
   // In the order of the file.
   nodes.sort((a, b) => a.pos - b.pos);
-  const beyond = await beyondList(checker, file, nodes);
+  const beyond = await beyondList(checker, file, nodes, accepted);
   if (beyond) return beyond;
   for (const node of nodes) {
     if (due()) await turn();

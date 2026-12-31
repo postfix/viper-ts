@@ -35,6 +35,10 @@ export const CONSUMING = new Set([
   SyntaxKind.CaseClause, SyntaxKind.ComputedPropertyName,
 ]);
 
+// Whether the value goes no further where it stands. A tag gets the values of its template as they are.
+export const consumed = (value: Node) => CONSUMING.has(value.parent.kind)
+  && !(value.parent.kind === SyntaxKind.TemplateSpan && value.parent.parent.parent.kind === SyntaxKind.TaggedTemplateExpression);
+
 // Operators that give a number or a bigint whatever their operands are.
 const ARITHMETIC = new Set([
   SyntaxKind.MinusToken, SyntaxKind.AsteriskToken, SyntaxKind.SlashToken, SyntaxKind.PercentToken, SyntaxKind.AsteriskAsteriskToken,
@@ -417,6 +421,7 @@ export async function reachedThroughKeys(
         continue;
       }
       default:
+        // What a value read by a run-time name is handed to, a tag too, is at a listed place.
         if (CONSUMING.has(parent.kind) || searched === 'Math') continue;
         return value.parent;
     }

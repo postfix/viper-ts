@@ -32,6 +32,7 @@ import { createTree, procIsOwn, type Tree } from "../cgroup.ts";
 import { kernelPath, shortPath, SnapshotError, SourceSnapshot, unsaveablePath, type SavedSource } from "./snapshot.ts";
 import { moduleEscapes } from "./escapes.ts";
 import { foreignCode } from "./foreign.ts";
+import type { Accepted } from "./allowed.ts";
 import { liedParameters } from "./lies.ts";
 
 export type ProjectReasonCode =
@@ -93,7 +94,7 @@ export interface ProjectTarget {
   // Whether a file of the program is a library file of the compiler. Inside analyze().
   isLibrary(path: string): Promise<boolean>;
   // The first place in the TypeScript sources of the project that can change `Math`. Inside analyze().
-  changeOf(name: Intrinsic): Promise<{ file: string; line: number; blocked?: string } | undefined>;
+  changeOf(name: Intrinsic, places?: Set<string>): Promise<{ file: string; line: number; blocked?: string } | undefined>;
   // By the position of its name, each identifier of the function that names a variable of the own file: the
   // constant, or why it is none. Inside analyze().
   constants(functionValues?: boolean): Promise<ReadonlyMap<number, ConstantUse>>;
@@ -110,7 +111,7 @@ export interface ProjectTarget {
   /** The files that the searches for replaced built-ins and for early calls read, by path, with their hashes. */
   searchedFiles(searches: { builtins: boolean; calls: boolean }): Promise<{ path: string; sha256: string }[]>;
   // Where an import of one of the modules `read` can be replaced through require().
-  importWrite(read: readonly string[]): Promise<{ file: string; line: number; blocked?: string } | undefined>;
+  importWrite(read: readonly string[], places?: Set<string>): Promise<{ file: string; line: number; blocked?: string } | undefined>;
   // The compile target is missing or below ES2021: see numberLiteralProblem.
   printsSeparatedLiterals: boolean;
 }
@@ -1423,7 +1424,12 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
 
   // Where a file of the project runs code that no searched file holds.
   let compiledSources: Set<string> | undefined;
-  async function foreignIn(own: Project, source: SourceFile, sources: Searched["sources"]) {
+  // The places of one search where a file reads a property by a name that only the run knows.
+  const placesOf = (places: Set<string>) => (source: SourceFile): Accepted => ({
+    place: (node: Node) => { places.add(`${shown(source.fileName)}:${lineOf(source, node)}`); },
+  });
+
+  async function foreignIn(own: Project, source: SourceFile, sources: Searched["sources"], accepted: Accepted) {
     const known = compiledSources ??= new Set([...sources.keys(), ...outputsOf(sources.keys())]);
     const name = source.fileName;
     return foreignCode(own.checker, source, (specifier) => {
@@ -1432,7 +1438,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     }, (specifier) => {
       const stem = resolve(dirname(name), specifier).replace(/\.[cm]?jsx?$/, "");
       return [".d.ts", ".d.mts", "/index.d.ts"].some((ending) => files.fileExists(stem + ending));
-    });
+    }, accepted);
   }
 
   const lineOf = (source: SourceFile, node: Node) => source.text.slice(0, node.getStart(source)).split(/\r\n|[\r\n\u2028\u2029]/).length;
@@ -1552,7 +1558,8 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
 
   // Where a file of the project writes what one of the modules `read` is, or lets it go where it can be written:
   // also for a module that its text does not tell. What a target imports from there can then be another value.
-  async function importWrite(read: readonly string[]): Promise<{ file: string; line: number; blocked?: string } | undefined> {
+  async function importWrite(read: readonly string[], places = new Set<string>()): Promise<{ file: string; line: number; blocked?: string } | undefined> {
+    const placeIn = placesOf(places);
     const { sources, blocked } = await (searchable ??= searchedSources());
     if (blocked !== undefined) return { file: ".", line: 1, blocked };
     const files = await (graph ??= loadGraph());
@@ -1616,7 +1623,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
       const written = shown(name);
       if (!source) return { file: written, line: 1 };
       if (source.isDeclarationFile) continue;
-      const foreign = await foreignIn(own, source, sources);
+      const foreign = await foreignIn(own, source, sources, placeIn(source));
       if (foreign) return { file: written, line: lineOf(source, foreign) };
       for (const { node, specifier, away, namespace, byDefault } of await moduleEscapes(own.checker, source, { namespaces, exported, receivers, own: modules.has(name) })) {
         if (away && namespace && fixed) continue;
@@ -1642,8 +1649,9 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
   }
 
   // Design "A changed Math": the same answer for every target, so it is found once.
-  const searched = new Map<Intrinsic, Promise<{ file: string; line: number; blocked?: string } | undefined>>();
-  async function searchFor(intrinsic: Intrinsic) {
+  const searched = new Map<Intrinsic, { places: Set<string>; found: Promise<{ file: string; line: number; blocked?: string } | undefined> }>();
+  async function searchFor(intrinsic: Intrinsic, places: Set<string>) {
+    const placeIn = placesOf(places);
     const { sources, projects: all, blocked } = await (searchable ??= searchedSources());
     if (blocked !== undefined) return { file: ".", line: 1, blocked };
     let lied: Promise<(parameter: Node) => boolean> | undefined;
@@ -1667,7 +1675,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
         const library = (path: string) => isLibrary(own, path);
         searches.set(own, search = { lied: () => (lied ??= liedParameters(sources.values())), name: intrinsic, options: own.program.getCompilerOptions(), checker: own.checker, isLibrary: library, isGlobalType: globalTypes(own.checker, library), declared: declared.get(own)! });
       }
-      const found = await mathChangeIn(search, source) ?? await foreignIn(own, source, sources);
+      const found = await mathChangeIn(search, source) ?? await foreignIn(own, source, sources, placeIn(source));
       if (found) return { file: written, line: lineOf(source, found) };
     }
     return undefined;
@@ -1772,9 +1780,14 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
       packageOf,
       runsAsCommonJs: (used) => runsAsCommonJs(own.program, used),
       isLibrary: (path) => isLibrary(own, path),
-      changeOf: (name) => {
-        let found = searched.get(name);
-        if (!found) searched.set(name, found = searchFor(name));
+      changeOf: async (name, places) => {
+        let search = searched.get(name);
+        if (!search) {
+          const own = new Set<string>();
+          searched.set(name, search = { places: own, found: searchFor(name, own) });
+        }
+        const found = await search.found;
+        for (const place of search.places) places?.add(place);
         return found;
       },
       ...constantsFor(own, source, node, printsSeparatedLiterals), calledEarly, searchedFiles, importWrite,

@@ -80,6 +80,9 @@ export interface Claim {
   permissionPolicy?: typeof PERMISSION_POLICY;
   // The files that the searches for replaced built-ins and early calls read (project.ts), sorted by path.
   searchedFiles?: { path: string; sha256: string }[];
+  // Where code of the searched files reads a property by a name that only the run knows, as `path:line`; and how
+  // many more places there are.
+  computedReads?: { places: string[]; more?: number };
 }
 
 export interface ClaimResult { type: ValueType; nullable?: Nullish[] }
@@ -184,9 +187,11 @@ export type ReceiptTrace = Omit<TraceReport, "first"> & { first?: Omit<FalseClau
 // Why a PROVED target is not a plain one. `clauseId` is that of a clause of its ensures; `callee` is the index in
 // claim.callees whose mark the target has from there.
 export interface Caveat {
-  code: "MAY_NOT_END" | "PROVES_FALSE" | "PROVES_FALSE_UNCHECKED" | "CLAUSE_ALWAYS_TRUE" | "CLAUSE_UNCHECKED";
+  code: "MAY_NOT_END" | "PROVES_FALSE" | "PROVES_FALSE_UNCHECKED" | "CLAUSE_ALWAYS_TRUE" | "CLAUSE_UNCHECKED" | "COMPUTED_READS_ASSUMED";
   clauseId?: string;
   callee?: number;
+  // Of COMPUTED_READS_ASSUMED: at how many places a property is read by a name that only the run knows.
+  places?: number;
   span: SourcePosition;
 }
 
@@ -456,6 +461,30 @@ export function closureOf(index: number, member: (index: number) => ClosureMembe
 export const contractDigestOf = ({ inputDomain, preconditions, postconditions, effects, constants }: Claim) =>
   sha256(Buffer.from(stableStringify({ inputDomain, preconditions, postconditions, effects, ...(constants && { constants }) })));
 
+// The places that one claim names; the others are counted.
+const MAX_READ_PLACES = 16;
+
+// The places of the searches of one claim, as the claim holds them: in the order of their paths and lines.
+export function computedReadsOf(found: ReadonlySet<string>): Claim["computedReads"] {
+  if (found.size === 0) return undefined;
+  const split = (place: string) => [place.slice(0, place.lastIndexOf(":")), Number(place.slice(place.lastIndexOf(":") + 1))] as const;
+  const places = [...found].sort((a, b) => {
+    const [[one, line], [other, next]] = [split(a), split(b)];
+    return one === other ? line - next : one < other ? -1 : 1;
+  });
+  return places.length > MAX_READ_PLACES
+    ? { places: places.slice(0, MAX_READ_PLACES), more: places.length - MAX_READ_PLACES } : { places };
+}
+
+// How many places the claim rests on.
+export const computedReadCount = ({ places, more = 0 }: NonNullable<Claim["computedReads"]>) => places.length + more;
+
+function computedReadAssumptions(reads: Claim["computedReads"]): Assumption[] {
+  const entry = (where: string): Assumption => ({ id: "outside-computed-reads",
+    text: `a property read by a run-time name does not hand out code that changes the proved function: ${where}`, source: "viper-ts", origin: "verifier" });
+  return reads ? [...reads.places.map(entry), ...(reads.more === undefined ? [] : [entry(`and at ${reads.more} more places`)])] : [];
+}
+
 function closureAssumptions({ loops, more = 0, imports, constants, called, math, number, object, replaced }: Closure): Assumption[] {
   const found: Assumption[] = [];
   const own = (id: string, text: string) => found.push({ id, text, source: "viper-ts", origin: "verifier" });
@@ -492,6 +521,7 @@ function closureAssumptions({ loops, more = 0, imports, constants, called, math,
 export function assumptionsOf(
   file: string, domain: Claim["inputDomain"], preconditions: Clause[], effects: Claim["effects"] = [],
   closure: Closure = { loops: [], imports: false }, strings = false, arrays = false, taggedArrays = false,
+  reads?: Claim["computedReads"],
 ): Assumption[] {
   const records = domain.some((parameter) => parameter.type === "record" ||
     (parameter.type === "array" && parameter.element === "record"));
@@ -522,6 +552,7 @@ export function assumptionsOf(
     ...preconditions.map(({ id, text }): Assumption =>
       ({ id, text: `every caller satisfies: ${text}`, source: "contracts.json", origin: "contract" })),
     ...closureAssumptions(closure),
+    ...computedReadAssumptions(reads),
     ...(records || arrays ? [interference] : []),
   ];
 }
@@ -694,6 +725,10 @@ function checkAside({ status, claim, replay, candidateInputs, caveats = [], clau
     (clauseId === undefined || claim.postconditions.some(({ id }) => id === clauseId)) &&
     (callee === undefined || (clauseId === undefined && callee < (claim.callees?.length ?? 0)));
   if (!caveats.every(ofClaim)) return "a caveat that does not fit the target";
+  // A proof that rests on such places says so, with the number of its claim.
+  const read = status === "PROVED" && claim?.computedReads ? [computedReadCount(claim.computedReads)] : [];
+  const marks = caveats.filter(({ code }) => code === "COMPUTED_READS_ASSUMED").map(({ places }) => places);
+  if (!isDeepStrictEqual(marks, read)) return "the mark of the computed reads is not that of the claim";
   const answered = ({ clauseId, answer, witness }: ClauseAnswer, i: number) => clauseId === claim!.postconditions[i]!.id &&
     (answer === "meaningful") === (witness !== undefined) && (witness === undefined || checkInput(fromFile(witness.input), claim!.inputDomain) === null) &&
     // The mark of a clause and its answer say the same.
@@ -1407,7 +1442,7 @@ function checkTarget(result: TargetResult, index: number, receipt: Receipt, dige
   if (wrongDomain !== null) return wrongDomain;
   const closure = closureOf(index, (at) => targets[at] && { file: targets[at].target.relativePath, symbol: targets[at].target.symbol, claim: targets[at].claim });
   const assumptions = assumptionsOf(target.relativePath, claim.inputDomain, claim.preconditions, claim.effects, closure,
-    hasStrings(claim), hasArrays(claim), claim.features.includes("heap.array.tagged"));
+    hasStrings(claim), hasArrays(claim), claim.features.includes("heap.array.tagged"), claim.computedReads);
   if (!isDeepStrictEqual(claim.assumptions, assumptions)) {
     return "the assumptions are not those of the claim";
   }

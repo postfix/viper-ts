@@ -55,7 +55,7 @@
               "type": "object",
               "additionalProperties": false,
               "required": ["code"],
-              "properties": { "code": { "type": "string" }, "clauseId": { "type": "string" }, "callee": { "type": "integer" } }
+              "properties": { "code": { "type": "string" }, "clauseId": { "type": "string" }, "callee": { "type": "integer" }, "places": { "type": "integer" } }
             }
           },
           "obligations": {

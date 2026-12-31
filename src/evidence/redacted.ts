@@ -48,8 +48,9 @@ export function redacted({ requestId, status, confinement, toolchain: used, targ
       status: of,
       reasonCode,
       // Without the positions, so that a PROVED target that is marked does not read as a plain one.
-      ...(caveats && { caveats: caveats.map(({ code, clauseId, callee }) => ({
+      ...(caveats && { caveats: caveats.map(({ code, clauseId, callee, places }) => ({
         code, ...(clauseId !== undefined && { clauseId }), ...(callee !== undefined && { callee }),
+        ...(places !== undefined && { places }),
       })) }),
       obligations: obligations.map(({ id, kind, state, gaveUp }) => ({ id, kind, state, ...(gaveUp && { gaveUp }) })),
     })),

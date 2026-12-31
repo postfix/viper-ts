@@ -83,7 +83,18 @@ Object.assign(SCRIPTS, {
   an_engine_of_crypto: "const { setEngine } = require('node:crypto');\n",
   hooks_of_resources: "const { AsyncLocalStorage } = require('node:async_hooks');\n",
 });
+const BY_A_RUN_TIME_NAME = new Set(["a_constructor_by_a_made_key", "a_constructor_by_a_template", "a_constructor_among_descriptors",
+  "a_constructor_taken_by_a_computed_name", "error_as_a_prototype"]);
 for (const [name, text] of Object.entries(SCRIPTS)) {
+  if (BY_A_RUN_TIME_NAME.has(name)) {
+    // The way in is by a name that only the run knows: the claim says so at its line.
+    test(`a way in by a run-time name is listed: ${name}`, LIMIT, async (t) => {
+      const found = await verdict(t, { "w/writer.cjs": text });
+      assert.equal(found.status, "PROVED");
+      assert.ok(found.claim!.assumptions.some((one) => one.id === "outside-computed-reads" && one.text.includes("w/writer.cjs:")), "the place is not listed");
+    });
+    continue;
+  }
   test(`a way in that is on no list refuses: ${name}`, LIMIT, async (t) => {
     const found = await verdict(t, { "w/writer.cjs": text });
     assert.deepEqual([found.status, found.reasonCode], ["UNSUPPORTED", "UNSUPPORTED_CALL"]);

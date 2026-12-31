@@ -7,7 +7,7 @@ import {
 import type { Checker } from "typescript/async";
 import { helpersOf } from "./helpers.ts";
 import { count, due, turn } from "./math.ts";
-import { assigns, bare, CONSUMING, EITHER, loose, outer, target, wrapped } from "./reached.ts";
+import { assigns, bare, consumed, EITHER, loose, outer, target, wrapped } from "./reached.ts";
 
 export interface ModuleEscape {
   node: Node;
@@ -289,7 +289,7 @@ export async function moduleEscapes(checker: Checker, file: SourceFile, { namesp
           const read = wrapped(at.parent);
           const up = loose(read.parent);
           // A call would give the module to a function that nothing names.
-          if (!CONSUMING.has(up.kind)) escapes();
+          if (!consumed(read)) escapes();
           else if (up.kind === SyntaxKind.DeleteExpression || up.kind === SyntaxKind.PrefixUnaryExpression
             || up.kind === SyntaxKind.PostfixUnaryExpression) escapes();
           continue;
@@ -391,7 +391,7 @@ export async function moduleEscapes(checker: Checker, file: SourceFile, { namesp
         continue;
       }
       default:
-        if (!CONSUMING.has(parent.kind)) escapes();
+        if (!consumed(at)) escapes();
     }
   }
   // In the order of the file.

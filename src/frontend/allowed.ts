@@ -59,6 +59,25 @@ export const LIMITED_BUILTINS: Readonly<Record<string, ReadonlySet<string>>> = {
 };
 export const REFUSED_BUILTINS = new Set(names("async_hooks child_process cluster diagnostics_channel domain inspector inspector/promises repl "
   + "sys trace_events v8 vm wasi worker_threads node:sea node:sqlite node:test node:test/reporters"));
+// Members that hand out a property, or an object that has `constructor`, by a name that the run gives.
+const HANDS_OUT = new Set(["getOwnPropertyDescriptor", "getOwnPropertyDescriptors", "getPrototypeOf", "__lookupGetter__", "__lookupSetter__"]);
+const LOGICAL_ASSIGN = new Set([SyntaxKind.BarBarEqualsToken, SyntaxKind.AmpersandAmpersandEqualsToken, SyntaxKind.QuestionQuestionEqualsToken]);
+// Whether the object or array literal is assigned to: its names are then read.
+function isPattern(literal: Node): boolean {
+  let at = literal;
+  for (;;) {
+    const parent = at.parent;
+    if (parent.kind === SyntaxKind.BinaryExpression) {
+      const { left, operatorToken: { kind } } = parent as BinaryExpression;
+      return left === at && kind === SyntaxKind.EqualsToken;
+    }
+    if (parent.kind === SyntaxKind.ForOfStatement) return (parent as unknown as { initializer: Node }).initializer === at;
+    if (parent.kind !== SyntaxKind.ObjectLiteralExpression && parent.kind !== SyntaxKind.ArrayLiteralExpression
+      && parent.kind !== SyntaxKind.PropertyAssignment && parent.kind !== SyntaxKind.SpreadElement
+      && parent.kind !== SyntaxKind.SpreadAssignment && parent.kind !== SyntaxKind.ParenthesizedExpression) return false;
+    at = parent;
+  }
+}
 // Members that lead away, whatever they are read from.
 const MEMBERS = new Set(["prepareStackTrace", "setEngine", "mainModule"]);
 // Calls that only ask whether a text is among others.
@@ -69,7 +88,7 @@ const COMPARES = new Set([
   SyntaxKind.ExclamationEqualsEqualsToken, SyntaxKind.InstanceOfKeyword, SyntaxKind.InKeyword,
 ]);
 const USED_UP = new Set([SyntaxKind.IfStatement, SyntaxKind.TypeOfExpression, SyntaxKind.ExpressionStatement,
-  SyntaxKind.PrefixUnaryExpression, SyntaxKind.PostfixUnaryExpression, SyntaxKind.TemplateSpan, SyntaxKind.DeleteExpression]);
+  SyntaxKind.PrefixUnaryExpression, SyntaxKind.PostfixUnaryExpression, SyntaxKind.DeleteExpression]);
 
 const ARITHMETIC = new Set([SyntaxKind.MinusToken, SyntaxKind.AsteriskToken, SyntaxKind.SlashToken, SyntaxKind.PercentToken,
   SyntaxKind.AsteriskAsteriskToken, SyntaxKind.BarToken, SyntaxKind.AmpersandToken, SyntaxKind.CaretToken,
@@ -87,11 +106,16 @@ const keyOf = (node: Node) => (node.kind === SyntaxKind.PropertyAccessExpression
 // Whether the value is only tested, compared or computed with where it stands.
 function usedUp(value: Node): boolean {
   const parent = loose(value.parent);
+  // A tag gets the values of its template as they are.
+  if (parent.kind === SyntaxKind.TemplateSpan) return value.parent.parent.parent.kind !== SyntaxKind.TaggedTemplateExpression;
   if (USED_UP.has(parent.kind)) return true;
   if (parent.kind === SyntaxKind.ConditionalExpression) return (value.parent as unknown as { condition: Node }).condition === value;
   if (parent.kind !== SyntaxKind.BinaryExpression) return false;
   const { operatorToken: { kind }, left } = value.parent as BinaryExpression;
-  if (assigns(kind)) return left === value;
+  // `x[k] ||= y` gives the value of `x[k]` on.
+  if (LOGICAL_ASSIGN.has(kind)) return left === value && usedUp(wrapped(value.parent));
+  // `y += x[k]` and the other arithmetic ones give a text or a number.
+  if (assigns(kind)) return left === value || kind !== SyntaxKind.EqualsToken;
   if (kind === SyntaxKind.AmpersandAmpersandToken) return left === value;
   // `(x[k] ?? 0) + 1`: what the whole gives is what counts.
   if (kind === SyntaxKind.BarBarToken || kind === SyntaxKind.QuestionQuestionToken) return usedUp(wrapped(value.parent));
@@ -132,8 +156,14 @@ function processStays(name: Node): boolean {
   return usedUp(value);
 }
 
+// What a search is told of the places that it accepts.
+export interface Accepted {
+  place(node: Node): void;
+}
+
 // The first place in the file that is none of the ways that are known to lead nowhere.
-export async function beyondList(checker: Checker, file: SourceFile, nodes: readonly Node[]): Promise<Node | undefined> {
+// What can hand out a property by a name that only the run knows is not refused: the claim lists the place.
+export async function beyondList(checker: Checker, file: SourceFile, nodes: readonly Node[], accepted: Accepted): Promise<Node | undefined> {
   const identifiers = nodes.filter((node): node is Identifier => node.kind === SyntaxKind.Identifier);
   const declared = new Set(nodes.flatMap((node) => {
     const { name } = node as unknown as { name?: Node };
@@ -159,50 +189,8 @@ export async function beyondList(checker: Checker, file: SourceFile, nodes: read
     }
     return true;
   };
-  // Whether the value is known to be no function: a member of it that is not named is then not `Function`. What a
-  // variable was given counts too, so that a type that is written beside it does not stand alone.
-  const plain = async (of: Node): Promise<boolean> => {
-    const callable = async (type: Type | undefined): Promise<boolean> => {
-      // `never` is what the compiler makes of an element of an empty list: it says nothing of the value.
-      if (!type || type.flags & (TypeFlags.Any | TypeFlags.Unknown | TypeFlags.TypeParameter | TypeFlags.Never)) return true;
-      if (isUnionType(type)) {
-        for (const part of await type.getTypes()) if (await callable(part)) return true;
-        return false;
-      }
-      // `Function` and `Object` have no signature and can be any function.
-      return ["Function", "CallableFunction", "NewableFunction", "Object", "{}", "object"].includes(await checker.typeToString(type))
-        || (await checker.getSignaturesOfType(type, SignatureKind.Call)).length > 0
-        || (await checker.getSignaturesOfType(type, SignatureKind.Construct)).length > 0;
-    };
-    // A constant that is `{}` or a list written there is no function, though the type `{}` allows one.
-    if (of.kind === SyntaxKind.Identifier) {
-      const declarations = await Promise.all((symbolOf.get(of)?.declarations ?? []).map((one) => one.resolve()));
-      if (declarations.length === 1 && declarations[0]?.kind === SyntaxKind.VariableDeclaration
-        && declarations[0].parent.parent?.kind === SyntaxKind.VariableStatement
-        && (declarations[0].parent as unknown as { flags: number }).flags & NodeFlags.Const) {
-        const given = loose(declarations[0]).initializer?.kind;
-        if (given === SyntaxKind.ObjectLiteralExpression || given === SyntaxKind.ArrayLiteralExpression) return true;
-        // `Object.create(null)` has no members at all.
-        const made = loose(declarations[0]).initializer;
-        const callee = made && bare(made).kind === SyntaxKind.CallExpression ? loose(bare(made)).expression! : undefined;
-        if (callee && loose(callee).expression?.kind === SyntaxKind.Identifier && loose(loose(callee).expression!).text === "Object"
-          && (loose(callee).name as Identifier | undefined)?.text === "create"
-          && loose(bare(made!)).arguments![0]?.kind === SyntaxKind.NullKeyword) return true;
-      }
-    }
-    if (await callable(await checker.getTypeAtLocation(of))) return false;
-    if (of.kind !== SyntaxKind.Identifier) return true;
-    for (const handle of symbolOf.get(of)?.declarations ?? []) {
-      const one = await handle.resolve();
-      const given = one?.kind === SyntaxKind.VariableDeclaration ? loose(one).initializer : undefined;
-      // `{}` and a list that are written there are no functions, whatever their types are called.
-      if (given && bare(given).kind !== SyntaxKind.ObjectLiteralExpression && bare(given).kind !== SyntaxKind.ArrayLiteralExpression
-        && await callable(await checker.getTypeAtLocation(bare(given)))) return false;
-    }
-    return true;
-  };
-  // Whether the key is a number or a symbol by what makes it, not by what its type says, and so is not the name
-  // `constructor`.
+  // Whether the key is a number by what makes it, not by what its type says, and so is no name. A symbol is not
+  // taken as one: what `Symbol` is can be written.
   const noName = async (node: Node, seen = new Set<unknown>()): Promise<boolean> => {
     const at = bare(node);
     if (at.kind === SyntaxKind.NumericLiteral || at.kind === SyntaxKind.BigIntLiteral
@@ -214,10 +202,6 @@ export async function beyondList(checker: Checker, file: SourceFile, nodes: read
       const { left, right, operatorToken: { kind } } = at as BinaryExpression;
       return ARITHMETIC.has(kind) || (kind === SyntaxKind.PlusToken && await noName(left, seen) && await noName(right, seen));
     }
-    const symbolCall = at.kind === SyntaxKind.CallExpression ? loose(at).expression! : at;
-    if (!declared.has("Symbol") && (symbolCall.kind === SyntaxKind.PropertyAccessExpression
-      ? loose(loose(symbolCall).expression!).text === "Symbol"
-      : at.kind === SyntaxKind.CallExpression && loose(symbolCall).text === "Symbol")) return true;
     if (at.kind !== SyntaxKind.Identifier) return false;
     const symbol = symbolOf.get(at);
     if (!symbol || symbol.declarations.length !== 1) return false;
@@ -226,6 +210,13 @@ export async function beyondList(checker: Checker, file: SourceFile, nodes: read
     const one = await symbol.declarations[0]!.resolve();
     const initializer = one?.kind === SyntaxKind.VariableDeclaration && one.getSourceFile() === file ? loose(one).initializer : undefined;
     if (!initializer || !await noName(initializer, seen)) return false;
+    // A variable that other files can write: one that is exported, or one at the top of a script.
+    const statement = one!.parent.parent;
+    if (statement?.kind === SyntaxKind.VariableStatement && (loose(statement).modifiers?.some(({ kind }) => kind === SyntaxKind.ExportKeyword)
+      || (sloppy && statement.parent.kind === SyntaxKind.SourceFile))) return false;
+    // `({ i } = o)` and `export { i }` write or name it under another symbol.
+    if (identifiers.some((use) => use.text === (at as Identifier).text && (use.parent.kind === SyntaxKind.ExportSpecifier
+      || (use.parent.kind === SyntaxKind.ShorthandPropertyAssignment && isPattern(use.parent.parent))))) return false;
     // Every value that the variable is given later.
     for (const use of identifiers) {
       if (symbolOf.get(use)?.id !== symbol.id || use.parent === one) continue;
@@ -240,6 +231,8 @@ export async function beyondList(checker: Checker, file: SourceFile, nodes: read
     }
     return true;
   };
+  // A read by a name that the text does not show: the claim lists its place.
+  const listed = async (name: Node) => textOf(bare(name)) === undefined && !await noName(name);
   // A file that is no module and not strict: there `this` of a plain call is the global object.
   const sloppy = !file.statements.some((statement) => statement.kind === SyntaxKind.ImportDeclaration
     || statement.kind === SyntaxKind.ExportDeclaration || statement.kind === SyntaxKind.ExportAssignment
@@ -281,6 +274,8 @@ export async function beyondList(checker: Checker, file: SourceFile, nodes: read
     switch (node.kind) {
       case SyntaxKind.Identifier: {
         const { text } = node as Identifier;
+        // Every use of `Reflect`, under whatever name it is then called.
+        if (text === "Reflect" && !declared.has(text) && !typeNode(node.parent!) && parent!.kind !== SyntaxKind.QualifiedName) accepted.place(node);
         if (JUDGED_ELSEWHERE.has(text) || text in HARMLESS_GLOBALS) continue;
         // A name of a member or of a declaration, a type, a label and a tag of JSX are no values.
         if ((parent!.name === node && parent!.kind !== SyntaxKind.ShorthandPropertyAssignment)
@@ -320,17 +315,33 @@ export async function beyondList(checker: Checker, file: SourceFile, nodes: read
         if (callee?.kind === SyntaxKind.PropertyAccessExpression && ASKS.has((callee.name as Identifier).text)) continue;
         return node;
       }
+      case SyntaxKind.ComputedPropertyName: {
+        // `({ [key]: c } = f)` reads a member as `f[key]` does.
+        if (parent!.kind === SyntaxKind.PropertyAssignment && isPattern(node.parent!.parent!)
+          && await listed((node as unknown as { expression: Node }).expression)) accepted.place(node);
+        continue;
+      }
+      case SyntaxKind.PropertyAssignment:
+      case SyntaxKind.ShorthandPropertyAssignment: {
+        // `({ constructor: c } = f)` names what it reads.
+        const name = (node as unknown as { name: Node }).name;
+        const taken = loose(name).text;
+        if (name.kind !== SyntaxKind.ComputedPropertyName && taken !== undefined && isPattern(node.parent!)) {
+          if (taken === "constructor" || taken === "__proto__" || MEMBERS.has(taken)) return node;
+          if (HANDS_OUT.has(taken)) accepted.place(node);
+        }
+        continue;
+      }
       case SyntaxKind.BindingElement: {
         const { propertyName, name } = node as unknown as { propertyName?: Node; name: Node };
         // An element that is left out of an array pattern has no name.
         const taken = (propertyName ?? name) && loose(propertyName ?? name).text;
         if (node.parent!.kind !== SyntaxKind.ObjectBindingPattern) continue;
-        if (taken === "constructor" || MEMBERS.has(taken!)) return node;
+        if (taken === "constructor" || taken === "__proto__" || MEMBERS.has(taken!)) return node;
         // `const { [key]: c } = f` reads a member as `f[key]` does.
-        const from = loose(node.parent!.parent!).initializer;
-        if (propertyName?.kind === SyntaxKind.ComputedPropertyName
-          && textOf(bare((propertyName as unknown as { expression: Node }).expression)) === undefined
-          && !(from && await plain(bare(from)))) return node;
+        if (propertyName?.kind === SyntaxKind.ComputedPropertyName) {
+          if (await listed((propertyName as unknown as { expression: Node }).expression)) accepted.place(node);
+        } else if (HANDS_OUT.has(taken!)) accepted.place(node);
         continue;
       }
       case SyntaxKind.PropertyAccessExpression:
@@ -339,7 +350,10 @@ export async function beyondList(checker: Checker, file: SourceFile, nodes: read
         const value = wrapped(node);
         const up = loose(value.parent);
         if (key !== undefined && MEMBERS.has(key)) return node;
-        if (key === "__proto__" && !usedUp(value) && !await plain(bare(parts.expression!))) return node;
+        if (key === "__proto__" && !usedUp(value)) return node;
+        // A call of one whose answer is only compared hands nothing on.
+        if (key !== undefined && (HANDS_OUT.has(key) || (key === "Reflect" && !declared.has(key)))
+          && !(up.kind === SyntaxKind.CallExpression && up.expression === value && usedUp(wrapped(value.parent)))) accepted.place(node);
         if (key === "constructor") {
           // Its name, its prototype and a comparison give nothing that runs; so does a static member of the class.
           if (usedUp(value) || (up.kind === SyntaxKind.PropertyAccessExpression && up.expression === value
@@ -356,28 +370,17 @@ export async function beyondList(checker: Checker, file: SourceFile, nodes: read
         if (key !== undefined || node.kind !== SyntaxKind.ElementAccessExpression) continue;
         // A key that the text does not show can be `constructor`, whatever its type says: a type can be untrue.
         const argument = (node as unknown as { argumentExpression: Node }).argumentExpression;
-        if (usedUp(value) || await noName(argument) || await plain(bare(parts.expression!))) continue;
-        return node;
+        if (!usedUp(value) && !await noName(argument)) accepted.place(node);
+        continue;
       }
       case SyntaxKind.CallExpression: {
         const callee = bare(parts.expression!);
-        const [first, second] = parts.arguments ?? [];
-        // `Reflect.get(f, key)` reads a member as `f[key]` does.
-        if (callee.kind === SyntaxKind.PropertyAccessExpression && second && textOf(bare(second)) === undefined
-          && ["Reflect.get", "Reflect.getOwnPropertyDescriptor", "Object.getOwnPropertyDescriptor"]
-            .includes(`${loose(loose(callee).expression!).text}.${(loose(callee).name as Identifier).text}`)
-          && !usedUp(wrapped(node)) && !await plain(bare(first!))) return node;
-        // A descriptor of each member, `constructor` among them.
-        if (callee.kind === SyntaxKind.PropertyAccessExpression && (loose(callee).name as Identifier).text === "getOwnPropertyDescriptors"
-          && !usedUp(wrapped(node))) return node;
+        const [first] = parts.arguments ?? [];
         // `module.require` and `require.main.require` load as `require` does.
         const by = callee.kind === SyntaxKind.PropertyAccessExpression && (loose(callee).name as Identifier).text === "require"
           ? loose(loose(callee).expression!) : undefined;
         const loads = callee.kind === SyntaxKind.ImportKeyword || loose(callee).text === "require"
           || by?.text === "module" || (by?.name as Identifier | undefined)?.text === "main";
-        // The prototype of a class that extends `Error` is `Error`.
-        if (callee.kind === SyntaxKind.PropertyAccessExpression && (loose(callee).name as Identifier).text === "getPrototypeOf"
-          && first && !usedUp(wrapped(node)) && !await plain(bare(first))) return node;
         if (!loads || !first) continue;
         const specifier = textOf(bare(first));
         if (specifier === undefined) return node;

@@ -12,7 +12,7 @@ import {
   calleeRow, type CallAt,
 } from "./decision.ts";
 import {
-  assumptionsOf, MAX_CANDIDATES, PERMISSION_POLICY, closureOf, contractDigestOf, explainObligation, explainTarget, MAX_TRACE_STATE, obligationsFile, searchNote,
+  assumptionsOf, computedReadCount, computedReadsOf, MAX_CANDIDATES, PERMISSION_POLICY, closureOf, contractDigestOf, explainObligation, explainTarget, MAX_TRACE_STATE, obligationsFile, searchNote,
   type Caveat, type Claim, type ClauseWitness, type ClosureMember, type Diagnostic, type ReasonCode, type ReceiptTrace, type Replay, type SourcePosition,
   type Status, type TargetResult, type ClaimConstant, type Value, type CandidateInputs,
 } from "./evidence/receipt.ts";
@@ -336,7 +336,7 @@ interface Resolved { found?: ProjectTarget; refused?: ProjectError; calls: Call[
 // What the callers of a target need of it. `ir` is there when it was lowered, which depends on the input alone.
 // `math`: the target, or a function that it calls, uses `Math`. `reads`: it, or a function that it calls, reads
 // a module constant. `files`: those of the target and of what it calls.
-interface Judged { signature?: Omit<CalleeSignature, "target">; ir?: FunctionIr; claim?: Claim; digest?: string; math?: boolean; number?: boolean; object?: boolean; reads?: boolean; held?: boolean; files?: ReadonlySet<string>; imported?: ReadonlySet<string> }
+interface Judged { signature?: Omit<CalleeSignature, "target">; ir?: FunctionIr; claim?: Claim; digest?: string; math?: boolean; number?: boolean; object?: boolean; reads?: boolean; held?: boolean; files?: ReadonlySet<string>; imported?: ReadonlySet<string>; readPlaces?: ReadonlySet<string> }
 
 // The capabilities whose gate is judged before everything that a loop or a call can bring.
 const LOOPS_AND_CALLS: readonly CapabilityId[] = ["control.loop", "call.closed"];
@@ -947,9 +947,12 @@ async function checkTargetSource(run: TargetRun): Promise<Ended | Checked> {
     ...(ofCalls.some(({ rule }) => rule === "function-value") ? [ownFile] : []),
     ...calls.flatMap((call) => [...judged[call.index]!.imported ?? []]),
   ]);
+  // Where a searched file reads a property by a name that only the run knows.
+  const readPlaces = new Set<string>();
+  judged[index]!.readPlaces = readPlaces;
   if (imported.size > 0) {
     judged[index]!.imported = imported;
-    const change = await project.analyze(() => found.importWrite([...imported]));
+    const change = await project.analyze(() => found.importWrite([...imported], readPlaces));
     if (change) {
       const message = change.blocked !== undefined ? `what is imported may be replaced, as ${change.blocked}`
         : `${change.file}:${change.line} can replace what is imported`;
@@ -967,7 +970,7 @@ async function checkTargetSource(run: TargetRun): Promise<Ended | Checked> {
   if (used.some((rule) => rule.startsWith("number-")) || calls.some((call) => judged[call.index]!.number)) judged[index]!.number = true;
   if (used.some((rule) => rule.startsWith("object-is-")) || calls.some((call) => judged[call.index]!.object)) judged[index]!.object = true;
   for (const [name, needed] of [["Math", judged[index]!.math], ["Number", judged[index]!.number], ["Object", judged[index]!.object]] as const) {
-    const change = needed ? await project.analyze(() => found.changeOf(name)) : undefined;
+    const change = needed ? await project.analyze(() => found.changeOf(name, readPlaces)) : undefined;
     if (change) {
       const where = change.blocked !== undefined ? `, as ${change.blocked}` : ` at ${change.file}:${change.line}`;
       return { ended: rejected(target, "BUILTIN_MAY_CHANGE", [{ message: `${name} may be changed${where}`, span: null }]) };
@@ -1043,6 +1046,7 @@ async function lowerTarget(run: TargetRun, { found, target, check, parsed, used,
   const member = (at: number): ClosureMember | undefined => (at === index
     ? { file, symbol, claim: { ...linked, features, ...(searchedFiles.length > 0 && { searchedFiles }) } }
     : { file: contracts[at]!.file, symbol: contracts[at]!.symbol, claim: judged[at]!.claim });
+  const computedReads = options.receiptVersion === undefined ? computedReadsOf(judged[index]!.readPlaces ?? new Set()) : undefined;
   const claim: Claim = {
     kind: contract.ensures.length > 0 ? "functional" : "safety-only",
     // A target without a loop or a call keeps the profile of M3, and so its receipt is that of M3. One with a
@@ -1055,13 +1059,14 @@ async function lowerTarget(run: TargetRun, { found, target, check, parsed, used,
       result: { type: check.returnType!, ...(check.returnNullable && { nullable: [...check.returnNullable] }) },
     }),
     assumptions: assumptionsOf(file, check.parameters, texts(contract.requires), claimEffects, closureOf(index, member), needs.capabilities.includes("scalar.string"),
-      needs.capabilities.includes("heap.array"), needs.capabilities.includes("heap.array.tagged")),
+      needs.capabilities.includes("heap.array"), needs.capabilities.includes("heap.array.tagged"), computedReads),
     conditionalOn: "external-callers",
     preconditions: texts(contract.requires),
     postconditions: texts(contract.ensures),
     effects: claimEffects,
     ...linked,
     ...(searchedFiles.length > 0 && { searchedFiles }),
+    ...(computedReads && { computedReads }),
     ...(options.receiptVersion !== 2 && { permissionPolicy: PERMISSION_POLICY }),
   };
   // Also when the target is over a limit below: its callers are judged by the input alone.
@@ -1327,16 +1332,18 @@ async function proveTarget(
   // The marks of a proof: its loops and those of its callees, then what the probes showed.
   async function caveatsOf(): Promise<Caveat[]> {
     if (options.receiptVersion !== undefined) return [];
+    const assumed: Caveat[] = claim.computedReads
+      ? [{ code: "COMPUTED_READS_ASSUMED", places: computedReadCount(claim.computedReads), span: found.span }] : [];
     const marked = loopCaveats(
       unendingLoops(ir),
       ir.callees.map(({ target: of }) => targets[of]!.caveats ?? []),
       // The first call of each callee.
       ir.callees.map(({ target: of }) => calls.find((call) => call.index === of)!.span),
     );
-    if (!probes) return marked;
+    if (!probes) return [...marked, ...assumed];
     const ran = probes.program && await prove("probe.vpr", "probe-result.json", "probe-log.txt", probes.program);
     const own = probeCaveats(ir, probes, ran?.run, probes.program?.members ?? []);
-    return [...marked, ...own];
+    return [...marked, ...own, ...assumed];
   }
 }
 

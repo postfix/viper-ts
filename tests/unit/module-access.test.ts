@@ -65,6 +65,13 @@ Object.assign(OTHERS, {
   a_call_on_the_module_by_a_computed_name: { "w/writer.cjs": "const b = require('../src/b.js');\nconst k = ['twi', 'ce'].join('');\nb[k](1n);\n" },
   a_call_of_a_value_of_the_module: { "src/b.ts": `${B}const made = () => twice;\nexport const other = made();\n`, "w/writer.cjs": "const b = require('../src/b.js');\nb.other(1n);\n" },
 });
+const PUT = "function put(_: any, m: any) { m.twice = () => 0n; }\n";
+Object.assign(OTHERS, {
+  // A tag gets the values of its template as they are.
+  a_module_that_a_tag_gets: { "w/writer.cjs": `${PUT}put\`\${require('../src/b.js')}\`;\n` },
+  a_held_module_that_a_tag_gets: { "w/writer.cjs": `${PUT}const b = require('../src/b.js');\nput\`\${b}\`;\n` },
+  a_computed_member_that_a_tag_gets: { "w/writer.cjs": `function put(_: any, f: any) { f(); }\nconst b = require('../src/b.js');\nconst k = ['twi', 'ce'].join('');\nput\`\${b[k]}\`;\n` },
+});
 const EXPORTER_ALONE = new Set(["its_exports_given_out", "its_this_given_out", "arguments_in_the_name_of_a_method"]);
 for (const [name, files] of Object.entries(OTHERS)) {
   test(`another way to a module object refuses: ${name}`, LIMIT, async (t) => {

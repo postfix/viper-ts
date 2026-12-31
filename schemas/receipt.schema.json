@@ -262,6 +262,15 @@
         },
         "invariants": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/invariant" } },
         "callees": { "type": "array", "minItems": 1, "maxItems": 99, "items": { "$ref": "#/definitions/callee" } },
+        "computedReads": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["places"],
+          "properties": {
+            "places": { "type": "array", "minItems": 1, "maxItems": 16, "items": { "$ref": "#/definitions/text" } },
+            "more": { "type": "integer", "minimum": 1 }
+          }
+        },
         "searchedFiles": {
           "type": "array",
           "minItems": 1,
@@ -732,7 +741,8 @@
             "additionalProperties": false,
             "required": ["code", "span"],
             "properties": {
-              "code": { "enum": ["MAY_NOT_END", "PROVES_FALSE", "PROVES_FALSE_UNCHECKED", "CLAUSE_ALWAYS_TRUE", "CLAUSE_UNCHECKED"] },
+              "code": { "enum": ["MAY_NOT_END", "PROVES_FALSE", "PROVES_FALSE_UNCHECKED", "CLAUSE_ALWAYS_TRUE", "CLAUSE_UNCHECKED", "COMPUTED_READS_ASSUMED"] },
+              "places": { "type": "integer", "minimum": 1 },
               "clauseId": { "$ref": "#/definitions/text" },
               "callee": { "$ref": "#/definitions/offset" },
               "span": { "$ref": "#/definitions/sourcePosition" }
