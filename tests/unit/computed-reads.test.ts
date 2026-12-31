@@ -24,16 +24,17 @@ async function verdict(t: TestContext, other: string, symbol = "f", file = "w/ot
   assert.equal(schema(JSON.parse(JSON.stringify(receipt))), null);
   const target = receipt!.targets[1]!;
   // A receipt that leaves out the mark is not accepted.
-  if (target.caveats?.some(({ code }) => code === "COMPUTED_READS_ASSUMED")) {
+  if (target.caveats?.some(({ code }) => code === "COMPUTED_READS_ASSUMED" || code === "BUILTIN_TAKEN_ASSUMED")) {
     const { caveats: _, ...stripped } = target;
-    assert.match(String(validateReceipt({ ...receipt, targets: [receipt!.targets[0], stripped] })), /mark of the computed reads/);
+    assert.match(String(validateReceipt({ ...receipt, targets: [receipt!.targets[0], stripped] })), /mark of the (computed reads|built-ins)/);
   }
   const { status, reasonCode, caveats } = output.targets[1]!;
   const places = (target.claim?.assumptions ?? []).filter(({ id }) => id === "outside-computed-reads").map(({ text }) => {
     assert.ok(text.startsWith(TEXT), text);
     return text.slice(TEXT.length);
   });
-  return { result: [status, reasonCode], places, marks: (caveats ?? []).map(({ code, places }) => `${code} ${places}`) };
+  const entries = (target.claim?.assumptions ?? []).filter(({ id }) => id === "outside-taken-builtins").map(({ text }) => text);
+  return { result: [status, reasonCode], places, entries, marks: (caveats ?? []).map(({ code, places }) => `${code} ${places}`) };
 }
 
 const PROVED = ["PROVED", null];
@@ -82,9 +83,9 @@ for (const [name, line] of Object.entries(LISTED)) {
   test(`a read by a run-time name is listed: ${name}`, LIMIT, async (t) => {
     const { result, places, marks } = await verdict(t, `${HEAD}${line}\nexport {};\n`);
     assert.deepEqual(result, PROVED);
-    const taken = name === "reflect_taken_apart" || name === "reflect_under_another_name" ? " (Reflect is taken as a value here: every use of it)" : "";
-    assert.deepEqual(places, [`w/other.ts:2${taken}`]);
-    assert.deepEqual(marks, ["COMPUTED_READS_ASSUMED 1"]);
+    const taken = name === "reflect_taken_apart" || name === "reflect_under_another_name" || name === "the_member_taken_apart";
+    assert.deepEqual(places, taken ? [] : ["w/other.ts:2"]);
+    assert.deepEqual(marks, [taken ? "BUILTIN_TAKEN_ASSUMED 1" : "COMPUTED_READS_ASSUMED 1"]);
   });
 }
 
@@ -123,16 +124,29 @@ for (const [name, line] of Object.entries(DIRECT)) {
   });
 }
 
-test("a replaced Object.create does not make its objects safe: the read is listed", LIMIT, async (t) => {
-  const { places } = await verdict(t, "Object.create = () => (() => 0);\nconst o = Object.create(null);\nconst get = (k) => o[k];\nget(['construc', 'tor'].join(''));\n", "f", "w/other.cjs");
-  assert.deepEqual(places, ["w/other.cjs:3"]);
+test("a replaced Object.create refuses: its members are not written", LIMIT, async (t) => {
+  const { result } = await verdict(t, "Object.create = () => (() => 0);\nconst o = Object.create(null);\nconst get = (k) => o[k];\nget(['construc', 'tor'].join(''));\n", "f", "w/other.cjs");
+  assert.equal(result[0], "UNSUPPORTED");
 });
 
-test("where Reflect is taken as a value, the entry says that every use of it is meant", LIMIT, async (t) => {
-  const { places } = await verdict(t, `${HEAD}const R = Reflect;\nconst S = R;\ntake(S.get(o, s));\nconst { get } = Reflect;\ntake(get(o, s));\nexport {};\n`);
-  const taken = " (Reflect is taken as a value here: every use of it)";
-  assert.deepEqual(places, [`w/other.ts:2${taken}`, `w/other.ts:5${taken}`]);
-});
+// Where a built-in is taken as a value, no line says where it is used: an entry of its own kind says so.
+const TAKEN: Record<string, [string, string]> = {
+  reflect_held: ["const R = Reflect; take(R.get(o, s));", "Reflect"],
+  reflect_given: ["take(Reflect);", "Reflect"],
+  method_of_reflect_held: ["const g = Reflect.get; take(g(o, s));", "get"],
+  method_of_reflect_bound: ["take(Reflect.get.bind(null));", "get"],
+  method_of_object_held: ["const g = Object.getPrototypeOf; take(g(o));", "Object.getPrototypeOf"],
+  method_of_object_taken_apart: ["const { getPrototypeOf } = Object; take(getPrototypeOf(o));", "getPrototypeOf"],
+};
+for (const [name, [line, taken]] of Object.entries(TAKEN)) {
+  test(`a built-in taken as a value has an entry of its own: ${name}`, LIMIT, async (t) => {
+    const { result, places, entries, marks } = await verdict(t, `${HEAD}${line}\nexport {};\n`);
+    assert.deepEqual(result, PROVED);
+    assert.ok(entries.length > 0 && entries.every((one) => one.startsWith(`${taken.replace(/^get$/, "Reflect.get")} is taken as a value here: every use of it, also in other files`)), JSON.stringify(entries));
+    assert.ok(entries.some((one) => one.endsWith("w/other.ts:2")), JSON.stringify(entries));
+    assert.ok(marks.some((mark) => mark.startsWith("BUILTIN_TAKEN_ASSUMED")), JSON.stringify([places, marks]));
+  });
+}
 
 test("the receipt names every place, however many", LIMIT, async (t) => {
   const reads = Array.from({ length: 20 }, () => "take(o[k]);\n").join("");
@@ -145,4 +159,10 @@ test("the search for a built-in lists the places too", LIMIT, async (t) => {
   const { result, places } = await verdict(t, `${HEAD}export const at = (a: number[], i: number) => a[i];\n`, "size");
   assert.deepEqual(result, PROVED);
   assert.deepEqual(places, ["w/other.ts:2"]);
+});
+
+test("a local of the name Reflect or process elsewhere hides nothing", LIMIT, async (t) => {
+  const { places } = await verdict(t, `${HEAD}take(Reflect.get(o, s));\nexport function a() { const Reflect = 1; return Reflect; }\n`);
+  assert.deepEqual(places, ["w/other.ts:2"]);
+  assert.equal((await verdict(t, `${HEAD}take({ process });\nexport function b(process: number) { return process; }\n`)).result[0], "UNSUPPORTED");
 });

@@ -88,7 +88,7 @@ export const later = async () => { await null; return { ...all }; };
 `;
 
 for (const [name, options] of [
-  ["ES5 helpers", { target: "es2015", experimentalDecorators: true, emitDecoratorMetadata: true, esModuleInterop: true }],
+  ["ES5 helpers", { target: "es2015", experimentalDecorators: true, esModuleInterop: true }],
   ["standard decorators", { target: "es2022", esModuleInterop: true }],
 ] as const) {
   test(`compiler output with ${name} in a build folder does not refuse the proof`, LIMIT, async (t) => {
@@ -102,6 +102,18 @@ for (const [name, options] of [
     assert.equal(output.status, "PROVED", JSON.stringify(output));
   });
 }
+
+// The design type hands `Function` to whatever the helper calls, and what `Reflect.metadata` is comes from a package
+// or from any file.
+test("compiler output with design types in a build folder is refused", LIMIT, async (t) => {
+  const output_ = compiled(NEEDS_HELPERS, { target: "es2015", experimentalDecorators: true, emitDecoratorMetadata: true, esModuleInterop: true });
+  assert.match(output_, /__metadata\("design:type", Function\)/);
+  const files: Record<string, string> = {};
+  output_.split('"use strict";').slice(1).forEach((text, i) => { files[`dist/out${i}.js`] = `"use strict";${text}`; });
+  files["dist/b.js"] = "exports.default = 1;\n";
+  const { output } = await judged(t, files);
+  assert.equal(output.status, "UNSUPPORTED", JSON.stringify(output));
+});
 
 test("a file that only looks like compiler output is refused", LIMIT, async (t) => {
   const helper = "var __importDefault = (this && this.__importDefault) || function (mod) { return mod; };\n";

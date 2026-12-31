@@ -237,8 +237,6 @@ export async function foreignCode(
         if (text === "Function") {
           if (parent!.kind === SyntaxKind.BinaryExpression && COMPARES.has((node.parent as BinaryExpression).operatorToken.kind)) continue;
           if (parent!.kind === SyntaxKind.PropertyAccessExpression && nameOf(parent!.name) === "prototype") continue;
-          // The compiler writes it as the design type of a method, which its own helper only records.
-          if (parent!.kind === SyntaxKind.CallExpression && nameOf(parent!.expression) === "__metadata") continue;
         }
         return node;
       }

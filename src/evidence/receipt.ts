@@ -81,8 +81,9 @@ export interface Claim {
   // The files that the searches for replaced built-ins and early calls read (project.ts), sorted by path.
   searchedFiles?: { path: string; sha256: string }[];
   // Where code of the searched files reads a property by a name that only the run knows, as `path:line`: every one.
-  // `taken`: the places among them where a built-in is taken as a value.
-  computedReads?: { places: string[]; taken?: string[] };
+  computedReads?: { places: string[] };
+  // Where such code takes a built-in as a value: no place says where it is then used.
+  takenBuiltins?: { name: string; place: string }[];
 }
 
 export interface ClaimResult { type: ValueType; nullable?: Nullish[] }
@@ -187,11 +188,14 @@ export type ReceiptTrace = Omit<TraceReport, "first"> & { first?: Omit<FalseClau
 // Why a PROVED target is not a plain one. `clauseId` is that of a clause of its ensures; `callee` is the index in
 // claim.callees whose mark the target has from there.
 export interface Caveat {
-  code: "MAY_NOT_END" | "PROVES_FALSE" | "PROVES_FALSE_UNCHECKED" | "CLAUSE_ALWAYS_TRUE" | "CLAUSE_UNCHECKED" | "COMPUTED_READS_ASSUMED";
+  code: "MAY_NOT_END" | "PROVES_FALSE" | "PROVES_FALSE_UNCHECKED" | "CLAUSE_ALWAYS_TRUE" | "CLAUSE_UNCHECKED" | "COMPUTED_READS_ASSUMED" | "BUILTIN_TAKEN_ASSUMED";
   clauseId?: string;
   callee?: number;
-  // Of COMPUTED_READS_ASSUMED: at how many places a property is read by a name that only the run knows.
+  // Of COMPUTED_READS_ASSUMED: at how many places a property is read by a name that only the run knows. Of
+  // BUILTIN_TAKEN_ASSUMED: at how many places a built-in is taken as a value.
   places?: number;
+  // Of BUILTIN_TAKEN_ASSUMED: what is assumed, with each place.
+  entries?: string[];
   span: SourcePosition;
 }
 
@@ -462,25 +466,40 @@ export const contractDigestOf = ({ inputDomain, preconditions, postconditions, e
   sha256(Buffer.from(stableStringify({ inputDomain, preconditions, postconditions, effects, ...(constants && { constants }) })));
 
 
-// The places of the searches of one claim, as the claim holds them: in the order of their paths and lines.
-export function computedReadsOf(found: ReadonlySet<string>): Claim["computedReads"] {
-  if (found.size === 0) return undefined;
+// The places of the searches of one claim, as the claim holds them: in the order of their paths and lines. A search
+// writes a place where a built-in is taken as a value as `path:line*name`.
+export function computedReadsOf(found: ReadonlySet<string>): Pick<Claim, "computedReads" | "takenBuiltins"> {
   const split = (place: string) => [place.slice(0, place.lastIndexOf(":")), Number(place.slice(place.lastIndexOf(":") + 1))] as const;
-  // A search marks a place where a built-in is taken as a value with `*`.
-  const bare = (place: string) => place.replace(/\*$/, "");
-  const places = [...new Set([...found].map(bare))].sort((a, b) => {
+  const order = (a: string, b: string) => {
     const [[one, line], [other, next]] = [split(a), split(b)];
     return one === other ? line - next : one < other ? -1 : 1;
-  });
-  const taken = places.filter((place) => found.has(`${place}*`));
-  return { places, ...(taken.length > 0 && { taken }) };
+  };
+  const places = [...found].filter((one) => !one.includes("*")).sort(order);
+  const takenBuiltins = [...found].filter((one) => one.includes("*"))
+    .map((one) => ({ name: one.slice(one.indexOf("*") + 1), place: one.slice(0, one.indexOf("*")) }))
+    .sort((a, b) => order(a.place, b.place) || (a.name < b.name ? -1 : 1));
+  return { ...(places.length > 0 && { computedReads: { places } }), ...(takenBuiltins.length > 0 && { takenBuiltins }) };
 }
 
-function computedReadAssumptions(reads: Claim["computedReads"]): Assumption[] {
-  const entry = (where: string): Assumption => ({ id: "outside-computed-reads",
-    text: `a property read by a run-time name does not hand out code that changes the proved function: ${where}`, source: "viper-ts", origin: "verifier" });
-  const taken = new Set(reads?.taken);
-  return reads?.places.map((place) => entry(taken.has(place) ? `${place} (Reflect is taken as a value here: every use of it)` : place)) ?? [];
+// The entries that stand beside the printed result; the receipt has every one.
+const MAX_TAKEN_PRINTED = 16;
+export function takenMark(taken: NonNullable<Claim["takenBuiltins"]>): { places: number; entries: string[] } {
+  const rest = taken.length - MAX_TAKEN_PRINTED;
+  return { places: taken.length, entries: [...taken.slice(0, MAX_TAKEN_PRINTED).map(takenText),
+    ...(rest > 0 ? [`and ${rest} more such places: the receipt names every one`] : [])] };
+}
+
+// What a taken built-in is said to be, in the receipt and beside the printed result.
+export const takenText = ({ name, place }: NonNullable<Claim["takenBuiltins"]>[number]) =>
+  `${name} is taken as a value here: every use of it, also in other files, is assumed not to hand out code that changes the proved function: ${place}`;
+
+function computedReadAssumptions({ computedReads, takenBuiltins }: ReturnType<typeof computedReadsOf>): Assumption[] {
+  const entry = (id: string, text: string): Assumption => ({ id, text, source: "viper-ts", origin: "verifier" });
+  return [
+    ...(computedReads?.places ?? []).map((where) => entry("outside-computed-reads",
+      `a property read by a run-time name does not hand out code that changes the proved function: ${where}`)),
+    ...(takenBuiltins ?? []).map((taken) => entry("outside-taken-builtins", takenText(taken))),
+  ];
 }
 
 function closureAssumptions({ loops, more = 0, imports, constants, called, math, number, object, replaced }: Closure): Assumption[] {
@@ -519,7 +538,7 @@ function closureAssumptions({ loops, more = 0, imports, constants, called, math,
 export function assumptionsOf(
   file: string, domain: Claim["inputDomain"], preconditions: Clause[], effects: Claim["effects"] = [],
   closure: Closure = { loops: [], imports: false }, strings = false, arrays = false, taggedArrays = false,
-  reads?: Claim["computedReads"],
+  reads: ReturnType<typeof computedReadsOf> = {},
 ): Assumption[] {
   const records = domain.some((parameter) => parameter.type === "record" ||
     (parameter.type === "array" && parameter.element === "record"));
@@ -727,6 +746,9 @@ function checkAside({ status, claim, replay, candidateInputs, caveats = [], clau
   const read = status === "PROVED" && claim?.computedReads ? [claim.computedReads.places.length] : [];
   const marks = caveats.filter(({ code }) => code === "COMPUTED_READS_ASSUMED").map(({ places }) => places);
   if (!isDeepStrictEqual(marks, read)) return "the mark of the computed reads is not that of the claim";
+  const taken = status === "PROVED" && claim?.takenBuiltins ? [takenMark(claim.takenBuiltins)] : [];
+  const said = caveats.filter(({ code }) => code === "BUILTIN_TAKEN_ASSUMED").map(({ places, entries }) => ({ places, entries }));
+  if (!isDeepStrictEqual(said, taken)) return "the mark of the built-ins taken as values is not that of the claim";
   const answered = ({ clauseId, answer, witness }: ClauseAnswer, i: number) => clauseId === claim!.postconditions[i]!.id &&
     (answer === "meaningful") === (witness !== undefined) && (witness === undefined || checkInput(fromFile(witness.input), claim!.inputDomain) === null) &&
     // The mark of a clause and its answer say the same.
@@ -1440,7 +1462,7 @@ function checkTarget(result: TargetResult, index: number, receipt: Receipt, dige
   if (wrongDomain !== null) return wrongDomain;
   const closure = closureOf(index, (at) => targets[at] && { file: targets[at].target.relativePath, symbol: targets[at].target.symbol, claim: targets[at].claim });
   const assumptions = assumptionsOf(target.relativePath, claim.inputDomain, claim.preconditions, claim.effects, closure,
-    hasStrings(claim), hasArrays(claim), claim.features.includes("heap.array.tagged"), claim.computedReads);
+    hasStrings(claim), hasArrays(claim), claim.features.includes("heap.array.tagged"), claim);
   if (!isDeepStrictEqual(claim.assumptions, assumptions)) {
     return "the assumptions are not those of the claim";
   }

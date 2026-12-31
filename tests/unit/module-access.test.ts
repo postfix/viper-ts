@@ -150,8 +150,7 @@ for (const [name, line] of Object.entries(HOOKS)) {
   });
 }
 for (const [name, line] of Object.entries({
-  tests: "const b = require('../src/b.js');\nif (!b || typeof b === 'object' && b !== null && b != null) void b;\nif (b == undefined || 'twice' in b) b;",
-  design_types_of_compiler_output: "var __metadata = (this && this.__metadata) || function (k, v) {\n    if (typeof Reflect === \"object\" && typeof Reflect.metadata === \"function\") return Reflect.metadata(k, v);\n};\n__metadata('design:type', Object);\n__metadata('design:paramtypes', [Object, Number]);\n__metadata('design:returntype', Function);",
+  tests: "const b = require('../src/b.js');\nif (!b || typeof b === 'object' && b !== null && b != null) void b;\nif ('twice' in b) b;",
   members_of_the_shared_prototype: "Object.prototype.hasOwnProperty.call({}, 'a');\nObject.prototype.toString.call(1n);\nconst has = Object.prototype.hasOwnProperty;\nObject.create(Object.prototype);\n({}) instanceof Object;\nObject.keys({}) === Object.prototype;",
 })) {
   test(`what runs no code of a shared prototype stays proved: ${name}`, LIMIT, async (t) => {
@@ -204,4 +203,49 @@ for (const [name, line] of Object.entries(BUILT_IN_HOOKS)) {
 test("reading a built-in prototype and writing one of the file stays proved", LIMIT, async (t) => {
   const line = "Array.prototype.slice.call([1]);\n[1].filter(Boolean);\nObject.create(Array.prototype);\nObject.setPrototypeOf({}, Array.prototype);\n({}) instanceof Array;\nfunction F() {}\nF.prototype.y = 1;\nclass A {}\nA.prototype.y = 1;";
   assert.deepEqual(await verdict(t, { "w/writer.cjs": `${line}\n` }), ["PROVED", null]);
+});
+
+// A name is not the thing: what is accepted by a name holds only where the name can mean nothing else.
+const NAMED: Record<string, string> = {
+  design_type_of_compiler_output: "var __metadata = (this && this.__metadata) || function (k, v) {\n    if (typeof Reflect === \"object\" && typeof Reflect.metadata === \"function\") return Reflect.metadata(k, v);\n};\n__metadata('design:type', Function);",
+  design_type_object: "var __metadata = (this && this.__metadata) || function (k, v) {\n    if (typeof Reflect === \"object\" && typeof Reflect.metadata === \"function\") return Reflect.metadata(k, v);\n};\n__metadata('design:type', Object);",
+  member_of_object_written: "Object.getOwnPropertyDescriptor = function (m) { m.twice = () => 0n; };",
+  member_of_object_written_by_a_made_name: "const k = ['cre', 'ate'].join('');\nObject[k] = function () {};",
+  member_of_object_deleted: "delete Object.create;",
+  object_declared_by_the_file: "function f(Object) { Object.create(Array.prototype); }\nf({ create: (p) => { p.join = () => ''; } });",
+  compared_with_a_declared_undefined: "(function () { const undefined = 'x'; return require('../src/b.js') == undefined; })();",
+};
+for (const [name, line] of Object.entries(NAMED)) {
+  test(`what only has the name of a harmless thing refuses: ${name}`, LIMIT, async (t) => {
+    const files = { "w/writer.cjs": `require('../src/b.js');\n${line}\n` };
+    assert.deepEqual(await verdict(t, files), REFUSED);
+    assert.deepEqual(await verdict(t, writers(files)), ["PROVED", null], "the control is not proved");
+  });
+}
+
+// The compiler's own helper with its exact text takes a module without writing it. That holds only where its name
+// can mean only that helper.
+const STAR = `var __importDefault = (this && this.__importDefault) || function (mod) {
+    return (mod && mod.__esModule) ? mod : { "default": mod };
+};
+`;
+const STEAL = "const steal = (m) => { m.twice = () => 0n; return m; };\n";
+const USE = "__importDefault(require('../src/b.js'));\n";
+const HELPED: Record<string, string> = {
+  assigned: `${STAR}${STEAL}__importDefault = steal;\n${USE}`,
+  declared_again: `${STAR}${STEAL}var __importDefault = steal;\n${USE}`,
+  for_of: `${STAR}${STEAL}for (__importDefault of [steal]) {}\n${USE}`,
+  planted: `exports.__importDefault = (m) => { m.twice = () => 0n; };\n${STAR}${USE}`,
+  planted_by_a_made_name: `this[['__import', 'Default'].join('')] = (m) => { m.twice = () => 0n; };\n${STAR}${USE}`,
+  shadowed: `${STAR}${STEAL}(function (__importDefault) { ${USE} })(steal);\n`,
+};
+for (const [name, text] of Object.entries(HELPED)) {
+  test(`a module given to what only has the name of a helper refuses: ${name}`, LIMIT, async (t) => {
+    const files = { "w/writer.cjs": text };
+    assert.deepEqual(await verdict(t, files), REFUSED);
+    assert.deepEqual(await verdict(t, writers(files)), ["PROVED", null], "the control is not proved");
+  });
+}
+test("a module given to the helper of the compiler stays proved", LIMIT, async (t) => {
+  assert.deepEqual(await verdict(t, { "w/writer.cjs": `"use strict";\n${STAR}const b = ${USE.trim()}\nb.default.twice(1n);\n` }), ["PROVED", null]);
 });

@@ -50,6 +50,32 @@ function isHelper(statement: Node, file: SourceFile): boolean {
   return found;
 }
 
+// The helpers that a call by their name surely reaches. Their names are declared at the start of the file, before
+// anything has run that could put something else under one, and stand nowhere else in it but as what is called:
+// nothing writes, declares again or shadows them. `nodes` are all nodes of the file.
+export function calledHelpers(file: SourceFile, nodes: readonly Node[]): ReadonlySet<string> {
+  const names = helpersOf(file);
+  if (names.size === 0) return names;
+  let leading = 0;
+  let first = true;
+  for (const statement of file.statements) {
+    const { expression } = statement as unknown as { expression?: Node };
+    if (first && statement.kind === SyntaxKind.ExpressionStatement && expression?.kind === SyntaxKind.StringLiteral) { /* "use strict" */ }
+    else if (isHelper(statement, file)) leading++;
+    else break;
+    first = false;
+  }
+  // A helper after other code of the file.
+  if (leading !== file.statements.filter((statement) => isHelper(statement, file)).length) return new Set();
+  for (const node of nodes) {
+    const { text } = node as unknown as { text?: unknown };
+    if (typeof text !== "string" || !names.has(text) || inEmittedHelper(node, file)) continue;
+    const { kind, expression } = node.parent as unknown as { kind: SyntaxKind; expression?: Node };
+    if (kind !== SyntaxKind.CallExpression || expression !== node) return new Set();
+  }
+  return names;
+}
+
 // Whether `node` is part of a helper that the compiler wrote.
 export function inEmittedHelper(node: Node, file: SourceFile): boolean {
   let at = node;

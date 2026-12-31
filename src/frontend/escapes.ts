@@ -5,7 +5,7 @@
 import {
   SyntaxKind, type BinaryExpression, type CallExpression, type Identifier, type Node, type SourceFile } from "typescript/ast";
 import type { Checker } from "typescript/async";
-import { helpersOf } from "./helpers.ts";
+import { calledHelpers } from "./helpers.ts";
 import { count, due, turn } from "./math.ts";
 import { assigns, bare, EITHER, loose, outer, target, wrapped } from "./reached.ts";
 
@@ -58,7 +58,8 @@ function comparesOnly({ left, right, operatorToken: { kind } }: BinaryExpression
   if (kind === SyntaxKind.InKeyword || kind === SyntaxKind.InstanceOfKeyword) return right === value;
   if (kind !== SyntaxKind.EqualsEqualsToken && kind !== SyntaxKind.ExclamationEqualsToken) return false;
   const other = bare(left === value ? right : left);
-  return other.kind === SyntaxKind.NullKeyword || (other.kind === SyntaxKind.Identifier && loose(other).text === "undefined");
+  // `undefined` is a name that a function can declare.
+  return other.kind === SyntaxKind.NullKeyword;
 }
 
 export interface Watched {
@@ -105,7 +106,7 @@ export async function moduleEscapes(checker: Checker, file: SourceFile, { namesp
     return [...(id === undefined ? [] : bySymbol.get(id)!.filter((use) => use !== name)),
       ...byText.get((name as Identifier).text) ?? []];
   };
-  const helpers = helpersOf(file);
+  const helpers = calledHelpers(file, nodes);
 
   const found: ModuleEscape[] = [];
   // Module values that are still to be followed.

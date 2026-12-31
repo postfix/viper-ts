@@ -2,7 +2,7 @@
 // nowhere. Every other way counts, also one that nobody has named.
 import { NodeFlags, SyntaxKind, type BinaryExpression, type Identifier, type Node, type SourceFile } from "typescript/ast";
 import { SignatureKind, TypeFlags, isUnionType, type Checker, type Type } from "typescript/async";
-import { helpersOf, inEmittedHelper } from "./helpers.ts";
+import { inEmittedHelper } from "./helpers.ts";
 import { due, turn } from "./math.ts";
 import { bare, loose, outer, target, wrapped } from "./reached.ts";
 
@@ -158,10 +158,10 @@ function processStays(name: Node): boolean {
 
 // Whether the prototype of a built-in, where it is named on the value, is only read or compared. What is written
 // there runs with every value of its kind as `this`.
-function prototypeStays(holder: Node): boolean {
+function prototypeStays(holder: Node, declared: ReadonlySet<string | undefined>): boolean {
   const value = wrapped(holder);
   const up = value.parent;
-  if (access(up) && loose(up).expression === value) return keyOf(up) !== "prototype" || sharedStays(up);
+  if (access(up) && loose(up).expression === value) return keyOf(up) !== "prototype" || sharedStays(up, declared);
   const parent = loose(up);
   if (parent.kind !== SyntaxKind.VariableDeclaration || parent.initializer !== value || parent.name!.kind !== SyntaxKind.ObjectBindingPattern) return true;
   const { elements } = parent.name as unknown as { elements: readonly { propertyName?: Node; name: Node }[] };
@@ -172,39 +172,42 @@ function prototypeStays(holder: Node): boolean {
 // is written there runs with each of them as `this` when it is converted.
 const SHARING = new Set(["Object", "Function"]);
 
+// Whether the member is written, deleted or counted up where it stands.
+function writes(member: Node): boolean {
+  const up = member.parent;
+  return target(member) || up.kind === SyntaxKind.DeleteExpression || up.kind === SyntaxKind.PostfixUnaryExpression
+    || (up.kind === SyntaxKind.PrefixUnaryExpression
+      && (loose(up).operator === SyntaxKind.PlusPlusToken || loose(up).operator === SyntaxKind.MinusMinusToken))
+    || ((up.kind === SyntaxKind.ForInStatement || up.kind === SyntaxKind.ForOfStatement) && loose(up).initializer === member);
+}
+
 // Whether `Object.prototype` leads nowhere where it stands: a member of it is read, or it is compared, or an object
 // is made on it.
-function sharedStays(prototype: Node): boolean {
+function sharedStays(prototype: Node, declared: ReadonlySet<string | undefined>): boolean {
   const value = wrapped(prototype);
   const parent = loose(value.parent);
   if (access(value.parent) && parent.expression === value) {
-    const member = wrapped(value.parent);
-    const up = member.parent;
-    return !target(member) && up.kind !== SyntaxKind.DeleteExpression && up.kind !== SyntaxKind.PostfixUnaryExpression
-      && !(up.kind === SyntaxKind.PrefixUnaryExpression && loose(up).operator !== SyntaxKind.ExclamationToken)
-      && !((up.kind === SyntaxKind.ForInStatement || up.kind === SyntaxKind.ForOfStatement) && loose(up).initializer === member);
+    return !writes(wrapped(value.parent));
   }
   const callee = parent.kind === SyntaxKind.CallExpression && parent.arguments![0] === value ? loose(bare(parent.expression!)) : undefined;
   if (callee?.kind === SyntaxKind.PropertyAccessExpression && loose(callee.name!).text === "create"
-    && loose(callee.expression!).text === "Object") return true;
+    && loose(callee.expression!).text === "Object" && !declared.has("Object")) return true;
   // The second argument of `setPrototypeOf` is not written.
   const setter = parent.kind === SyntaxKind.CallExpression && parent.arguments![1] === value ? loose(bare(parent.expression!)) : undefined;
-  if (setter?.kind === SyntaxKind.PropertyAccessExpression && loose(setter.name!).text === "setPrototypeOf") return true;
+  if (setter?.kind === SyntaxKind.PropertyAccessExpression && loose(setter.name!).text === "setPrototypeOf"
+    && loose(setter.expression!).text === "Object" && !declared.has("Object")) return true;
   return usedUp(value);
 }
 
 // Whether `Object` or `Function` as a value gives nobody its prototype: a member of it is read by another name, or
 // it is called, extended or compared.
-function sharingStays(name: Node, helpers: ReadonlySet<string>): boolean {
+function sharingStays(name: Node, declared: ReadonlySet<string | undefined>): boolean {
   const value = wrapped(name);
   const parent = loose(value.parent);
   if (access(value.parent) && parent.expression === value) {
-    return keyOf(value.parent) !== "prototype" || sharedStays(value.parent);
+    // Their members are not written: the compiler's helpers and this check call what they hold by its name.
+    return keyOf(value.parent) !== "prototype" ? !writes(wrapped(value.parent)) : sharedStays(value.parent, declared);
   }
-  // The compiler writes `Object` and `Function` as the design type of a member, which its own helper only records.
-  // A function of the file that only has the name of the helper can write on them.
-  const taker = parent.kind === SyntaxKind.ArrayLiteralExpression ? loose(value.parent.parent) : parent;
-  if (taker.kind === SyntaxKind.CallExpression && loose(taker.expression!).text === "__metadata") return helpers.has("__metadata");
   // Another use of `Function` as a value is judged with the code that no file holds (foreign.ts).
   if (loose(name).text === "Function") return true;
   if ((parent.kind === SyntaxKind.CallExpression || parent.kind === SyntaxKind.NewExpression) && parent.expression === value) return true;
@@ -229,10 +232,13 @@ function standsForValue(node: Identifier): boolean {
     || parent.kind === SyntaxKind.ExportSpecifier || parent.kind === SyntaxKind.MetaProperty);
 }
 
+// Whether the value is what a call names.
+const called = (value: Node) => loose(value.parent).kind === SyntaxKind.CallExpression && loose(value.parent).expression === value;
+
 // What a search is told of the places that it accepts.
 export interface Accepted {
   // `taken`: a built-in is taken as a value there, so the place stands for every use of it.
-  place(node: Node, taken?: boolean): void;
+  place(node: Node, taken?: string): void;
 }
 
 // The first place in the file that is none of the ways that are known to lead nowhere.
@@ -250,8 +256,9 @@ export async function beyondList(checker: Checker, file: SourceFile, nodes: read
   // the files declare has what code that was read, or the assumption on the other code, puts there; a name of
   // `RESTRICTED_GLOBALS` also where `declare` or a declaration file says that it is there.
   const free = async (name: Identifier) => {
-    if (name.parent.kind === SyntaxKind.ShorthandPropertyAssignment) return !declared.has(name.text);
-    const symbol = symbolOf.get(name);
+    // `{ process }` names a value that is not the symbol of the member.
+    const symbol = name.parent.kind === SyntaxKind.ShorthandPropertyAssignment
+      ? await checker.getShorthandAssignmentValueSymbol(name.parent) : symbolOf.get(name);
     for (const handle of symbol?.declarations ?? []) {
       const one = await handle.resolve();
       if (!one || one.kind === SyntaxKind.SourceFile) continue;
@@ -263,7 +270,6 @@ export async function beyondList(checker: Checker, file: SourceFile, nodes: read
     }
     return true;
   };
-  const helpers = helpersOf(file);
   // Whether the name is not one that code of the files gives a value to.
   const builtIn = async (name: Identifier) => {
     for (const handle of symbolOf.get(name)?.declarations ?? []) {
@@ -331,8 +337,8 @@ export async function beyondList(checker: Checker, file: SourceFile, nodes: read
       if (key === undefined) return false;
       if (key === "process") return processStays(wrapped(value.parent));
       if (NOWHERE.has(key)) return usedUp(wrapped(value.parent));
-      if (SHARING.has(key)) return sharingStays(wrapped(value.parent), helpers);
-      if (!GLOBAL_OBJECTS.has(key)) return prototypeStays(value.parent);
+      if (SHARING.has(key)) return sharingStays(wrapped(value.parent), declared);
+      if (!GLOBAL_OBJECTS.has(key)) return prototypeStays(value.parent, declared);
       value = wrapped(value.parent);
     }
     return usedUp(value);
@@ -362,14 +368,17 @@ export async function beyondList(checker: Checker, file: SourceFile, nodes: read
       case SyntaxKind.Identifier: {
         const { text } = node as Identifier;
         // Every use of `Reflect`, under whatever name it is then called.
-        if (text === "Reflect" && !declared.has(text) && !typeNode(node.parent!) && parent!.kind !== SyntaxKind.QualifiedName) {
+        if (text === "Reflect" && !typeNode(node.parent!) && parent!.kind !== SyntaxKind.QualifiedName && await builtIn(node as Identifier)) {
           // Also `globalThis.Reflect`.
           const value = wrapped(access(node.parent!) && parent!.name === node ? node.parent! : node);
-          accepted.place(node, !(access(value.parent) && loose(value.parent).expression === value));
+          const member = access(value.parent) && loose(value.parent).expression === value ? wrapped(value.parent) : undefined;
+          // A test of it takes nothing, and a call of a member reads where it stands.
+          if (usedUp(value) || (member && (called(member) || usedUp(member)))) accepted.place(node);
+          else accepted.place(node, member && keyOf(value.parent) !== undefined ? `Reflect.${keyOf(value.parent)}` : "Reflect");
         }
         // `Object` and `Function` of the run, unless the file declares the name itself.
         if (standsForValue(node as Identifier) && await builtIn(node as Identifier)
-          && !(SHARING.has(text) ? sharingStays(node, helpers) : prototypeStays(node))) return node;
+          && !(SHARING.has(text) ? sharingStays(node, declared) : prototypeStays(node, declared))) return node;
         if (JUDGED_ELSEWHERE.has(text) || text in HARMLESS_GLOBALS) continue;
         if (!standsForValue(node as Identifier) || !await free(node as Identifier)) continue;
         if (ERRORS.includes(text)) {
@@ -415,7 +424,7 @@ export async function beyondList(checker: Checker, file: SourceFile, nodes: read
         const taken = loose(name).text;
         if (name.kind !== SyntaxKind.ComputedPropertyName && taken !== undefined && isPattern(node.parent!)) {
           if (taken === "constructor" || taken === "__proto__" || MEMBERS.has(taken)) return node;
-          if (HANDS_OUT.has(taken)) accepted.place(node);
+          if (HANDS_OUT.has(taken)) accepted.place(node, taken);
         }
         continue;
       }
@@ -428,7 +437,7 @@ export async function beyondList(checker: Checker, file: SourceFile, nodes: read
         // `const { [key]: c } = f` reads a member as `f[key]` does.
         if (propertyName?.kind === SyntaxKind.ComputedPropertyName) {
           if (await listed((propertyName as unknown as { expression: Node }).expression)) accepted.place(node);
-        } else if (HANDS_OUT.has(taken!)) accepted.place(node);
+        } else if (HANDS_OUT.has(taken!)) accepted.place(node, taken);
         continue;
       }
       case SyntaxKind.PropertyAccessExpression:
@@ -439,8 +448,10 @@ export async function beyondList(checker: Checker, file: SourceFile, nodes: read
         if (key !== undefined && MEMBERS.has(key)) return node;
         if (key === "__proto__" && !usedUp(value)) return node;
         // A call of one whose answer is only compared hands nothing on.
-        if (key !== undefined && (HANDS_OUT.has(key) || (key === "Reflect" && !declared.has(key)))
-          && !(up.kind === SyntaxKind.CallExpression && up.expression === value && usedUp(wrapped(value.parent)))) accepted.place(node);
+        if (key !== undefined && HANDS_OUT.has(key) && !(called(value) && usedUp(wrapped(value.parent)))) {
+          const of = loose(bare(parts.expression!)).text;
+          accepted.place(node, called(value) ? undefined : of ? `${of}.${key}` : key);
+        }
         if (key === "constructor") {
           // Its name, its prototype and a comparison give nothing that runs; so does a static member of the class.
           if (usedUp(value) || (up.kind === SyntaxKind.PropertyAccessExpression && up.expression === value
