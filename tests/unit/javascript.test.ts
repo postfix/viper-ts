@@ -1,5 +1,6 @@
 // The searches that a proof relies on cover the JavaScript of the project, loaded by the compiler or not.
 import assert from "node:assert/strict";
+import { validateReceipt } from "../../src/evidence/receipt.ts";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -88,7 +89,7 @@ export const later = async () => { await null; return { ...all }; };
 `;
 
 for (const [name, options] of [
-  ["ES5 helpers", { target: "es2015", experimentalDecorators: true, esModuleInterop: true }],
+  ["ES5 helpers", { target: "es2015", experimentalDecorators: true, emitDecoratorMetadata: true, esModuleInterop: true }],
   ["standard decorators", { target: "es2022", esModuleInterop: true }],
 ] as const) {
   test(`compiler output with ${name} in a build folder does not refuse the proof`, LIMIT, async (t) => {
@@ -103,17 +104,44 @@ for (const [name, options] of [
   });
 }
 
-// The design type hands `Function` to whatever the helper calls, and what `Reflect.metadata` is comes from a package
-// or from any file.
-test("compiler output with design types in a build folder is refused", LIMIT, async (t) => {
-  const output_ = compiled(NEEDS_HELPERS, { target: "es2015", experimentalDecorators: true, emitDecoratorMetadata: true, esModuleInterop: true });
-  assert.match(output_, /__metadata\("design:type", Function\)/);
-  const files: Record<string, string> = {};
-  output_.split('"use strict";').slice(1).forEach((text, i) => { files[`dist/out${i}.js`] = `"use strict";${text}`; });
-  files["dist/b.js"] = "exports.default = 1;\n";
-  const { output } = await judged(t, files);
-  assert.equal(output.status, "UNSUPPORTED", JSON.stringify(output));
-});
+// What a service and an entity of a NestJS or TypeORM project compile to: every kind of design type.
+const DECORATED = `function Mark(..._: any[]): any { return () => {}; }
+export class Repo { find(id: number): number { return id; } }
+export interface Settings { name: string }
+@Mark()
+export class User {
+  @Mark() id!: number;
+  @Mark() born!: Date;
+  @Mark() tags!: string[];
+  @Mark() settings!: Settings;
+  @Mark() run!: () => void;
+}
+@Mark()
+export class Users {
+  constructor(private readonly repo: Repo, @Mark("s") private readonly settings: Settings) {}
+  @Mark() get(id: number): Promise<User> { return Promise.resolve(new User()); }
+}
+`;
+// The design type hands `Function` and `Object` to whatever receives them: the helper, one that replaces it, or
+// what `Reflect.metadata` is. The proof rests on that place, and says so.
+for (const [name, source] of [["a service and an entity", DECORATED], ["every helper", NEEDS_HELPERS]] as const) {
+  test(`compiler output with design types lists where they are handed over: ${name}`, LIMIT, async (t) => {
+    const output_ = compiled(source, { target: "es2022", experimentalDecorators: true, emitDecoratorMetadata: true, esModuleInterop: true });
+    const files: Record<string, string> = {};
+    output_.split('"use strict";').slice(1).forEach((text, i) => { files[`dist/out${i}.js`] = `"use strict";${text}`; });
+    files["dist/b.js"] = "exports.default = 1;\n";
+    const lines = (files["dist/out0.js"]!).split("\n");
+    const handed = lines.flatMap((line, i) => [...line.matchAll(/__metadata\("design:\w+", .*?\b(Function|Object)\b/g)].map(() => `dist/out0.js:${i + 1}`));
+    assert.ok(handed.length > 0);
+    const { output, receipt } = await judged(t, files);
+    assert.equal(output.status, "PROVED", JSON.stringify(output));
+    assert.equal(validateReceipt(receipt), null);
+    assert.ok(output.targets[0]!.caveats?.some(({ code }) => code === "DESIGN_TYPES_ASSUMED"), JSON.stringify(output));
+    const entries = receipt!.targets[0]!.claim!.assumptions.filter(({ id }) => id === "outside-design-types").map(({ text }) => text);
+    for (const place of handed) assert.ok(entries.some((one) => one.endsWith(place)), `${place}: ${JSON.stringify(entries)}`);
+    assert.ok(entries.every((one) => /^(Function|Object) is handed to other code here, which could run any code/.test(one)), JSON.stringify(entries));
+  });
+}
 
 test("a file that only looks like compiler output is refused", LIMIT, async (t) => {
   const helper = "var __importDefault = (this && this.__importDefault) || function (mod) { return mod; };\n";

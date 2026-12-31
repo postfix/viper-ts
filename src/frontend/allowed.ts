@@ -2,7 +2,7 @@
 // nowhere. Every other way counts, also one that nobody has named.
 import { NodeFlags, SyntaxKind, type BinaryExpression, type Identifier, type Node, type SourceFile } from "typescript/ast";
 import { SignatureKind, TypeFlags, isUnionType, type Checker, type Type } from "typescript/async";
-import { inEmittedHelper } from "./helpers.ts";
+import { handedAsDesignType, inEmittedHelper } from "./helpers.ts";
 import { due, turn } from "./math.ts";
 import { bare, loose, outer, target, wrapped } from "./reached.ts";
 
@@ -239,6 +239,8 @@ const called = (value: Node) => loose(value.parent).kind === SyntaxKind.CallExpr
 export interface Accepted {
   // `taken`: a built-in is taken as a value there, so the place stands for every use of it.
   place(node: Node, taken?: string): void;
+  // A built-in that is handed to other code at the place as a design type.
+  handed(node: Node, name: string): void;
 }
 
 // The first place in the file that is none of the ways that are known to lead nowhere.
@@ -375,6 +377,11 @@ export async function beyondList(checker: Checker, file: SourceFile, nodes: read
           // A test of it takes nothing, and a call of a member reads where it stands.
           if (usedUp(value) || (member && (called(member) || usedUp(member)))) accepted.place(node);
           else accepted.place(node, member && keyOf(value.parent) !== undefined ? `Reflect.${keyOf(value.parent)}` : "Reflect");
+        }
+        // `Object` and `Function` as a design type: the place is exact, whoever receives the value.
+        if (SHARING.has(text) && standsForValue(node as Identifier) && handedAsDesignType(node) && await builtIn(node as Identifier)) {
+          accepted.handed(node, text);
+          continue;
         }
         // `Object` and `Function` of the run, unless the file declares the name itself.
         if (standsForValue(node as Identifier) && await builtIn(node as Identifier)

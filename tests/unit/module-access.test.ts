@@ -137,8 +137,6 @@ const HOOKS: Record<string, string> = {
   deleted: "delete Object.prototype.toString;",
   of_functions: "Function.prototype.toString = function () {};",
   of_the_global_object: "globalThis.Object.prototype.toString = function () {};",
-  by_a_function_named_as_the_helper: "function __metadata(_k, v) { v.prototype.toString = () => 'k'; }\n__metadata('design:type', Object);",
-  by_a_method_of_functions_named_as_the_helper: "function __metadata(_k, v) { v.prototype.toString = () => 'k'; }\n__metadata('design:type', Function);",
   of_a_held_object: "const O = Object;\nO.prototype.toString = function () {};",
   taken_by_a_pattern: "const { prototype: p } = Object;\np.valueOf = () => 1;",
 };
@@ -207,8 +205,6 @@ test("reading a built-in prototype and writing one of the file stays proved", LI
 
 // A name is not the thing: what is accepted by a name holds only where the name can mean nothing else.
 const NAMED: Record<string, string> = {
-  design_type_of_compiler_output: "var __metadata = (this && this.__metadata) || function (k, v) {\n    if (typeof Reflect === \"object\" && typeof Reflect.metadata === \"function\") return Reflect.metadata(k, v);\n};\n__metadata('design:type', Function);",
-  design_type_object: "var __metadata = (this && this.__metadata) || function (k, v) {\n    if (typeof Reflect === \"object\" && typeof Reflect.metadata === \"function\") return Reflect.metadata(k, v);\n};\n__metadata('design:type', Object);",
   member_of_object_written: "Object.getOwnPropertyDescriptor = function (m) { m.twice = () => 0n; };",
   member_of_object_written_by_a_made_name: "const k = ['cre', 'ate'].join('');\nObject[k] = function () {};",
   member_of_object_deleted: "delete Object.create;",
@@ -249,3 +245,19 @@ for (const [name, text] of Object.entries(HELPED)) {
 test("a module given to the helper of the compiler stays proved", LIMIT, async (t) => {
   assert.deepEqual(await verdict(t, { "w/writer.cjs": `"use strict";\n${STAR}const b = ${USE.trim()}\nb.default.twice(1n);\n` }), ["PROVED", null]);
 });
+
+// What is handed over as a design type is listed with its place, whoever receives it.
+const DESIGN_TYPES: Record<string, string> = {
+  by_a_function_named_as_the_helper: "function __metadata(_k, v) { v.prototype.toString = () => 'k'; }\n__metadata('design:type', Object);",
+  by_a_method_of_functions_named_as_the_helper: "function __metadata(_k, v) { v.prototype.toString = () => 'k'; }\n__metadata('design:type', Function);",
+  design_type_of_compiler_output: "var __metadata = (this && this.__metadata) || function (k, v) {\n    if (typeof Reflect === \"object\" && typeof Reflect.metadata === \"function\") return Reflect.metadata(k, v);\n};\n__metadata('design:type', Function);",
+  design_type_object: "var __metadata = (this && this.__metadata) || function (k, v) {\n    if (typeof Reflect === \"object\" && typeof Reflect.metadata === \"function\") return Reflect.metadata(k, v);\n};\n__metadata('design:type', Object);",
+};
+for (const [name, line] of Object.entries(DESIGN_TYPES)) {
+  test(`a design type is listed where it is handed over: ${name}`, LIMIT, async (t) => {
+    const s = setup(t, { files: { "package.json": '{"type":"commonjs"}', "tsconfig.json": JSON.stringify({ compilerOptions: { outDir: "dist", rootDir: "src" }, files: ["src/b.ts", "src/f.ts"] }), "src/b.ts": B, "src/f.ts": F, "w/writer.cjs": `require('../src/b.js');\n${line}\n` }, targets: [{ file: "src/b.ts", symbol: "twice", ensures: [] }, { file: "src/f.ts", symbol: "f", ensures: [] }] });
+    const { output } = await run({ ...s.options, runner: standIn() });
+    assert.equal(output.targets[1]!.status, "PROVED", JSON.stringify(output));
+    assert.ok(output.targets[1]!.caveats?.some(({ code }) => code === "DESIGN_TYPES_ASSUMED"), JSON.stringify(output));
+  });
+}

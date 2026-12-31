@@ -280,6 +280,16 @@
             "properties": { "name": { "$ref": "#/definitions/text" }, "place": { "$ref": "#/definitions/text" } }
           }
         },
+        "designTypes": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "place"],
+            "properties": { "name": { "$ref": "#/definitions/text" }, "place": { "$ref": "#/definitions/text" } }
+          }
+        },
         "searchedFiles": {
           "type": "array",
           "minItems": 1,
@@ -750,7 +760,7 @@
             "additionalProperties": false,
             "required": ["code", "span"],
             "properties": {
-              "code": { "enum": ["MAY_NOT_END", "PROVES_FALSE", "PROVES_FALSE_UNCHECKED", "CLAUSE_ALWAYS_TRUE", "CLAUSE_UNCHECKED", "COMPUTED_READS_ASSUMED", "BUILTIN_TAKEN_ASSUMED"] },
+              "code": { "enum": ["MAY_NOT_END", "PROVES_FALSE", "PROVES_FALSE_UNCHECKED", "CLAUSE_ALWAYS_TRUE", "CLAUSE_UNCHECKED", "COMPUTED_READS_ASSUMED", "BUILTIN_TAKEN_ASSUMED", "DESIGN_TYPES_ASSUMED"] },
               "entries": { "type": "array", "minItems": 1, "maxItems": 17, "items": { "$ref": "#/definitions/text" } },
               "places": { "type": "integer", "minimum": 1 },
               "clauseId": { "$ref": "#/definitions/text" },

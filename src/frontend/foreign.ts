@@ -4,7 +4,7 @@
 import { SyntaxKind, type BinaryExpression, type Identifier, type Node, type SourceFile } from "typescript/ast";
 import { isUnionType, SignatureKind, TypeFlags, type Checker, type Type } from "typescript/async";
 import { beyondList, type Accepted } from "./allowed.ts";
-import { inEmittedHelper } from "./helpers.ts";
+import { handedAsDesignType, inEmittedHelper } from "./helpers.ts";
 import { due, turn } from "./math.ts";
 import { bare, loose, wrapped } from "./reached.ts";
 
@@ -237,6 +237,8 @@ export async function foreignCode(
         if (text === "Function") {
           if (parent!.kind === SyntaxKind.BinaryExpression && COMPARES.has((node.parent as BinaryExpression).operatorToken.kind)) continue;
           if (parent!.kind === SyntaxKind.PropertyAccessExpression && nameOf(parent!.name) === "prototype") continue;
+          // Listed as handed over (allowed.ts).
+          if (handedAsDesignType(node)) continue;
         }
         return node;
       }

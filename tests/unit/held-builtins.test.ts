@@ -33,3 +33,30 @@ for (const [name, body] of Object.entries(BODIES)) {
     assert.equal(output.targets[0]!.status === "PROVED", OWN.has(name), JSON.stringify(output));
   });
 }
+
+// The static members that a proved body does call: the searches for these built-ins refuse every way of holding one.
+const CALLED: Record<string, [string, string, string]> = {
+  number: ["Number", "isInteger", "export function g(n: number): boolean { return Number.isInteger(n); }"],
+  object: ["Object", "is", "export function g(n: number): boolean { return Object.is(n, n); }"],
+  math: ["Math", "abs", "export function g(n: number): number { return Math.abs(n); }"],
+};
+const HELD: Record<string, (b: string, m: string) => string> = {
+  variable: (b, m) => `const A: any = ${b}; A.${m} = () => 0;`,
+  parameter: (b, m) => `((A: any) => { A.${m} = () => 0; })(${b});`,
+  returned: (b, m) => `const give = (): any => ${b}; give().${m} = () => 0;`,
+  record: (b, m) => `const box: any = { b: ${b} }; box.b.${m} = () => 0;`,
+  list: (b, m) => `const [A]: any = [${b}]; A.${m} = () => 0;`,
+  destructured: (b, m) => `const { ${b}: A }: any = globalThis; A.${m} = () => 0;`,
+  global: (b, m) => `const A: any = (globalThis as any).${b}; A.${m} = () => 0;`,
+  chosen: (b, m) => `const A: any = [].length > 0 ? null : ${b}; A.${m} = () => 0;`,
+};
+for (const [c, [builtin, member, body]] of Object.entries(CALLED)) {
+  for (const [h, held] of Object.entries(HELD)) {
+    test(`what a proved body calls, replaced through a held built-in: ${c} ${h}`, { timeout: 600_000 }, async (t) => {
+      const s = setup(t, { files: { "package.json": '{"type":"commonjs"}', "src/f.ts": `import './w.js';\n${body}\n`, "src/w.ts": `${held(builtin, member)}\nexport {};\n` },
+        targets: [{ file: "src/f.ts", symbol: "g", ensures: [] }] });
+      const { output } = await run({ ...s.options, runner: standIn() });
+      assert.notEqual(output.targets[0]!.status, "PROVED", JSON.stringify(output));
+    });
+  }
+}

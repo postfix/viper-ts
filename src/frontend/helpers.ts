@@ -50,6 +50,27 @@ function isHelper(statement: Node, file: SourceFile): boolean {
   return found;
 }
 
+// Whether the value is handed to `__metadata` as a design type, also in a list or as a branch of `?:`, which the
+// compiler writes. Who receives it there the text does not say: the helper, another function under its name, or
+// what `Reflect.metadata` is.
+export function handedAsDesignType(value: Node): boolean {
+  let at = value;
+  for (;;) {
+    const up = at.parent as unknown as {
+      kind: SyntaxKind; condition?: Node; expression?: Node; arguments?: readonly Node[]; operatorToken?: { kind: SyntaxKind }; right?: Node;
+    };
+    if (up.kind === SyntaxKind.ParenthesizedExpression || up.kind === SyntaxKind.ArrayLiteralExpression
+      || (up.kind === SyntaxKind.ConditionalExpression && up.condition !== at)) { at = at.parent; continue; }
+    if (up.kind !== SyntaxKind.CallExpression || !up.arguments!.includes(at)) return false;
+    // Also `(0, tslib_1.__metadata)(…)`.
+    let callee = up.expression as unknown as { kind: SyntaxKind; expression?: unknown; right?: unknown; name?: { text: string }; text?: string };
+    while (callee.kind === SyntaxKind.ParenthesizedExpression || callee.kind === SyntaxKind.BinaryExpression) {
+      callee = (callee.expression ?? callee.right) as typeof callee;
+    }
+    return (callee.name?.text ?? callee.text) === "__metadata";
+  }
+}
+
 // The helpers that a call by their name surely reaches. Their names are declared at the start of the file, before
 // anything has run that could put something else under one, and stand nowhere else in it but as what is called:
 // nothing writes, declares again or shadows them. `nodes` are all nodes of the file.
