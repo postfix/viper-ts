@@ -45,7 +45,7 @@
         "type": "object",
         "properties": {
           "reasonCode": {
-            "enum": [null, "UNSUPPORTED_COMPILER_OPTIONS", "UNSUPPORTED_SYNTAX", "UNSUPPORTED_TYPE", "MISSING_RETURN", "INVALID_CONTRACT", "INVALID_WITNESS_FILE", "TARGET_NOT_FOUND", "VACUOUS_CONTRACT", "PATH_NOT_ALLOWED", "RUNTIME_ERROR", "POSTCONDITION_VIOLATED", "EFFECT_VIOLATED", "CONTRACT_NOT_WELL_DEFINED", "OBLIGATION_REJECTED", "TIMEOUT", "OUT_OF_MEMORY", "PRECONDITION_INHABITATION_UNKNOWN", "SOLVER_UNKNOWN", "RUNNER_FAILED", "RESULT_INCONSISTENT", "CONFINEMENT_FAILED", "MISSING_INVARIANT", "UNSUPPORTED_CALL", "INVALID_CALLEE", "CALLEE_FAILED", "CALLEE_NOT_PROVED", "CALLEE_INCONCLUSIVE", "INVARIANT_FALSE", "CALL_PRECONDITION_FALSE", "INDEX_NOT_IN_BOUNDS"]
+            "enum": [null, "UNSUPPORTED_COMPILER_OPTIONS", "UNSUPPORTED_SYNTAX", "BUILTIN_MAY_CHANGE", "CALL_MAY_BE_EARLY", "UNSUPPORTED_TYPE", "MISSING_RETURN", "INVALID_CONTRACT", "INVALID_WITNESS_FILE", "TARGET_NOT_FOUND", "VACUOUS_CONTRACT", "PATH_NOT_ALLOWED", "RUNTIME_ERROR", "POSTCONDITION_VIOLATED", "EFFECT_VIOLATED", "CONTRACT_NOT_WELL_DEFINED", "OBLIGATION_REJECTED", "TIMEOUT", "OUT_OF_MEMORY", "PRECONDITION_INHABITATION_UNKNOWN", "SOLVER_UNKNOWN", "RUNNER_FAILED", "RESULT_INCONSISTENT", "CONFINEMENT_FAILED", "MISSING_INVARIANT", "UNSUPPORTED_CALL", "INVALID_CALLEE", "CALLEE_FAILED", "CALLEE_NOT_PROVED", "CALLEE_INCONCLUSIVE", "INVARIANT_FALSE", "CALL_PRECONDITION_FALSE", "INDEX_NOT_IN_BOUNDS"]
           },
           "targets": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/targetEnded" } }
         }
@@ -78,7 +78,7 @@
         { "type": "object", "properties": { "status": { "const": "VIOLATION" }, "reasonCode": { "enum": ["RUNTIME_ERROR", "POSTCONDITION_VIOLATED", "EFFECT_VIOLATED"] } } },
         { "type": "object", "properties": { "status": { "const": "NOT_PROVED" }, "reasonCode": { "enum": ["CONTRACT_NOT_WELL_DEFINED", "OBLIGATION_REJECTED", "CALLEE_NOT_PROVED", "INVARIANT_FALSE", "CALL_PRECONDITION_FALSE", "INDEX_NOT_IN_BOUNDS"] } } },
         { "type": "object", "properties": { "status": { "const": "INCONCLUSIVE" }, "reasonCode": { "enum": ["TIMEOUT", "OUT_OF_MEMORY", "PRECONDITION_INHABITATION_UNKNOWN", "CALLEE_INCONCLUSIVE", "SOLVER_UNKNOWN"] } } },
-        { "type": "object", "properties": { "status": { "const": "UNSUPPORTED" }, "reasonCode": { "enum": ["UNSUPPORTED_PLATFORM", "UNSUPPORTED_COMPILER_VERSION", "UNSUPPORTED_COMPILER_OPTIONS", "UNSUPPORTED_SYNTAX", "UNSUPPORTED_TYPE", "MISSING_RETURN", "UNSUPPORTED_CALL"] } } },
+        { "type": "object", "properties": { "status": { "const": "UNSUPPORTED" }, "reasonCode": { "enum": ["UNSUPPORTED_PLATFORM", "UNSUPPORTED_COMPILER_VERSION", "UNSUPPORTED_COMPILER_OPTIONS", "UNSUPPORTED_SYNTAX", "UNSUPPORTED_TYPE", "MISSING_RETURN", "UNSUPPORTED_CALL", "BUILTIN_MAY_CHANGE", "CALL_MAY_BE_EARLY"] } } },
         { "type": "object", "properties": { "status": { "const": "INPUT_ERROR" }, "reasonCode": { "enum": ["INVALID_ARGUMENTS", "INVALID_PROJECT", "INVALID_CONTRACT", "INVALID_WITNESS_FILE", "TARGET_NOT_FOUND", "TYPE_ERROR", "VACUOUS_CONTRACT", "PATH_NOT_ALLOWED", "SOURCE_CHANGED", "INPUT_TOO_LARGE", "OUTPUT_EXISTS", "MISSING_INVARIANT", "INVALID_CALLEE"] } } },
         { "type": "object", "properties": { "status": { "const": "TOOL_ERROR" }, "reasonCode": { "enum": ["INVALID_HOST_CONFIG", "INVALID_LOCK_FILE", "TOOL_MISSING", "TOOL_HASH_MISMATCH", "COMPILER_FAILED", "INTERNAL_ERROR", "RUNNER_FAILED", "RESULT_INCONSISTENT", "EVIDENCE_WRITE_FAILED", "CONFINEMENT_FAILED", "CALLEE_FAILED"] } } }
       ]
@@ -262,6 +262,51 @@
         },
         "invariants": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/invariant" } },
         "callees": { "type": "array", "minItems": 1, "maxItems": 99, "items": { "$ref": "#/definitions/callee" } },
+        "computedReads": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["places"],
+          "properties": {
+            "places": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/text" } }
+          }
+        },
+        "takenBuiltins": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "place"],
+            "properties": { "name": { "$ref": "#/definitions/text" }, "place": { "$ref": "#/definitions/text" } }
+          }
+        },
+        "handedBuiltins": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "place"],
+            "properties": { "name": { "$ref": "#/definitions/text" }, "place": { "$ref": "#/definitions/text" } }
+          }
+        },
+        "packages": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "$ref": "#/definitions/text" }
+        },
+        "packagesUnread": { "const": true },
+        "searchedFiles": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["path", "sha256"],
+            "properties": { "path": { "$ref": "#/definitions/path" }, "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" } }
+          }
+        },
         "permissionPolicy": {
           "type": "object",
           "additionalProperties": false,
@@ -704,6 +749,56 @@
         "nonVacuity": { "$ref": "#/definitions/nonVacuity" },
         "replay": { "$ref": "#/definitions/replay" },
         "trace": { "$ref": "#/definitions/trace" },
+        "candidateInputs": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["execution", "inputs"],
+          "properties": {
+            "execution": { "const": "not_run" },
+            "inputs": { "type": "array", "maxItems": 4, "items": { "$ref": "#/definitions/witness" } },
+            "unavailable": { "enum": ["NOT_SEARCHED", "NO_COUNTEREXAMPLE", "VALUE_NOT_READ", "PRECONDITION_NOT_MET", "NOT_CHECKED", "TOO_LARGE"] }
+          }
+        },
+        "caveats": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["code", "span"],
+            "properties": {
+              "code": { "enum": ["MAY_NOT_END", "PROVES_FALSE", "PROVES_FALSE_UNCHECKED", "CLAUSE_ALWAYS_TRUE", "CLAUSE_UNCHECKED", "COMPUTED_READS_ASSUMED", "BUILTIN_TAKEN_ASSUMED", "BUILTIN_HANDED_ASSUMED"] },
+              "entries": { "type": "array", "minItems": 1, "maxItems": 17, "items": { "$ref": "#/definitions/text" } },
+              "places": { "type": "integer", "minimum": 1 },
+              "clauseId": { "$ref": "#/definitions/text" },
+              "callee": { "$ref": "#/definitions/offset" },
+              "span": { "$ref": "#/definitions/sourcePosition" }
+            }
+          }
+        },
+        "clauseAnswers": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["clauseId", "answer"],
+            "properties": {
+              "clauseId": { "$ref": "#/definitions/text" },
+              "answer": { "enum": ["empty", "meaningful", "unknown"] },
+              "witness": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["input", "result"],
+                "properties": {
+                  "input": { "$ref": "#/definitions/witness" },
+                  "result": { "$ref": "#/definitions/value" },
+                  "final": { "type": "array", "items": { "type": "object" } }
+                }
+              }
+            }
+          }
+        },
         "absent": { "$ref": "#/definitions/absent" }
       },
       "dependencies": {

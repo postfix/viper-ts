@@ -95,7 +95,10 @@ function standIn(decide: (program: string, input: RunnerInput) => { outcome?: Ou
     // Silicon does not report a header of a callee, a method without a body.
     const members = [...program.matchAll(/^(?:method|function) (\w+)/gm)].map((found) => found[1]!).filter((name) => !/^m\d+_/.test(name));
     const precondition = program.includes("assert false");
-    const given = decide(program, input);
+    // The probes that follow a proof are refused: tests/unit/caveats.test.ts has the other answers.
+    const probes = members.filter((name) => name.startsWith("p_")).map((member): RunnerError => (
+      { kind: "postcondition.violated", reason: "assertion.false", member, message: "", start: null, end: null }));
+    const given = probes.length > 0 ? { errors: probes } : decide(program, input);
     const errors = given.errors ?? (precondition && given.outcome === undefined
       ? [{ kind: "assert.failed", reason: "assertion.false", member: members.at(-1)!, start: null, end: null, message: "" }]
       : []);
@@ -945,6 +948,7 @@ test("a PROVED bundle that its own files contradict is refused", LIMIT, async (t
   const clauses = /the clauses of targets\/0 are not those of contracts\.json/;
   await assert.rejects(forge((target) => {
     target.claim.postconditions.pop();
+    target.clauseAnswers.pop();
     target.obligations = target.obligations.filter((one: { clauseId?: string }) => one.clauseId !== "ensures[1]");
   }), clauses, "a postcondition left out");
   await assert.rejects(forge((target) => {
@@ -1663,7 +1667,7 @@ test("the bundle lists every compiler and prover that the run started, with no p
     ["null compiler", "0 runner"]);
   const [compiler] = runs;
   assert.deepEqual([compiler.program, compiler.arguments[0], compiler.environment.VIPER_TS_COMPILER], ["<compiler>", "--api", "<compiler>"]);
-  const proof = runs.at(-1);
+  const proof = runs.findLast((one: { tool: string }) => one.tool === "runner");
   assert.equal(proof.inputSha256, h(bundle!.files.get("targets/0/program.vpr")!.toString()));
   assert.doesNotMatch(text, new RegExp(`${s.at("")}|${installedPrograms().typescriptPlatform}`));
   // An input that no candidate gives is searched for by a proof of its own, with its own program.
@@ -2228,8 +2232,8 @@ test("a target that uses Math, and its caller, list intrinsic.math and have the 
   assert.deepEqual(assumed, [1, 1, 1, 0]);
   assert.equal(targets[0]!.claim!.assumptions.find(({ id }) => id === "intrinsic.math")!.text,
     "`Math` and the functions that the target takes from it are those of ECMAScript whenever the target runs. If other code replaces one of them, the proof does not hold. "
-    + "The TypeScript source files that the compiler loads for the project, without those in `node_modules`, were searched for uses of `Math` and of the global object by name or by type. "
-    + "Not searched: JavaScript files, packages, files that the compiler does not load, code made from text (`eval`, `Function`), values of type `any` or `unknown`, "
+    + "The TypeScript and JavaScript source files that the compiler loads for the project, and every other such file of the project folder, without those in `node_modules`, were searched for uses of `Math` and of the global object by name or by type. "
+    + "Not searched: packages, values of type `any` or `unknown`, "
     + "the global object where its type does not say so, such as `this` in a function or the target of an event, and the program that loads the project.");
   assert.deepEqual(targets.map(({ claim }) => /semantics\/math\.vpr/.test(claim!.assumptions.find(({ id }) => id === "trusted-tools")!.text)),
     [true, true, true, false]);
@@ -2246,7 +2250,7 @@ test("a change of Math anywhere in the project refuses the targets that use Math
   const files = { "src/math.ts": MATH_SOURCE, "src/other.ts": "Math.abs = (x: number) => x;\n" };
   const s = setup(t, { files, targets: MATH_TARGETS });
   const { receipt } = await run(s.options);
-  const refused = ["UNSUPPORTED_SYNTAX", "Math may be changed at src/other.ts:1"];
+  const refused = ["BUILTIN_MAY_CHANGE", "Math may be changed at src/other.ts:1"];
   assert.deepEqual(receipt!.targets.map(({ reasonCode, diagnostics }) => (reasonCode === null ? null : [reasonCode, diagnostics[0]!.message])),
     [refused, refused, refused, null]);
 });
@@ -2722,7 +2726,8 @@ test("a work folder that cannot be removed is named, and the result stays", LIMI
       workDir,
       runner: async (input) => {
         kept = join(input.workDir, "kept");
-        mkdirSync(kept);
+        // The probes start the runner once more, which finds the folder there.
+        mkdirSync(kept, { recursive: true });
         writeFileSync(join(kept, "file"), "");
         chmodSync(kept, 0o555);
         return runner(input);

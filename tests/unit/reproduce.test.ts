@@ -41,7 +41,10 @@ function standIn(decide: (program: string) => { outcome?: Outcome; errors?: Runn
   return async (input: RunnerInput): Promise<RunnerRun> => {
     const program = stripNodes(readFileSync(input.programPath, "utf8"));
     const members = [...program.matchAll(/^(?:method|function) (\w+)/gm)].map((found) => found[1]!);
-    const given = decide(program);
+    // The probes that follow a proof are refused: tests/unit/caveats.test.ts has the other answers.
+    const probes = members.filter((name) => name.startsWith("p_")).map((member): RunnerError => (
+      { kind: "postcondition.violated", reason: "assertion.false", member, message: "", start: null, end: null }));
+    const given = probes.length > 0 ? { errors: probes } : decide(program);
     const errors = given.errors ?? (program.includes("assert false") && given.outcome === undefined
       ? [{ kind: "assert.failed", reason: "assertion.false", member: members.at(-1)!, start: null, end: null, message: "" }]
       : []);
@@ -920,6 +923,22 @@ const BUNDLE = {
   status: "TOOL_ERROR", reasonCode: "CORRUPT_EVIDENCE", result: "mismatch", differences: [{ target: null, item: "bundle" }],
 };
 
+test("reproduce says that another build made the bundle, and judges nothing", { timeout: 600_000 }, async () => {
+  const { out, repeat } = await proved();
+  const receipt = JSON.parse(readFileSync(join(out, "receipt.json"), "utf8"));
+  receipt.toolchain.codeDigest = "0".repeat(64);
+  writeFileSync(join(out, "receipt.json"), JSON.stringify(receipt));
+  resave(out, "toolchain.json", JSON.stringify({ schemaVersion: 2, ...receipt.toolchain }));
+  const { output, exitCode } = await reproduce(repeat);
+  assert.equal(exitCode, 3);
+  assert.deepEqual(output, {
+    result: "undecided", differences: [{ target: null, item: "toolchain" }],
+    message: "the bundle was made by another build of Viper-TS, whose checks differ from those of this one: nothing was repeated, " +
+      "so its results are neither confirmed nor refuted here. Repeat it with the build that made it, or verify the source again.",
+  });
+  assert.equal(loadSchema("command-output")(output), null);
+});
+
 test("a bundle whose file was changed is a tool error for corrupt evidence, with exit code 3", { timeout: 600_000 }, async () => {
   const { out, repeat } = await proved();
   writeFileSync(join(out, "contracts.json"), "{}");
@@ -1453,7 +1472,9 @@ async function storedBundles(folder: string) {
     const bundle = fileURLToPath(new URL(`fixtures/${folder}/${name}`, import.meta.url));
     await readBundle(bundle);
     const { output, exitCode } = await reproduce({ ...options, bundle });
-    assert.deepEqual([output, exitCode], [{ result: "undecided", differences: [item(null, "toolchain")] }, 3], name);
+    const { message, ...found } = output as { message?: string };
+    assert.deepEqual([found, exitCode], [{ result: "undecided", differences: [item(null, "toolchain")] }, 3], name);
+    assert.match(String(message), /^the bundle was made (by another build of Viper-TS|with other tools)/, name);
   }
 }
 
@@ -2539,7 +2560,11 @@ test("a bundle of a build with other code is a toolchain difference, in both dir
   };
   const { lockPath, host, workDir, configPath } = options;
   const repeat = { lockPath, host, workDir, configPath: configPath!, openCapabilities: ALL_CAPABILITIES, runner: standIn() };
-  const toolchain = { result: "undecided", differences: [item(null, "toolchain")] };
+  const toolchain = {
+    result: "undecided", differences: [item(null, "toolchain")],
+    message: "the bundle was made by another build of Viper-TS, whose checks differ from those of this one: nothing was repeated, " +
+      "so its results are neither confirmed nor refuted here. Repeat it with the build that made it, or verify the source again.",
+  };
   const builds = [{ verify, reproduce }, other];
   for (const [i, build] of builds.entries()) {
     const bundle = at(`out/${i}`);

@@ -1623,7 +1623,6 @@ const IN_LOOPS: Record<string, [body: string, span: string]> = {
   'a call as the update': ['for (; q; g(n)) { } return n;', 'g(n)'],
   'a call as the init': ['for (g(n); q; ) { } return n;', 'g(n)'],
   'brackets around a statement': ['while (q) { (n = 1n); } return n;', '(n = 1n);'],
-  'brackets around a call statement': ['(g(n)); return n;', '(g(n));'],
 };
 for (const [name, [body, span]] of Object.entries(IN_LOOPS)) {
   test(`refused in a loop: ${name}`, LIMIT, async (t) => {

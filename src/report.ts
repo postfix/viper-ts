@@ -2,11 +2,12 @@
 import { randomUUID } from "node:crypto";
 import { linkSync, rmSync, writeFileSync } from "node:fs";
 import { realpath, stat } from "node:fs/promises";
+import { homedir } from "node:os";
 import { basename, dirname, join, sep } from "node:path";
 import { BundleError, readBundle } from "./evidence/bundle.ts";
 import { redacted } from "./evidence/redacted.ts";
 import { onInterrupt, type HostEnvironment } from "./process.ts";
-import { escaped, shortened, TERMINAL } from "./terminal.ts";
+import { escaped, shortened, TERMINAL, withoutHome } from "./terminal.ts";
 import { checkPlatform, installedPrograms, loadLockFile, requireTools, ToolError, typescriptDigest, type LockFile, type ToolState } from "./toolchain.ts";
 
 export interface ReportOptions {
@@ -58,7 +59,16 @@ async function checkTypeScript(lock: LockFile): Promise<ToolState> {
   }
 }
 
+// A message can name the file that was asked for.
 export async function report(options: ReportOptions): Promise<Written> {
+  const { output, exitCode } = await written(options);
+  return {
+    output: output.status === "WRITTEN" ? output : { ...output, message: withoutHome(output.message, options.host.HOME || homedir()) },
+    exitCode,
+  };
+}
+
+async function written(options: ReportOptions): Promise<Written> {
   try {
     checkPlatform();
     const lock = loadLockFile(options.lockPath);

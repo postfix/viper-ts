@@ -310,6 +310,16 @@ async function compareTarget(
       ? old("precondition-log.txt") === undefined || read<Result>(first)?.outcome !== "verification_failure"
       : !bothHave("precondition-log.txt") || !bothHave("precondition-result.json"));
   }
+  // The probes, which follow a proof. One without an answer ran out on the computer that has it, so it is a
+  // limit of that computer; the files of its run then differ too.
+  const marks = [a, b].flatMap(({ caveats = [] }) => caveats);
+  const unanswered = !isDeepStrictEqual(a.caveats, b.caveats) && marks.some(({ code }) => code.endsWith("_UNCHECKED"));
+  differ("resource_limit", unanswered);
+  if (a.status === "PROVED" && b.status === "PROVED" && !unanswered) {
+    differ("program", !same(old("probe.vpr"), now("probe.vpr")));
+    differ("receipt", !isDeepStrictEqual(a.caveats, b.caveats) || !isDeepStrictEqual(a.clauseAnswers, b.clauseAnswers) || !bothHave("probe-log.txt") ||
+      (!marks.some(({ code }) => code.endsWith("_UNCHECKED")) && result("probe-result.json")));
+  }
   return order(found);
 }
 
@@ -582,7 +592,12 @@ export async function reproduce(options: ReproduceOptions): Promise<Reproduced> 
   const { absoluteBase } = links;
   if (absoluteBase === undefined || resolve(absoluteBase) !== absoluteBase) return only("bundle");
   const { containerEngine: _, ...then } = receipt.toolchain;
-  if (!isDeepStrictEqual(then, installed)) return only("toolchain");
+  if (!isDeepStrictEqual(then, installed)) {
+    const made = then.codeDigest !== installed.codeDigest ? "by another build of Viper-TS, whose checks differ from those of this one"
+      : "with other tools than this computer has";
+    return ended([{ target: null, item: "toolchain" }], `the bundle was made ${made}: nothing was repeated, so its results are ` +
+      "neither confirmed nor refuted here. Repeat it with the build that made it, or verify the source again.");
+  }
 
   let work: string | undefined;
   try {
@@ -625,6 +640,7 @@ export async function reproduce(options: ReproduceOptions): Promise<Reproduced> 
         unreadFiles: links.unreadFiles,
         unreadFolders: links.unreadFolders,
         ...(links.outside && { outside: links.outside }),
+        ...(links.unsearchedLink !== undefined && { unsearchedLink: links.unsearchedLink }),
         ...(receipt.inputs.externalRoots && { externalRoots: receipt.inputs.externalRoots }),
         absoluteBase,
         missed: (paths) => { for (const path of paths) missed.push(path); },

@@ -2101,7 +2101,7 @@
         },
         {
           "file": "tests/backend/runner.test.ts",
-          "test": "a runner that reaches the process limit is stopped and gives timeout"
+          "test": "a runner that reaches the process limit is stopped and gives timeout for success"
         },
         {
           "file": "tests/backend/runner.test.ts",
@@ -2117,7 +2117,7 @@
         },
         {
           "file": "tests/backend/runner.test.ts",
-          "test": "after exit code 3 a complete result counts and a partial one does not"
+          "test": "after exit code 3 a complete result counts and a partial one is out_of_memory"
         },
         {
           "file": "tests/backend/runner.test.ts",

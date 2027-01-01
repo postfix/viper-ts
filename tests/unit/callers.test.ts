@@ -41,9 +41,12 @@ function standIn(decide: (member: string) => Answer | undefined = () => undefine
     // Silicon does not check a method without a body, which is the header of a callee, `m<number>_<name>`.
     const members = [...program.matchAll(/^(?:method|function) (\w+)/gm)].map((found) => found[1]!).filter((name) => !/^m\d/.test(name));
     const precondition = program.includes("assert false");
-    const answer = members.map(decide).find((one) => one !== undefined);
+    // The probes that follow a proof are refused: tests/unit/caveats.test.ts has the other answers.
+    const probes = members.filter((name) => name.startsWith("p_")).map((member): RunnerError => (
+      { kind: "postcondition.violated", reason: "assertion.false", member, message: "", start: null, end: null }));
+    const answer = probes.length > 0 ? undefined : members.map(decide).find((one) => one !== undefined);
     const given = answer === "gave_up" ? "verification_failure" : answer;
-    const errors: RunnerError[] = precondition && given === undefined
+    const errors: RunnerError[] = probes.length > 0 ? probes : precondition && given === undefined
       ? [{ kind: "assert.failed", reason: "assertion.false", member: members.at(-1)!, start: null, end: null, message: "" }]
       : given === "verification_failure" && !precondition ? refused(program, members.at(-1)!).map((error) =>
         (answer === "gave_up" ? { ...error, reasonUnknown: "(incomplete (theory arithmetic))" } : error)) : [];

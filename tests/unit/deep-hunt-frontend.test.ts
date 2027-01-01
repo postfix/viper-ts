@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { DIRECT } from '../../src/confine.ts';
 import { checkClauses, parseClauses, type TargetContract } from '../../src/frontend/contracts.ts';
-import { crashesCompiler, hidingDirectiveInSource } from '../../src/frontend/precheck.ts';
+import { crashesCompiler } from '../../src/frontend/precheck.ts';
 import { openProject } from '../../src/frontend/project.ts';
 import { SnapshotError, SourceSnapshot } from '../../src/frontend/snapshot.ts';
 import { checkFunction, type Extensions, type Parameter } from '../../src/frontend/subset.ts';
@@ -286,8 +286,8 @@ test('c3-p2-01: string literal containing @ts-ignore in target file is accepted'
   const res = await checked(t, source);
   assert.deepEqual(res.rejections, []);
   // Real comments are still rejected
-  assert.ok(hidingDirectiveInSource('// @ts-ignore\nexport const x = 1;'));
-  assert.equal(hidingDirectiveInSource('const s = `${x} // @ts-ignore`;'), undefined);
+  const real = await checked(t, '// @ts-ignore\nexport function f(): bigint { return 1n; }\n');
+  assert.match(real.rejections.map(({ message }) => message).join(), /hides type errors with @ts-ignore/);
 });
 
 // 16. src-frontend-c2-p1-01: verify TS 7.1.2 outDir without rootDir (noEmit: true) matches outputOf
@@ -406,15 +406,22 @@ test('c2-p1-02: crashesCompiler does not mistake regex digits for numeric litera
   assert.equal(crashesCompiler('f() / 1e20'), true);
 });
 
-// 22. src-frontend-c2-p1-03: readsConstructor ignores plain 'constructor' string literals
-test('c2-p1-03: plain "constructor" string literal does not block Number/Object analysis', LIMIT, async (t) => {
-  const okProj = await project(t,
+// 22. src-frontend-c2-p1-03. A known loss: a stored 'constructor' text is refused, as it can become a key in code
+// that nothing here follows.
+test('c2-p1-03: a stored "constructor" text refuses Number/Object analysis', LIMIT, async (t) => {
+  const stored = await project(t,
     `export function f(x: number): boolean { return Number.isNaN(x); }\n`,
-    { 'src/other.ts': `export const label = 'constructor';\nexport const tpl = \`constructor\`;\n` },
+    { 'src/other.ts': `export const label = 'constructor';\n` },
   );
-  const okTarget = await okProj.target('src/main.ts', 'f');
-  assert.equal(await okProj.analyze(() => okTarget.changeOf('Number')), undefined);
-  assert.equal(await okProj.analyze(() => okTarget.changeOf('Object')), undefined);
+  const storedTarget = await stored.target('src/main.ts', 'f');
+  assert.deepEqual(await stored.analyze(() => storedTarget.changeOf('Number')), { file: 'src/other.ts', line: 1 });
+  const compared = await project(t,
+    `export function f(x: number): boolean { return Number.isNaN(x); }\n`,
+    { 'src/other.ts': `export const is = (name: string) => name === 'constructor';\n` },
+  );
+  const comparedTarget = await compared.target('src/main.ts', 'f');
+  assert.equal(await compared.analyze(() => comparedTarget.changeOf('Number')), undefined);
+  assert.equal(await compared.analyze(() => comparedTarget.changeOf('Object')), undefined);
 
   // Property key access x['constructor'] is still rejected
   const badProj = await project(t,

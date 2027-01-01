@@ -1,6 +1,6 @@
 // TypeScript 7.1.2 crashes in getSourceFile when the text up to the end of a number literal has fewer bytes
 // than String(value) has characters (M2 design "A crash of the compiler").
-import { SyntaxKind } from "typescript/ast";
+import { SyntaxKind, type Node, type SourceFile } from "typescript/ast";
 import { createScanner } from "typescript/ast/scanner";
 
 // The longest String(value) that was seen. Text behind this many characters cannot be too short for a number.
@@ -54,46 +54,44 @@ export function crashesCompiler(text: string): boolean {
   }
 }
 
+// The nodes whose text can look like a comment and is none.
+const LITERALS = new Set([
+  SyntaxKind.StringLiteral, SyntaxKind.NoSubstitutionTemplateLiteral, SyntaxKind.TemplateHead, SyntaxKind.TemplateMiddle,
+  SyntaxKind.TemplateTail, SyntaxKind.RegularExpressionLiteral, SyntaxKind.JsxText,
+]);
+
 /**
- * Finds the first `@ts-ignore`, `@ts-expect-error`, or `@ts-nocheck` directive in a comment of `text`,
- * ignoring string literals, template literals, and regular-expression literals.
+ * Finds the first `@ts-ignore`, `@ts-expect-error`, or `@ts-nocheck` directive in a comment of the file. Where the
+ * literals stand is what the compiler parsed, so nothing here guesses whether a `/` divides or begins a regular
+ * expression: with the literals blanked, every `//` and `/*` of the text begins a comment.
  */
-export function hidingDirectiveInSource(text: string): { kind: string; text: string; start: number; end: number } | undefined {
+export function hidingDirectiveInSource(file: SourceFile): { kind: string; text: string; start: number; end: number } | undefined {
+  const { text } = file;
   if (!/@ts-(ignore|expect-error|nocheck)/i.test(text)) return undefined;
-  const scanner = createScanner(false, undefined, text);
-  let prev: SyntaxKind | undefined;
-  const templates: number[] = [];
-  for (;;) {
-    let token = scanner.scan();
-    if (token === SyntaxKind.EndOfFile) return undefined;
-    if (token === SyntaxKind.SingleLineCommentTrivia || token === SyntaxKind.MultiLineCommentTrivia) {
-      const comment = scanner.getTokenText();
-      const tokenStart = scanner.getTokenStart();
-      for (const hit of comment.matchAll(/@ts-(ignore|expect-error|nocheck)/gi)) {
-        let start = hit.index;
-        while (start > 0 && /[\s/*]/.test(comment[start - 1]!)) start -= 1;
-        if (start === 0 || /[\n\r\u2028\u2029]|\/[/*]/.test(comment.slice(start, hit.index))) {
-          return { kind: hit[1]!, text: hit[0], start: tokenStart + hit.index, end: tokenStart + hit.index + hit[0].length };
-        }
-      }
-      continue;
-    }
-    if (isTrivia(token)) continue;
-    if ((token === SyntaxKind.SlashToken || token === SyntaxKind.SlashEqualsToken) && (prev === undefined || !DIVIDE_AFTER.has(prev))) {
-      token = scanner.reScanSlashToken();
-    } else if (token === SyntaxKind.TemplateHead) {
-      templates.push(0);
-    } else if (token === SyntaxKind.OpenBraceToken && templates.length > 0) {
-      templates[templates.length - 1]! += 1;
-    } else if (token === SyntaxKind.CloseBraceToken && templates.length > 0) {
-      if (templates[templates.length - 1] === 0) {
-        templates.pop();
-        token = scanner.reScanTemplateToken(false);
-        if (token === SyntaxKind.TemplateMiddle) templates.push(0);
-      } else {
-        templates[templates.length - 1]! -= 1;
-      }
-    }
-    prev = token;
+  const literals: [number, number][] = [];
+  const todo: Node[] = [file];
+  for (let node = todo.pop(); node; node = todo.pop()) {
+    // Of the text of a JSX element, what looks like trivia in front of it is text.
+    if (LITERALS.has(node.kind)) literals.push([node.kind === SyntaxKind.JsxText ? node.pos : node.getStart(file), node.end]);
+    node.forEachChild((child) => { todo.push(child); });
   }
+  literals.sort((a, b) => a[0] - b[0]);
+  let code = "";
+  let done = 0;
+  for (const [start, end] of literals) {
+    if (start < done) continue;
+    code += text.slice(done, start) + "_".repeat(end - start);
+    done = end;
+  }
+  code += text.slice(done);
+  for (const { 0: comment, index } of code.matchAll(/\/\/[^\n\r\u2028\u2029]*|\/\*[\s\S]*?(?:\*\/|$)/g)) {
+    for (const hit of comment.matchAll(/@ts-(ignore|expect-error|nocheck)/gi)) {
+      let start = hit.index;
+      while (start > 0 && /[\s/*]/.test(comment[start - 1]!)) start -= 1;
+      if (start === 0 || /[\n\r\u2028\u2029]|\/[/*]/.test(comment.slice(start, hit.index))) {
+        return { kind: hit[1]!, text: hit[0], start: index + hit.index, end: index + hit.index + hit[0].length };
+      }
+    }
+  }
+  return undefined;
 }

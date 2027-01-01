@@ -1,11 +1,12 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
-  "title": "Output of check-env, verify, reproduce and report, and the error objects",
+  "title": "Output of check-env, verify, analyze, reproduce and report, and the error objects",
   "oneOf": [
     { "$ref": "#/definitions/report" },
     { "$ref": "#/definitions/notChecked" },
     { "$ref": "#/definitions/invalidArguments" },
     { "$ref": "#/definitions/verify" },
+    { "$ref": "#/definitions/analyze" },
     { "$ref": "#/definitions/reproduce" },
     { "$ref": "#/definitions/notRepeated" },
     { "$ref": "#/definitions/written" },
@@ -164,12 +165,60 @@
                   "required": ["message", "span"],
                   "properties": { "message": { "type": "string" }, "span": { "type": ["object", "null"] } }
                 }
+              },
+              "caveats": { "type": "array", "minItems": 1, "items": { "type": "object" } },
+              "assumed": { "type": "string", "minLength": 1 }
+            }
+          }
+        }
+      }
+    },
+    "analyze": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "reasonCode", "diagnostics", "targets"],
+      "properties": {
+        "status": { "$ref": "#/definitions/support" },
+        "reasonCode": { "type": ["string", "null"] },
+        "diagnostics": { "type": "array", "items": { "type": "object" } },
+        "targets": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["file", "symbol", "support", "reasonCode"],
+            "properties": {
+              "file": { "type": "string" },
+              "symbol": { "type": "string" },
+              "support": { "$ref": "#/definitions/support" },
+              "reasonCode": { "type": ["string", "null"] },
+              "diagnostics": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 101,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["message", "span"],
+                  "properties": { "message": { "type": "string" }, "span": { "type": ["object", "null"] } }
+                }
+              },
+              "blockedBy": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["file", "symbol"],
+                  "properties": { "file": { "type": "string" }, "symbol": { "type": "string" } }
+                }
               }
             }
           }
         }
       }
     },
+    "support": { "enum": ["SUPPORTED", "MISSING_INVARIANT", "UNSUPPORTED", "INPUT_ERROR", "TOOL_ERROR"] },
     "reproduce": {
       "type": "object",
       "additionalProperties": false,

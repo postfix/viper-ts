@@ -12,17 +12,17 @@ import {
   calleeRow, type CallAt,
 } from "./decision.ts";
 import {
-  assumptionsOf, PERMISSION_POLICY, closureOf, contractDigestOf, explainObligation, explainTarget, MAX_TRACE_STATE, obligationsFile, searchNote,
-  type Claim, type ClosureMember, type Diagnostic, type ReasonCode, type ReceiptTrace, type Replay, type SourcePosition,
-  type Status, type TargetResult, type ClaimConstant, type Value,
+  assumptionsOf, computedReadsOf, printedMark, takenText, handedText, MAX_CANDIDATES, PERMISSION_POLICY, closureOf, contractDigestOf, explainObligation, explainTarget, MAX_TRACE_STATE, obligationsFile, searchNote,
+  type Caveat, type Claim, type ClauseWitness, type ClosureMember, type Diagnostic, type ReasonCode, type ReceiptTrace, type Replay, type SourcePosition,
+  type Status, type TargetResult, type ClaimConstant, type Value, type CandidateInputs,
 } from "./evidence/receipt.ts";
 import { elementTypeOf, isArray, MAX_RECORD_PARAMETERS, numberText, stringText, type ArrayKind } from "./values.ts";
 import { elementTypesOf, madeInMethod } from "./lower/loops.ts";
 import { MAX_CONTENT_MARKS, MAX_FILE_MARKS, MAX_TOTAL_BYTES } from "./evidence/bundle.ts";
 import { fitBundle } from "./evidence/fit.ts";
 import type { ReplayRequest } from "./evidence/container.ts";
-import { replayTarget, type ReplayReport } from "./evidence/replay.ts";
-import { canonicalInput, fromFile, type Input, MAX_ELEMENTS } from "./evidence/input.ts";
+import { replayTarget, type ReplayReport, type Unsuggested } from "./evidence/replay.ts";
+import { canonicalInput, fromFile, inputText, toFile, type Input, MAX_ELEMENTS } from "./evidence/input.ts";
 import { traceTarget, type TraceReport } from "./evidence/trace.ts";
 import { checkWitnesses, findInput, readWitnesses, satisfiesInTurns } from "./evidence/witness.ts";
 import { emptyPreconditions, OutOfWork } from "./evaluate.ts";
@@ -39,18 +39,30 @@ import { structureOf } from "./json.ts";
 import type { Expression, FunctionIr, Statement } from "./lower/ir.ts";
 import { lowerFunction, rules as enabledRules, type Callee } from "./lower/lower.ts";
 import { indexTermsOf } from "./lower/quantifiers.ts";
-import { emitPrecondition, emitProgram, modelParameters, usesRecordSets, ProgramLimitError, type Program } from "./silver/emit.ts";
+import { clauseAnswers, loopCaveats, probeCaveats, type Probes } from "./probes.ts";
+import { clauseWitnesses } from "./meaning.ts";
+import { emitPrecondition, emitProbes, emitProgram, modelParameters, usesRecordSets, ProgramLimitError, type Program } from "./silver/emit.ts";
 import { MapBuilder } from "./silver/map.ts";
 import { resolvedClause, type ResolvedContract } from "./evidence/contract.ts";
 import { textProblem } from "./silver/text.ts";
+import { unendingLoops } from "./termination.ts";
+import { printStack } from "./terminal.ts";
 import { installedPrograms, type LockFile, type ReplayReason } from "./toolchain.ts";
 import type { CompilerStart } from "./confine.ts";
-import { bareTarget, homeOf, projectRootOf, receiptDiagnostics, type Container, type Gathered, type Tools, type VerifyOptions } from "./verify.ts";
+import { bareTarget, homeOf, projectRootOf, receiptDiagnostics, runWithoutHome, type Container, type Gathered, type Tools, type VerifyOptions } from "./verify.ts";
 
 // The design limit for contracts.json and the witness file.
 const MAX_INPUT_BYTES = 1 << 20;
 // M3 design "Limits of one target". The programs of all targets are kept in memory until the bundle is written.
 const MAX_RUN_PROGRAM_BYTES = 256 * 1024 * 1024;
+// The probe program of one target has its requires once for each clause. A longer one is not made, and each of
+// its probes is without an answer. The probe programs of a run have room of their own, so that they take none
+// from the proofs: a target that was proved before them is still proved.
+const MAX_PROBE_PROGRAM_BYTES = 4 * 1024 * 1024;
+const MAX_RUN_PROBE_BYTES = 32 * 1024 * 1024;
+// The values of the candidate inputs of one target together. They and the caveats take no room of the limits of
+// the receipt, so that no target is refused for them (evidence design "Limits"): the receipt file has that room.
+const MAX_CANDIDATE_TEXT = 16 * 1024;
 // What the targets have in receipt.json together, without the long values of their results. Design "What a run
 // writes and keeps" has the sum: receipt.json may have 185 MiB.
 const MAX_RUN_RECEIPT_BYTES = 80 * 1024 * 1024;
@@ -210,7 +222,7 @@ export async function analyse(
   const { files, targets, invocations } = gathered;
   // Of the targets that have finished, counted from the input alone: what a proof or replay gives decides about no
   // other target.
-  const held = { receipt: 0, marks: 0, programs: 0 };
+  const held = { receipt: 0, marks: 0, programs: 0, probes: 0 };
   const root = projectRootOf(options.projectFile);
   const contractBytes = readInput(options.contracts, root, "INVALID_CONTRACT");
   files.set("contracts.json", contractBytes);
@@ -324,7 +336,7 @@ interface Resolved { found?: ProjectTarget; refused?: ProjectError; calls: Call[
 // What the callers of a target need of it. `ir` is there when it was lowered, which depends on the input alone.
 // `math`: the target, or a function that it calls, uses `Math`. `reads`: it, or a function that it calls, reads
 // a module constant. `files`: those of the target and of what it calls.
-interface Judged { signature?: Omit<CalleeSignature, "target">; ir?: FunctionIr; claim?: Claim; digest?: string; math?: boolean; number?: boolean; object?: boolean; reads?: boolean; held?: boolean; files?: ReadonlySet<string> }
+interface Judged { signature?: Omit<CalleeSignature, "target">; ir?: FunctionIr; claim?: Claim; digest?: string; math?: boolean; number?: boolean; object?: boolean; reads?: boolean; held?: boolean; files?: ReadonlySet<string>; imported?: ReadonlySet<string>; readPlaces?: ReadonlySet<string> }
 
 // The capabilities whose gate is judged before everything that a loop or a call can bring.
 const LOOPS_AND_CALLS: readonly CapabilityId[] = ["control.loop", "call.closed"];
@@ -517,7 +529,7 @@ interface TargetRun {
   // Of contracts.json, where the clauses of the obligations are.
   contractDigest: string;
   // What the targets before this one have in receipt.json and in their programs. A target that is judged adds to it.
-  held: { receipt: number; marks: number; programs: number };
+  held: { receipt: number; marks: number; programs: number; probes: number };
   invocations: Invocations;
   // The targets after this one.
   later: number;
@@ -539,6 +551,13 @@ interface TargetRun {
 const TARGET_REASONS: ReasonCode[] = [
   "PATH_NOT_ALLOWED", "TARGET_NOT_FOUND", "UNSUPPORTED_SYNTAX", "UNSUPPORTED_COMPILER_OPTIONS",
 ];
+
+// byCallees, and for `analyze` the callees that are not ready: theirs is what stands in the way.
+function endedByCallees({ options, index, calls, targets }: TargetRun, target: TargetResult["target"]): TargetResult | undefined {
+  const ended = byCallees(target, calls, targets);
+  if (ended) options.blocked?.set(index, [...new Set(calls.flatMap((call) => (targets[call.index]!.status === "PROVED" ? [] : [call.index])))]);
+  return ended;
+}
 
 // A target that ends at a check before the Viper program is written.
 const rejected = (target: TargetResult["target"], reasonCode: ReasonCode, diagnostics: Diagnostic[]): TargetResult =>
@@ -861,7 +880,7 @@ async function checkTargetSource(run: TargetRun): Promise<Ended | Checked> {
   }
   // A result type that is not written and that only a refused callee would give: nothing else can be judged.
   if (check.returnType === null) {
-    const ended = byCallees(target, calls, run.targets);
+    const ended = endedByCallees(run, target);
     if (!ended) throw new TypeError("a function without a result type calls only PROVED functions");
     return { ended };
   }
@@ -917,7 +936,28 @@ async function checkTargetSource(run: TargetRun): Promise<Ended | Checked> {
       held = true;
       problem = await early(true);
     }
-    if (problem !== undefined) return { ended: rejected(target, "UNSUPPORTED_SYNTAX", [{ message: problem, span: null }]) };
+    if (problem !== undefined) return { ended: rejected(target, "CALL_MAY_BE_EARLY", [{ message: problem, span: null }]) };
+  }
+  // What the target takes from another file, or reads as a value of an export, is what require() of that file
+  // gives: another file of the project could replace it there.
+  const ownFile = node.getSourceFile().fileName;
+  const imported = new Set([
+    ...[...judged[index]!.files].filter((name) => name !== ownFile),
+    ...named_.flatMap((one) => ("problem" in one || one.declaration.file === file ? [] : [one.declaration.file])),
+    ...(ofCalls.some(({ rule }) => rule === "function-value") ? [ownFile] : []),
+    ...calls.flatMap((call) => [...judged[call.index]!.imported ?? []]),
+  ]);
+  // Where a searched file reads a property by a name that only the run knows.
+  const readPlaces = new Set<string>();
+  judged[index]!.readPlaces = readPlaces;
+  if (imported.size > 0) {
+    judged[index]!.imported = imported;
+    const change = await project.analyze(() => found.importWrite([...imported], readPlaces));
+    if (change) {
+      const message = change.blocked !== undefined ? `what is imported may be replaced, as ${change.blocked}`
+        : `${change.file}:${change.line} can replace what is imported`;
+      return { ended: rejected(target, "UNSUPPORTED_CALL", [{ message, span: null }]) };
+    }
   }
   if (held || used.includes("function-value")) judged[index]!.held = true;
   if (held && !used.includes("function-value")) {
@@ -930,9 +970,10 @@ async function checkTargetSource(run: TargetRun): Promise<Ended | Checked> {
   if (used.some((rule) => rule.startsWith("number-")) || calls.some((call) => judged[call.index]!.number)) judged[index]!.number = true;
   if (used.some((rule) => rule.startsWith("object-is-")) || calls.some((call) => judged[call.index]!.object)) judged[index]!.object = true;
   for (const [name, needed] of [["Math", judged[index]!.math], ["Number", judged[index]!.number], ["Object", judged[index]!.object]] as const) {
-    const change = needed ? await project.analyze(() => found.changeOf(name)) : undefined;
+    const change = needed ? await project.analyze(() => found.changeOf(name, readPlaces)) : undefined;
     if (change) {
-      return { ended: rejected(target, "UNSUPPORTED_SYNTAX", [{ message: `${name} may be changed at ${change.file}:${change.line}`, span: null }]) };
+      const where = change.blocked !== undefined ? `, as ${change.blocked}` : ` at ${change.file}:${change.line}`;
+      return { ended: rejected(target, "BUILTIN_MAY_CHANGE", [{ message: `${name} may be changed${where}`, span: null }]) };
     }
   }
   const problem = checkWitnesses(userInputs, check.parameters);
@@ -950,6 +991,10 @@ interface Lowered {
   // The programs as they are written and run, with node IDs in version 3, and their map.
   written: { program: string; precondition: string };
   map?: MapBuilder;
+  // Which probes follow a proof, and their program unless it is over a limit. None for an older receipt.
+  probes?: Probes & { program?: { text: string; members: string[] } };
+  // For each clause of ensures, what shows that it says something.
+  witnesses?: (ClauseWitness | undefined)[];
 }
 
 // The typed form, the two programs and the claim of a checked target, if the limits of the run have room for it.
@@ -990,8 +1035,22 @@ async function lowerTarget(run: TargetRun, { found, target, check, parsed, used,
     }),
   };
   const features = [...used, ...needs.capabilities].sort();
-  const member = (at: number): ClosureMember | undefined => (at === index ? { file, symbol, claim: { ...linked, features } }
+  const searches = {
+    builtins: !!(judged[index]!.math || judged[index]!.number || judged[index]!.object || judged[index]!.imported),
+    calls: !!judged[index]!.reads,
+  };
+  // A function value that nothing reads rests on no search: it lists its own file, which is all that it needs.
+  const searchedFiles = options.receiptVersion !== undefined ? []
+    : searches.builtins || searches.calls ? await project.analyze(() => found.searchedFiles(searches))
+    : judged[index]!.held ? [{ path: file, sha256: found.sourceSha256 }] : [];
+  const member = (at: number): ClosureMember | undefined => (at === index
+    ? { file, symbol, claim: { ...linked, features, ...(searchedFiles.length > 0 && { searchedFiles }) } }
     : { file: contracts[at]!.file, symbol: contracts[at]!.symbol, claim: judged[at]!.claim });
+  const reads = options.receiptVersion === undefined ? computedReadsOf(judged[index]!.readPlaces ?? new Set()) : {};
+  const assumptions = assumptionsOf(file, check.parameters, texts(contract.requires), claimEffects, closureOf(index, member), needs.capabilities.includes("scalar.string"),
+    needs.capabilities.includes("heap.array"), needs.capabilities.includes("heap.array.tagged"), reads);
+  const packages = options.receiptVersion === undefined && assumptions.some(({ id }) => id === "search.not-searched")
+    ? await project.analyze(() => found.packagesUsed()) : undefined;
   const claim: Claim = {
     kind: contract.ensures.length > 0 ? "functional" : "safety-only",
     // A target without a loop or a call keeps the profile of M3, and so its receipt is that of M3. One with a
@@ -1003,13 +1062,16 @@ async function lowerTarget(run: TargetRun, { found, target, check, parsed, used,
     ...(options.receiptVersion === undefined && {
       result: { type: check.returnType!, ...(check.returnNullable && { nullable: [...check.returnNullable] }) },
     }),
-    assumptions: assumptionsOf(file, check.parameters, texts(contract.requires), claimEffects, closureOf(index, member), needs.capabilities.includes("scalar.string"),
-      needs.capabilities.includes("heap.array"), needs.capabilities.includes("heap.array.tagged")),
+    assumptions,
     conditionalOn: "external-callers",
     preconditions: texts(contract.requires),
     postconditions: texts(contract.ensures),
     effects: claimEffects,
     ...linked,
+    ...(searchedFiles.length > 0 && { searchedFiles }),
+    ...reads,
+    ...(packages && packages.names.length > 0 && { packages: packages.names }),
+    ...(packages?.unread && { packagesUnread: true }),
     ...(options.receiptVersion !== 2 && { permissionPolicy: PERMISSION_POLICY }),
   };
   // Also when the target is over a limit below: its callers are judged by the input alone.
@@ -1044,6 +1106,9 @@ async function lowerTarget(run: TargetRun, { found, target, check, parsed, used,
   const traced = check.loops.length > 0 || ir.callees.length > 0
     ? [...ir.parameters, ...ir.locals, ...ir.callees.flatMap(({ fn }) => fn.parameters)] : undefined;
   const results = resultBytes(claim.inputDomain, check.returnType!, program.members, traced);
+  // Probed where the answer is not known without it: a function without a loop, also in its callees, returns.
+  const loops = closureOf(index, (at) => (at === index ? { file, symbol, claim: { ...linked, features } }
+    : { file: contracts[at]!.file, symbol: contracts[at]!.symbol, claim: judged[at]!.claim })).loops.length > 0;
   // Counted without what version 3 adds, so that no target is refused for it (evidence design "Limits").
   const { permissionPolicy: _, result: __, ...counted } = claim;
   const stated = receiptText({ target, claim: counted, obligations: unjudged });
@@ -1060,6 +1125,13 @@ async function lowerTarget(run: TargetRun, { found, target, check, parsed, used,
   held.receipt += size;
   held.marks += marks;
   held.programs += programs;
+  // Older receipts have no marks. The search is of the input alone, so it decides about no other target.
+  const witnesses = options.receiptVersion === undefined ? await clauseWitnesses(ir) : [];
+  const unanswered = options.receiptVersion === undefined ? ir.ensures.filter((_, i) => !witnesses[i]).map(({ id }) => id) : [];
+  const probes = loops || unanswered.length > 0 ? { clauses: unanswered, never: loops } : undefined;
+  const probeProgram = probes && probesWithin(ir, probes, Math.min(MAX_PROBE_PROGRAM_BYTES, MAX_RUN_PROBE_BYTES - held.probes));
+  held.probes += probeProgram?.text.length ?? 0;
+  const probed = probes && { ...probes, ...(probeProgram && { program: probeProgram }) };
 
   // The node IDs come last: every limit above counts the programs without them.
   const written = { program: program.text, precondition: precondition.text };
@@ -1081,12 +1153,22 @@ async function lowerTarget(run: TargetRun, { found, target, check, parsed, used,
     if (node === undefined) throw new TypeError(`the obligation ${obligation.id} is on a line without a node`);
     return { ...obligation, nodeId: node };
   });
-  return { ir, program, precondition, obligations: mapped, claim, written, map };
+  return { ir, program, precondition, obligations: mapped, claim, written, map, witnesses, ...(probed && { probes: probed }) };
+}
+
+// The probe program, or none when it is over a limit or cannot be written: a probe is then without an answer.
+function probesWithin(ir: FunctionIr, probes: Probes, maxBytes: number) {
+  try {
+    return emitProbes(ir, probes, maxBytes);
+  } catch (error) {
+    if (!(error instanceof ProgramLimitError)) printStack(error);
+    return undefined;
+  }
 }
 
 async function proveTarget(
   { options, project, tools, work, files, index, contract, userInputs, container, compiler, start, calls, targets, invocations }: TargetRun,
-  { found, target, check, used }: Checked, { ir, program, precondition, obligations, claim, written, map }: Lowered,
+  { found, target, check, used }: Checked, { ir, program, precondition, obligations, claim, written, map, probes, witnesses = [] }: Lowered,
 ): Promise<TargetResult> {
   const looped = check.loops.length > 0 || ir.callees.length > 0;
   const method = program.members.at(-1)!;
@@ -1097,12 +1179,12 @@ async function proveTarget(
   const runner = options.runner ?? runRunner;
   // Writes a program and runs it. The files of the run are evidence also when it gives nothing.
   const prove = async (name: string, resultName: string, logName: string,
-    { text, members, preconditionClauses, quantifiedPermissionSites }: Program) => {
+    { text, members, preconditionClauses, quantifiedPermissionSites }: Pick<Program, "text" | "members" | "preconditionClauses" | "quantifiedPermissionSites">) => {
     const programPath = join(folder, name);
     await writeFile(programPath, text);
     save(name, Buffer.from(text));
-    const run = await runner({ ...tools, programPath, workDir: work, timeoutMs: options.timeoutMs });
-    const tool = name === "program.vpr" ? "runner" : "precondition";
+    const run = runWithoutHome(await runner({ ...tools, programPath, workDir: work, timeoutMs: options.timeoutMs }), homeOf(options));
+    const tool = name === "program.vpr" ? "runner" : name === "probe.vpr" ? "probe" : "precondition";
     if (run.start) invocations.add(tool, { ...run.start, inputSha256: sha256(Buffer.from(text)) });
     save(logName, run.log);
     if (run.resultBytes !== null) save(resultName, run.resultBytes);
@@ -1154,11 +1236,18 @@ async function proveTarget(
     save("resolved-contract.json", recordBytes(resolvedContract(ir, claim, contract.file, contract.symbol)));
   }
   let trace: Facts["trace"];
+  // A rejected or undecided target says what failing inputs there are, or why there is none. None after a run
+  // on a container engine, which has run the inputs.
+  let candidateInputs: TargetResult["candidateInputs"] = options.receiptVersion === undefined
+    ? { execution: "not_run", inputs: [], unavailable: "NOT_SEARCHED" } : undefined;
+  const candidatesFor = (status: TargetResult["status"]) =>
+    ((status === "NOT_PROVED" || status === "INCONCLUSIVE") && candidateInputs ? { candidateInputs } : {});
   const ended = (decision: Decision): TargetResult => {
     save("obligations.json", obligationsFile(decision.obligations, options.receiptVersion));
     const { status, reasonCode, diagnostics } = decision;
     return {
       target, status, reasonCode, diagnostics, claim, obligations: decision.obligations, nonVacuity: search.nonVacuity,
+      ...candidatesFor(status),
       ...(trace && !("inconsistent" in trace) && { trace: receiptTrace(trace) }),
     };
   };
@@ -1205,6 +1294,8 @@ async function proveTarget(
     });
     replay = report.replay;
     falseAt = report.falseAt;
+    // Without a record no result of any run is known, so what Silicon suggested has shown nothing.
+    if (candidateInputs) candidateInputs = report.record ? undefined : candidatesOf(report.suggested ?? [], report.unsuggested);
     if (report.start) invocations.add("container", report.start);
     if (report.record) save("replay.json", recordBytes(report.record));
     if (report.problem !== undefined) {
@@ -1219,6 +1310,7 @@ async function proveTarget(
   if (decision.reasonCode === "POSTCONDITION_VIOLATED" && falseAt && replay.status === "violation_found") {
     problems.push({ message: falseAt, span: ir.ensures.find(({ id }) => id === replay.clauseId)!.span });
   }
+  const caveats = decision.status === "PROVED" ? await caveatsOf() : [];
   const { run } = main;
   return {
     ...ended(decision),
@@ -1237,7 +1329,43 @@ async function proveTarget(
         .replace(/^--tempDirectory=[\s\S]*/, "--tempDirectory=<temporary folder>")),
     },
     replay,
+    ...(caveats.length > 0 && { caveats }),
+    ...(decision.status === "PROVED" && options.receiptVersion === undefined && ir.ensures.length > 0 &&
+      { clauseAnswers: clauseAnswers(ir, witnesses, caveats) }),
   };
+
+  // The marks of a proof: its loops and those of its callees, then what the probes showed.
+  async function caveatsOf(): Promise<Caveat[]> {
+    if (options.receiptVersion !== undefined) return [];
+    const assumed: Caveat[] = claim.computedReads
+      ? [{ code: "COMPUTED_READS_ASSUMED", places: claim.computedReads.places.length, span: found.span }] : [];
+    if (claim.takenBuiltins) assumed.push({ code: "BUILTIN_TAKEN_ASSUMED", ...printedMark(claim.takenBuiltins, takenText), span: found.span });
+    if (claim.handedBuiltins) assumed.push({ code: "BUILTIN_HANDED_ASSUMED", ...printedMark(claim.handedBuiltins, handedText), span: found.span });
+    const marked = loopCaveats(
+      unendingLoops(ir),
+      ir.callees.map(({ target: of }) => targets[of]!.caveats ?? []),
+      // The first call of each callee.
+      ir.callees.map(({ target: of }) => calls.find((call) => call.index === of)!.span),
+    );
+    if (!probes) return [...marked, ...assumed];
+    const ran = probes.program && await prove("probe.vpr", "probe-result.json", "probe-log.txt", probes.program);
+    const own = probeCaveats(ir, probes, ran?.run, probes.program?.members ?? []);
+    return [...marked, ...own, ...assumed];
+  }
+}
+
+// The first inputs, as far as their values fit together.
+function candidatesOf(suggested: readonly Input[], why: Unsuggested = "NO_COUNTEREXAMPLE"): CandidateInputs {
+  const inputs: Input[] = [];
+  let room = MAX_CANDIDATE_TEXT;
+  for (const input of suggested) {
+    const size = inputText(input);
+    if (inputs.length === MAX_CANDIDATES || size > room) break;
+    inputs.push(input);
+    room -= size;
+  }
+  if (inputs.length > 0) return { execution: "not_run", inputs: inputs.map(toFile) };
+  return { execution: "not_run", inputs: [], unavailable: suggested.length > 0 ? "TOO_LARGE" : why };
 }
 
 // The steps of one target (M4 design "Order of a run"). `counted` says that what the run holds has its share of
@@ -1249,14 +1377,18 @@ async function verifyTarget(run: TargetRun): Promise<{ result: TargetResult; cou
   if ("ended" in checked) return uncounted(checked.ended);
   // A callee without a typed form, for which there is nothing to lower a call of.
   if (calls.some(({ index }) => judged[index]!.ir === undefined)) {
-    const ended = byCallees(checked.target, calls, targets);
+    const ended = endedByCallees(run, checked.target);
     if (!ended) throw new TypeError("a callee without a typed form is PROVED");
     return uncounted(ended);
   }
   const lowered = await lowerTarget(run, checked);
   if ("ended" in lowered) return uncounted(lowered.ended);
   // No proof rests on a function that is not proved in this run.
-  const ended = byCallees(checked.target, calls, targets);
+  const ended = endedByCallees(run, checked.target);
   if (ended) return { result: ended, counted: true };
+  // `analyze` starts no proof. The status stands for "ready" and is never written into a receipt.
+  if (run.options.blocked) {
+    return { result: { target: checked.target, status: "PROVED", reasonCode: null, diagnostics: [], obligations: [] }, counted: true };
+  }
   return { result: await proveTarget(run, checked, lowered), counted: true };
 }

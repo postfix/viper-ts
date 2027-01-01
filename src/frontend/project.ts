@@ -30,6 +30,10 @@ import { replacements, exportsValue } from "./replaced.ts";
 import { count, declaredNames, due, globalTypes, mathChangeIn, turn, type Intrinsic } from "./math.ts";
 import { createTree, procIsOwn, type Tree } from "../cgroup.ts";
 import { kernelPath, shortPath, SnapshotError, SourceSnapshot, unsaveablePath, type SavedSource } from "./snapshot.ts";
+import { moduleEscapes } from "./escapes.ts";
+import { foreignCode } from "./foreign.ts";
+import type { Accepted } from "./allowed.ts";
+import { liedParameters } from "./lies.ts";
 
 export type ProjectReasonCode =
   | "UNSUPPORTED_COMPILER_VERSION" | "UNSUPPORTED_COMPILER_OPTIONS" | "INVALID_PROJECT" | "TYPE_ERROR"
@@ -90,7 +94,7 @@ export interface ProjectTarget {
   // Whether a file of the program is a library file of the compiler. Inside analyze().
   isLibrary(path: string): Promise<boolean>;
   // The first place in the TypeScript sources of the project that can change `Math`. Inside analyze().
-  changeOf(name: Intrinsic): Promise<{ file: string; line: number } | undefined>;
+  changeOf(name: Intrinsic, places?: Set<string>): Promise<{ file: string; line: number; blocked?: string } | undefined>;
   // By the position of its name, each identifier of the function that names a variable of the own file: the
   // constant, or why it is none. Inside analyze().
   constants(functionValues?: boolean): Promise<ReadonlyMap<number, ConstantUse>>;
@@ -104,6 +108,13 @@ export interface ProjectTarget {
    * run (design "Value at the time of the call"), or nothing.
    */
   calledEarly(files: readonly string[], functionValues?: boolean): Promise<string | undefined>;
+  /** The files that the searches for replaced built-ins and for early calls read, by path, with their hashes. */
+  searchedFiles(searches: { builtins: boolean; calls: boolean }): Promise<{ path: string; sha256: string }[]>;
+  // The names of the packages that the files of the program load, sorted, and whether a file loads something in a way
+  // that is not read, which can be another package.
+  packagesUsed(): Promise<{ names: string[]; unread: boolean }>;
+  // Where an import of one of the modules `read` can be replaced through require().
+  importWrite(read: readonly string[], places?: Set<string>): Promise<{ file: string; line: number; blocked?: string } | undefined>;
   // The compile target is missing or below ES2021: see numberLiteralProblem.
   printsSeparatedLiterals: boolean;
 }
@@ -442,6 +453,26 @@ const specifierOf = (statement: ImportDeclaration | ExportDeclaration) => (state
 
 // The specifiers that a path, a URL or an "imports" entry of package.json takes, and no name of a package.
 const NO_PACKAGE_NAME = /^(\.\.?(\/|$)|\/|#|[a-z][a-z0-9+.-]*:)/i;
+
+// The characters of a specifier that is read. A specifier of `import` is a URL to Node, which decodes `%xx` and cuts
+// at `?` and `#`: with any other character it can name another file than its text says.
+const PLAIN = /^[A-Za-z0-9_./@-]+$/;
+
+// The modules of Node by their exact names, which are no packages; `events/` and `events/sub.js` are.
+const OF_NODE = new Set(("assert assert/strict async_hooks buffer child_process cluster console constants crypto dgram "
+  + "diagnostics_channel dns dns/promises domain events fs fs/promises http http2 https inspector inspector/promises module "
+  + "net os path path/posix path/win32 perf_hooks process punycode querystring readline readline/promises repl stream "
+  + "stream/consumers stream/promises stream/web string_decoder sys timers timers/promises tls trace_events tty url util "
+  + "util/types v8 vm wasi worker_threads zlib").split(" "));
+// The members that load, of whatever object they are read.
+const LOADER_MEMBERS = new Set(["require", "createRequire", "getBuiltinModule", "mainModule", "_load"]);
+// What of the module object gives no way to load.
+const MODULE_DATA = new Set(["exports", "id", "filename", "path", "paths", "loaded"]);
+// The operators that ask a value and pass nothing of it on.
+const ASKING = new Set([SyntaxKind.EqualsEqualsToken, SyntaxKind.EqualsEqualsEqualsToken,
+  SyntaxKind.ExclamationEqualsToken, SyntaxKind.ExclamationEqualsEqualsToken]);
+const WITH_ARGUMENTS = new Set([SyntaxKind.FunctionDeclaration, SyntaxKind.FunctionExpression, SyntaxKind.MethodDeclaration,
+  SyntaxKind.Constructor, SyntaxKind.GetAccessor, SyntaxKind.SetAccessor]);
 
 // Node reads a name with a scheme as a URL, after it has dropped tabs and line ends and what is before the name in
 // blanks and control characters. What such a URL loads, the ending does not say: `data:` holds the code itself.
@@ -895,6 +926,8 @@ const isFault = (error: unknown) => error instanceof TypeError || error instance
 
 const hasReason = (error: unknown) => error instanceof Error && "reasonCode" in error;
 
+const ENDED = "the compiler process ended";
+
 // A compiler that has died during a request never answers it, so each use of the compiler waits
 // for its process and for the time limit too. Only the time inside run() counts.
 function watch(
@@ -970,6 +1003,12 @@ function watch(
     }
   }
   const ended = () => client.process !== undefined && (client.process.exitCode !== null || client.process.signalCode !== null);
+  // How the compiler ended, where that is known: its exit code, or the signal that ended it. What it wrote on its
+  // standard error went to the one of this process.
+  const how = () => {
+    const { exitCode, signalCode } = client.process ?? {};
+    return signalCode ? ` (signal ${signalCode})` : typeof exitCode === "number" ? ` (exit code ${exitCode})` : "";
+  };
   // Kills first: a compiler that is stopped or stuck would not end by itself.
   const stop = async () => {
     // A client that is starting has no process yet.
@@ -984,7 +1023,8 @@ function watch(
       `TypeScript failed: ${outOfMemory ? "the compiler process reached its memory limit"
         : unwatched !== undefined ? `the memory limit of the compiler process cannot be kept: ${unwatched}`
         : tooManyThreads ? `the compiler process made more than ${threadLimit} threads`
-        : written > outputLimitBytes ? `the compiler wrote more than ${outputLimitBytes} bytes` : why}`);
+        : written > outputLimitBytes ? `the compiler wrote more than ${outputLimitBytes} bytes`
+        : why === ENDED ? `${why}${how()}` : why}`);
     void stop();
     return failure;
   };
@@ -1001,7 +1041,7 @@ function watch(
     const stopped = new Promise<never>((_, reject) => {
       const give = (why: string) => void (isInterrupted() || reject(fail(why)));
       timer = setTimeout(() => give("the analysis time limit was reached"), left);
-      poll = setInterval(() => ended() && give("the compiler process ended"), POLL_MS);
+      poll = setInterval(() => ended() && give(ENDED), POLL_MS);
     });
     try {
       return await Promise.race([limit().then(work), stopped]);
@@ -1030,7 +1070,7 @@ function watch(
       // A start that the system refused is said without the compiler's text, which names the program.
       // Asked before ended(): Node gives a child that EAGAIN refused a negative exit code.
       const refused = client.process?.pid === undefined ? refusal(error) : undefined;
-      throw fail(refused ? `the compiler process was not started: ${refused}` : ended() ? "the compiler process ended"
+      throw fail(refused ? `the compiler process was not started: ${refused}` : ended() ? ENDED
         : quoted ? (error as Error).message : "a request failed");
     } finally {
       clearTimeout(timer);
@@ -1111,9 +1151,16 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
   }
   // Before the snapshot shortens a path for a message.
   snapshot.written = (path) => unrooted(snapshot.root, library, path, true);
+  // A configuration that only the compiler process sees: it loads the source files that the project does not.
+  const searchConfig = { path: join(snapshot.root, "tsconfig.viper-ts-search.json"), text: "" };
+  const virtual = (path: string) => searchConfig.text !== "" && resolve(path) === searchConfig.path;
   const api = new API({
     cwd: snapshot.root,
-    fs: snapshot.callbacks,
+    fs: {
+      ...snapshot.callbacks,
+      readFile: (path) => (virtual(path) ? searchConfig.text : (snapshot.callbacks as unknown as Files).readFile(path)),
+      fileExists: (path) => virtual(path) || (snapshot.callbacks as unknown as Files).fileExists(path),
+    },
     ...clientOptions(options.start, options.compiler ?? join(approved, "lib", "tsc")),
     // The project must not start programs through its configuration.
     runExternalCode: false,
@@ -1348,20 +1395,459 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
     return found;
   }
 
-  // Design "A changed Math": every TypeScript source file of every program of the run that is no declaration file
-  // and is in no package. The same answer for every target, so it is found once.
-  const searched = new Map<Intrinsic, Promise<{ file: string; line: number } | undefined>>();
-  async function searchFor(intrinsic: Intrinsic) {
-    const sources = new Map<string, { own: Project; source: SourceFile | undefined }>();
+  // The sources that the search for a replaced built-in reads: every TypeScript and JavaScript source file of
+  // every program of the run that is no declaration file and is in no package, and every other such file of the
+  // project folder. Found once. `blocked` names what cannot be searched.
+  interface Searched { sources: Map<string, { own: Project; source: SourceFile | undefined }>; projects: Project[]; blocked?: string }
+  let searchable: Promise<Searched> | undefined;
+  async function searchedSources(): Promise<Searched> {
+    const sources: Searched["sources"] = new Map();
     for (const own of projects) {
       for (const name of await own.program.getSourceFileNames()) {
-        if (sources.has(name) || installed(name) || !/\.[cm]?tsx?$/.test(name) || /\.d(\.[^./]+)?\.[cm]?ts$/.test(name)) continue;
+        if (sources.has(name) || installed(name) || !/\.([cm]?[tj]s|[tj]sx)$/.test(name) || /\.d(\.[^./]+)?\.[cm]?ts$/.test(name)) continue;
+        if (await isLibrary(own, name)) continue;
         sources.set(name, { own, source: snapshot.own(() => readable(name)) ? await own.program.getSourceFile(name) : undefined });
       }
     }
+    const all = snapshot.sourceFiles();
+    if (all === undefined) return { sources, projects, blocked: "the source files of the project folder cannot all be listed" };
+    if (!Array.isArray(all)) {
+      return { sources, projects, blocked: `${all.link} is a link that leads to source files which are not searched` };
+    }
+    const unloaded = all.filter((name) => !sources.has(name));
+    if (!snapshot.fits(unloaded)) return { sources, projects, blocked: "the source files of the project folder are too large to search" };
+    // A text that would crash the compiler is not given to it, and one that cannot be read cannot be searched.
+    const given = unloaded.filter((name) => snapshot.own(() => files.readFile(name) !== undefined && readable(name)));
+    for (const name of unloaded) if (!given.includes(name)) sources.set(name, { own: projects[0]!, source: undefined });
+    snapshot.check();
+    if (given.length === 0) return { sources, projects };
+    searchConfig.text = JSON.stringify({
+      compilerOptions: { allowJs: true, noEmit: true, noResolve: true, jsx: "preserve", target: "esnext", module: "esnext", types: [] },
+      files: given,
+    });
+    const extra = (await api.createSnapshot({ openProjects: [searchConfig.path] })).getConfiguredProject(searchConfig.path);
+    for (const name of given) {
+      sources.set(name, { own: extra ?? projects[0]!, source: await extra?.program.getSourceFile(name) });
+    }
+    snapshot.check();
+    return { sources, projects: extra ? [...projects, extra] : projects };
+  }
+
+  // The compiled files that the sources have in any of the projects.
+  const outputsOf = (names: Iterable<string>) => {
+    const all = [...names];
+    return projects.flatMap((own) => all.flatMap((name) => outputOf(own.program.getCompilerOptions(), own.configFileName!, name) ?? []));
+  };
+  // Whether a relative specifier leads to one of the files: by its name, with another ending, or as a folder.
+  function leadsTo(from: string, specifier: string, names: Iterable<string>): string[] {
+    const base = resolve(dirname(from), specifier);
+    const stem = base.replace(/\.[cm]?jsx?$/, "");
+    return [...names].filter((name) => name === base || [stem, join(base, "index")].includes(name.replace(/\.[cm]?[jt]sx?$/, "")));
+  }
+
+  // Where a file of the project runs code that no searched file holds.
+  let compiledSources: Set<string> | undefined;
+  // The places of one search where a file reads a property by a name that only the run knows.
+  const placesOf = (places: Set<string>) => (source: SourceFile): Accepted => ({
+    // A built-in that is taken as a value stands after the place, behind `*`; one handed over as a design type, behind `!`.
+    place: (node: Node, taken?: string) => { places.add(`${shown(source.fileName)}:${lineOf(source, node)}${taken ? `*${taken}` : ""}`); },
+    handed: (node: Node, name: string) => { places.add(`${shown(source.fileName)}:${lineOf(source, node)}!${name}`); },
+  });
+
+  async function foreignIn(own: Project, source: SourceFile, sources: Searched["sources"], accepted: Accepted) {
+    const known = compiledSources ??= new Set([...sources.keys(), ...outputsOf(sources.keys())]);
+    const name = source.fileName;
+    return foreignCode(own.checker, source, (specifier) => {
+      const base = resolve(dirname(name), specifier);
+      return outside(snapshot.root, base) || installed(base) || leadsTo(name, specifier, known).length > 0;
+    }, (specifier) => {
+      const stem = resolve(dirname(name), specifier).replace(/\.[cm]?jsx?$/, "");
+      return [".d.ts", ".d.mts", "/index.d.ts"].some((ending) => files.fileExists(stem + ending));
+    }, accepted);
+  }
+
+  const lineOf = (source: SourceFile, node: Node) => source.text.slice(0, node.getStart(source)).split(/\r\n|[\r\n\u2028\u2029]/).length;
+  const shown = (name: string) => relative(snapshot.root, name).split(sep).join("/");
+
+  // Whether the file has a default export of its own, not one that it takes from another module. Where the file is
+  // surely an ES module, its default import is then that value, not the module.
+  const hasDefault = (source: SourceFile) => source.statements.some((statement) =>
+    !(statement as unknown as { moduleSpecifier?: Node }).moduleSpecifier && ((statement.kind === SyntaxKind.ExportAssignment && !(statement as unknown as { isExportEquals?: boolean }).isExportEquals)
+    || (statement as unknown as { modifiers?: readonly { kind: SyntaxKind }[] }).modifiers?.some(({ kind }) => kind === SyntaxKind.DefaultKeyword)
+    || (statement as unknown as { exportClause?: { elements?: readonly { name: { text: string } }[] } }).exportClause
+      ?.elements?.some(({ name }) => name.text === "default")));
+
+  // The names under which a file exports a whole module: `export * as x from`, an exported `import * as x`, and
+  // every name that hands one of these on.
+  function namespaceNames(sources: Searched["sources"]): Set<string> {
+    type Clause = { name?: { text: string }; elements?: readonly { name: { text: string }; propertyName?: { text: string } }[] };
+    const names = new Set<string>();
+    const imported = new Set<string>();
+    const handed: { from: string; to: string }[] = [];
+    for (const { source } of sources.values()) {
+      for (const statement of source?.statements ?? []) {
+        const { exportClause, importClause } = statement as unknown as { exportClause?: Clause; importClause?: { namedBindings?: Clause } };
+        if (statement.kind === SyntaxKind.ImportDeclaration && importClause?.namedBindings?.name) imported.add(importClause.namedBindings.name.text);
+        if (statement.kind !== SyntaxKind.ExportDeclaration || !exportClause) continue;
+        if (exportClause.name) names.add(exportClause.name.text);
+        for (const { name, propertyName } of exportClause.elements ?? []) {
+          // `export { default as x } from` hands on what the default of that module is, which can be the module.
+          if (propertyName?.text === "default" && (statement as unknown as { moduleSpecifier?: Node }).moduleSpecifier) names.add(name.text);
+          handed.push({ from: (propertyName ?? name).text, to: name.text });
+        }
+      }
+    }
+    for (let size = -1; size !== names.size;) {
+      size = names.size;
+      for (const { from, to } of handed) if (imported.has(from) || names.has(from)) names.add(to);
+    }
+    return names;
+  }
+
+  // The names under which these files export nothing but functions that use nothing of what they are called on: no
+  // `this`, `super`, `arguments` or `eval` anywhere in them.
+  function receiverNames(sources: readonly SourceFile[]): Set<string> {
+    const clean = (node: Node): boolean => node.kind !== SyntaxKind.ThisKeyword && node.kind !== SyntaxKind.SuperKeyword
+      && !(node.kind === SyntaxKind.Identifier && ["arguments", "eval"].includes((node as unknown as { text: string }).text))
+      && !node.forEachChild((child) => (clean(child) ? undefined : true));
+    const found = new Set<string>();
+    const other = new Set<string>();
+    for (const source of sources) {
+      const functions = new Map<string, boolean>();
+      const exports: { local: string; as: string }[] = [];
+      for (const statement of source.statements) {
+        const { modifiers, name, declarationList, exportClause, moduleSpecifier, body } = statement as unknown as {
+          modifiers?: readonly { kind: SyntaxKind }[]; name?: { text: string }; body?: Node; moduleSpecifier?: Node;
+          declarationList?: { declarations: readonly { name: { text: string }; initializer?: Node }[] };
+          exportClause?: { name?: { text: string }; elements?: readonly { name: { text: string }; propertyName?: { text: string } }[] };
+        };
+        const has = (kind: SyntaxKind) => modifiers?.some((modifier) => modifier.kind === kind) === true;
+        const local: string[] = [];
+        if (statement.kind === SyntaxKind.FunctionDeclaration) {
+          // An overload has no body and says nothing.
+          if (!body) continue;
+          const of = name?.text ?? "default";
+          functions.set(of, clean(statement));
+          local.push(of);
+        }
+        for (const declaration of declarationList?.declarations ?? []) {
+          const value = declaration.initializer;
+          functions.set(declaration.name.text, value !== undefined && (value.kind === SyntaxKind.ArrowFunction
+            || value.kind === SyntaxKind.FunctionExpression) && clean(value));
+          local.push(declaration.name.text);
+        }
+        if (statement.kind === SyntaxKind.ExportDeclaration) {
+          if (exportClause?.name) other.add(exportClause.name.text);
+          for (const element of exportClause?.elements ?? []) {
+            if (moduleSpecifier) other.add(element.name.text);
+            else exports.push({ local: (element.propertyName ?? element.name).text, as: element.name.text });
+          }
+        } else if (statement.kind === SyntaxKind.ExportAssignment) other.add("default");
+        else if (has(SyntaxKind.ExportKeyword)) {
+          if (local.length === 0 && name?.text !== undefined) other.add(name.text);
+          for (const of of local) exports.push({ local: of, as: has(SyntaxKind.DefaultKeyword) ? "default" : of });
+        }
+      }
+      for (const { local, as } of exports) (functions.get(local) === true ? found : other).add(as);
+    }
+    return new Set([...found].filter((name) => !other.has(name)));
+  }
+
+  // The names that these files export themselves. `module.exports` is none: it is what Node calls the whole module.
+  function exportedNames(sources: readonly SourceFile[]): Set<string> {
+    const names = new Set<string>();
+    const bound = (node: Node | undefined) => {
+      if (!node) return;
+      if (node.kind === SyntaxKind.Identifier || node.kind === SyntaxKind.StringLiteral) names.add((node as unknown as { text: string }).text);
+      else node.forEachChild((child) => { bound((child as unknown as { name?: Node }).name); });
+    };
+    for (const source of sources) {
+      for (const statement of source.statements) {
+        const { modifiers, name, declarationList, exportClause } = statement as unknown as {
+          modifiers?: readonly { kind: SyntaxKind }[]; name?: Node;
+          declarationList?: { declarations: readonly { name: Node }[] };
+          exportClause?: { name?: Node; elements?: readonly { name: Node }[] };
+        };
+        if (statement.kind === SyntaxKind.ExportDeclaration) {
+          bound(exportClause?.name);
+          for (const element of exportClause?.elements ?? []) bound(element.name);
+        } else if (modifiers?.some(({ kind }) => kind === SyntaxKind.ExportKeyword)) {
+          bound(name);
+          for (const declaration of declarationList?.declarations ?? []) bound(declaration.name);
+        }
+      }
+    }
+    names.delete("module.exports");
+    return names;
+  }
+
+  // Where a file of the project writes what one of the modules `read` is, or lets it go where it can be written:
+  // also for a module that its text does not tell. What a target imports from there can then be another value.
+  async function importWrite(read: readonly string[], places = new Set<string>()): Promise<{ file: string; line: number; blocked?: string } | undefined> {
+    const placeIn = placesOf(places);
+    const { sources, blocked } = await (searchable ??= searchedSources());
+    if (blocked !== undefined) return { file: ".", line: 1, blocked };
+    const files = await (graph ??= loadGraph());
+    // The modules, and every file that hands their exports on.
+    const modules = new Set(read.map((name) => resolve(snapshot.root, name)));
+    for (const name of modules) {
+      for (const [from, { source, edges }] of files) {
+        const specifiers = edges.get(name);
+        if (specifiers && source.statements.some((statement) => statement.kind === SyntaxKind.ExportDeclaration
+          && specifiers.includes((statement as unknown as { moduleSpecifier?: { text: string } }).moduleSpecifier?.text ?? ""))) {
+          modules.add(from);
+        }
+      }
+    }
+    // A specifier that begins with # or fits `paths` can lead anywhere in the project.
+    const mapped = patternsOf(projects.flatMap((own) => Object.keys(own.program.getCompilerOptions().paths ?? {})));
+    // What a file loads can be the compiled file of a module.
+    const loaded = new Map<string, string>();
+    const load = (name: string) => {
+      modules.add(name);
+      for (const one of [name, ...outputsOf([name])]) loaded.set(one, name);
+    };
+    for (const name of [...modules]) load(name);
+    // The modules that the specifier can mean; all of them where the text does not say.
+    const leads = async (from: string, specifier: string | undefined): Promise<string[]> => {
+      if (specifier === undefined || specifier.startsWith("#") || await fitsOne(mapped, specifier)) return [...modules];
+      if (!/^(\.\.?(\/|$)|\/)/.test(specifier)) return [];
+      return leadsTo(from, specifier, loaded.keys()).map((name) => loaded.get(name)!);
+    };
+    // A file outside the programs hands exports on too.
+    for (let size = 0; size !== modules.size;) {
+      size = modules.size;
+      for (const [from, { source }] of sources) {
+        for (const statement of source?.statements ?? []) {
+          if (modules.has(from) || statement.kind !== SyntaxKind.ExportDeclaration) continue;
+          const specifier = (statement as unknown as { moduleSpecifier?: { text: string } }).moduleSpecifier?.text;
+          if (specifier !== undefined && (await leads(from, specifier)).length > 0) load(from);
+        }
+      }
+    }
+    // The namespace object of an ES module cannot be written. That is certain only where the compiler writes ES
+    // modules for every one of them and Node takes its file as one.
+    const esm = new Set<string>();
+    for (const name of modules) {
+      const found = sources.get(name);
+      // Without "type": "module" another tool can write the file as CommonJS, whatever `module` says.
+      if (found?.source !== undefined && !await runsAsCommonJs(found.own.program, found.source)
+        && (/\.m[jt]s$/.test(name) || packageType(name) === "module")) esm.add(name);
+    }
+    snapshot.check();
+    const fixed = esm.size === modules.size;
+    // Only the default of an ES module is its default export. Every importer of a CommonJS file that asks for the
+    // default can get the whole of module.exports.
+    const defaults = new Set([...esm].filter((name) => hasDefault(sources.get(name)!.source!)));
+    const namespaces = namespaceNames(sources);
+    const receivers = receiverNames([...modules].flatMap((name) => sources.get(name)?.source ?? []));
+    const exported = exportedNames([...modules].flatMap((name) => sources.get(name)?.source ?? []));
+    for (const name of [...sources.keys()].sort()) {
+      const { own, source } = sources.get(name)!;
+      // The search for a built-in refuses a file that it cannot read, and so does this one.
+      const written = shown(name);
+      if (!source) return { file: written, line: 1 };
+      if (source.isDeclarationFile) continue;
+      const foreign = await foreignIn(own, source, sources, placeIn(source));
+      if (foreign) return { file: written, line: lineOf(source, foreign) };
+      for (const { node, specifier, away, namespace, byDefault } of await moduleEscapes(own.checker, source, { namespaces, exported, receivers, own: modules.has(name) })) {
+        if (away && namespace && fixed) continue;
+        const meant = await leads(name, specifier);
+        if (meant.length === 0 || (byDefault && specifier !== undefined && meant.every((one) => defaults.has(one)))) continue;
+        return { file: written, line: lineOf(source, node) };
+      }
+    }
+    return undefined;
+  }
+
+  async function searchedFiles({ builtins, calls }: { builtins: boolean; calls: boolean }) {
+    const names = new Set([
+      ...(builtins ? (await (searchable ??= searchedSources())).sources.keys() : []),
+      ...(calls ? (await (graph ??= loadGraph())).keys() : []),
+    ]);
+    const contents = snapshot.contents();
+    const hashes = new Map(contents.files.map(({ path, sha256 }) => [path, sha256]));
+    return [...names].flatMap((name) => {
+      const hash = hashes.get(join(contents.projectPath, relative(snapshot.root, name)));
+      return hash === undefined ? [] : [{ path: relative(snapshot.root, name).split(sep).join("/"), sha256: hash }];
+    }).sort((a, b) => (a.path < b.path ? -1 : 1));
+  }
+
+  // What one file loads: the texts that are read, and whether it loads anything in a way that is not. Only the forms
+  // here are read, so that a form that is missing counts as one that is not.
+  const loadsOf = new Map<SourceFile, { texts: string[]; unread: boolean }>();
+  function loadsIn(source: SourceFile, options: { importHelpers?: boolean; jsx?: unknown }): { texts: string[]; unread: boolean } {
+    let found = loadsOf.get(source);
+    if (found) return found;
+    loadsOf.set(source, found = { texts: [], unread: false });
+    const { texts } = found;
+    const literal = (node: Node | undefined) => {
+      if (node?.kind !== SyntaxKind.StringLiteral && node?.kind !== SyntaxKind.NoSubstitutionTemplateLiteral) return false;
+      texts.push((node as unknown as { text: string }).text);
+      return true;
+    };
+    let jsx = false;
+    const todo: Node[] = [source];
+    for (let node = todo.pop(); node; node = todo.pop()) {
+      const parts = node as unknown as {
+        moduleSpecifier?: Node; moduleReference?: { expression?: Node }; importClause?: { phaseModifier?: SyntaxKind };
+        isTypeOnly?: boolean; expression?: Node; arguments?: readonly Node[]; text?: string; argumentExpression?: Node;
+      };
+      // A type writes no JavaScript. Nothing else is left out for its kind: a decorator of a member with `declare`,
+      // for one, runs.
+      if (node.kind >= SyntaxKind.FirstTypeNode && node.kind <= SyntaxKind.LastTypeNode) continue;
+      node.forEachChild((child) => { todo.push(child); });
+      switch (node.kind) {
+        case SyntaxKind.ImportDeclaration:
+        case SyntaxKind.ExportDeclaration:
+          if (!parts.isTypeOnly && parts.importClause?.phaseModifier !== SyntaxKind.TypeKeyword) literal(parts.moduleSpecifier);
+          break;
+        case SyntaxKind.ImportEqualsDeclaration:
+          if (!parts.isTypeOnly) literal(parts.moduleReference?.expression);
+          break;
+        case SyntaxKind.CallExpression:
+          if (parts.expression!.kind === SyntaxKind.ImportKeyword && !literal(parts.arguments![0])) found.unread = true;
+          break;
+        case SyntaxKind.JsxElement:
+        case SyntaxKind.JsxSelfClosingElement:
+        case SyntaxKind.JsxFragment:
+          jsx = true;
+          break;
+        case SyntaxKind.ElementAccessExpression: {
+          const key = parts.argumentExpression! as unknown as { kind: SyntaxKind; text?: string };
+          if (key.kind === SyntaxKind.StringLiteral && LOADER_MEMBERS.has(key.text!)) found.unread = true;
+          break;
+        }
+        case SyntaxKind.Identifier:
+          if (loaderMention(node, parts.text!, literal)) found.unread = true;
+          break;
+      }
+    }
+    // What the compiler writes of its own.
+    if (options.importHelpers) texts.push("tslib");
+    if (jsx && (options.jsx !== undefined || source.text.includes("@jsx"))) found.unread = true;
+    return found;
+  }
+
+  // Whether the name is a mention of a loader that is not read.
+  function loaderMention(node: Node, name: string, literal: (argument: Node | undefined) => boolean): boolean {
+    const parent = node.parent as unknown as Node & {
+      name?: Node; propertyName?: Node; expression?: Node; arguments?: readonly Node[]; operatorToken?: { kind: SyntaxKind };
+    };
+    // A member of that name of any object, and one that a pattern or an import takes.
+    if (LOADER_MEMBERS.has(name) && ((parent.kind === SyntaxKind.PropertyAccessExpression && parent.name === node)
+      || parent.propertyName === node || (parent.kind === SyntaxKind.BindingElement && parent.name === node
+        && node.parent.parent.kind === SyntaxKind.ObjectBindingPattern) || parent.kind === SyntaxKind.ImportSpecifier)) return true;
+    if (name !== "require" && name !== "module" && name !== "process" && name !== "arguments") return false;
+    // `globalThis.process` is `process` too.
+    const value = name === "process" && parent.kind === SyntaxKind.PropertyAccessExpression && parent.name === node ? parent as Node : node;
+    const up = value.parent as unknown as typeof parent;
+    if (value === node && parent.name === node && parent.kind !== SyntaxKind.ShorthandPropertyAssignment) return false;
+    if (name === "arguments") {
+      for (let at = node.parent; at.kind !== SyntaxKind.SourceFile; at = at.parent) if (WITH_ARGUMENTS.has(at.kind)) return false;
+      return true;
+    }
+    const compared = (of: typeof parent) => of.kind === SyntaxKind.TypeOfExpression || of.kind === SyntaxKind.IfStatement
+      || (of.kind === SyntaxKind.BinaryExpression && ASKING.has(of.operatorToken!.kind));
+    if (compared(up)) return false;
+    const member = up.kind === SyntaxKind.PropertyAccessExpression && up.expression === value
+      ? (up.name as unknown as { text: string }).text : undefined;
+    if (name === "process") return member === undefined;
+    if (name === "module") return member === undefined || !MODULE_DATA.has(member);
+    if (member === "resolve") return false;
+    if (member === "main") return !compared(up.parent as unknown as typeof parent);
+    return !(up.kind === SyntaxKind.CallExpression && up.expression === value && literal(up.arguments![0]));
+  }
+
+  // The searched sources, and the files that the builds of this program write. A source that no build of a project
+  // holds, such as an excluded one, has no output, and what stands at that path was not searched.
+  async function readAndBuilt(sources: Searched["sources"]): Promise<Set<string>> {
+    const all = new Set(sources.keys());
+    for (const project of projects) {
+      const options = project.program.getCompilerOptions();
+      if (options.noEmit || options.emitDeclarationOnly) continue;
+      for (const name of await project.program.getSourceFileNames()) {
+        const output = installed(name) ? undefined : outputOf(options, project.configFileName!, name);
+        if (output !== undefined) all.add(output);
+      }
+    }
+    return all;
+  }
+
+  // Whether the path is a link or passes through one inside the project.
+  const throughLink = (path: string) => !outside(snapshot.root, path)
+    && snapshot.own(() => realOf(path) !== join(realOf(snapshot.root), relative(snapshot.root, path)));
+
+  // Whether what Node loads for a relative specifier is a file that was searched: each file that it could take, from
+  // the file itself and from where the compiler writes it, is absent, or read and behind no link, and one is found. A
+  // folder with a package.json can lead anywhere.
+  function readAtRunTime(from: string, specifier: string, known: ReadonlySet<string>): boolean {
+    const written = outputsOf([from]).map((output) => resolve(dirname(output), specifier));
+    const bases = [resolve(dirname(from), specifier), ...written];
+    let found = leadsTo(from, specifier, known).length > 0;
+    for (const base of bases) {
+      if (outside(snapshot.root, base) || files.fileExists(join(base, "package.json"))) return false;
+      // Also where no file stands yet at the path: its folder can be a link.
+      if (base !== snapshot.root && (throughLink(base) || throughLink(dirname(base)))) return false;
+      for (const at of [base, ...["", "/index"].flatMap((folder) => [".js", ".json", ".node"].map((ending) => `${base}${folder}${ending}`))]) {
+        if (!files.fileExists(at)) continue;
+        // A JSON file runs no code, so one that the specifier names is read.
+        if (throughLink(at) || (!known.has(at) && !(at === base && specifier.endsWith(".json")))) return false;
+        found = true;
+      }
+    }
+    return found;
+  }
+
+  async function packagesUsed(): Promise<{ names: string[]; unread: boolean }> {
+    const searched = await (searchable ??= searchedSources());
+    const read = new Map<string, { own: Project; source: SourceFile | undefined }>(await (graph ??= loadGraph()));
+    for (const [name, one] of searched.sources) if (!read.has(name)) read.set(name, one);
+    const known = await readAndBuilt(searched.sources);
+    const names = new Set<string>();
+    let unread = searched.blocked !== undefined;
+    // A mapping gives a specifier another meaning: `paths`, a custom condition, and the project's own "exports".
+    const options = searched.projects.map((own) => own.program.getCompilerOptions() as { paths?: object; customConditions?: unknown });
+    const mapped = patternsOf(options.flatMap(({ paths }) => Object.keys(paths ?? {})));
+    const conditions = options.some(({ customConditions }) => customConditions !== undefined);
+    const called = (parts: string[]) => parts.slice(0, parts[0]!.startsWith("@") ? 2 : 1).join("/");
+    for (const [file, { own, source }] of read) {
+      if (!source) unread = true;
+      if (!source || source.isDeclarationFile) continue;
+      const loads = loadsIn(source, own.program.getCompilerOptions());
+      unread ||= loads.unread;
+      for (const text of loads.texts) {
+        // A module of Node by its exact name. Two of them load other code.
+        if (OF_NODE.has(text.replace(/^node:/, ""))) {
+          if (/^(node:)?(module|process)$/.test(text)) unread = true;
+        } else if (/^\.\.?(\/|$)/.test(text)) {
+          if (!PLAIN.test(text) || text.split("/").includes("")) {
+            unread = true;
+            continue;
+          }
+          const base = resolve(dirname(file), text);
+          if (installed(base)) {
+            const parts = base.split(sep);
+            names.add(called(parts.slice(parts.lastIndexOf("node_modules") + 1)));
+          } else if (!readAtRunTime(file, text, known)) unread = true;
+        } else if (NO_PACKAGE_NAME.test(text) || !PLAIN.test(text) || conditions || await fitsOne(mapped, text)
+          || packageOf(file)?.name === called(text.split("/"))) unread = true;
+        else names.add(called(text.split("/")));
+      }
+    }
+    return { names: [...names].sort(), unread };
+  }
+
+  // Design "A changed Math": the same answer for every target, so it is found once.
+  const searched = new Map<Intrinsic, { places: Set<string>; found: Promise<{ file: string; line: number; blocked?: string } | undefined> }>();
+  async function searchFor(intrinsic: Intrinsic, places: Set<string>) {
+    const placeIn = placesOf(places);
+    const { sources, projects: all, blocked } = await (searchable ??= searchedSources());
+    if (blocked !== undefined) return { file: ".", line: 1, blocked };
+    let lied: Promise<(parameter: Node) => boolean> | undefined;
     // By program, what tells the types and the declared names of its sources.
     const searches = new Map<Project, Parameters<typeof mathChangeIn>[0]>();
-    const declared = new Map<Project, Set<number>>(projects.map((own) => [own, new Set<number>()]));
+    const declared = new Map<Project, Set<number>>(all.map((own) => [own, new Set<number>()]));
     for (const { own, source } of sources.values()) {
       const names = source ? await declaredNames(source) : [];
       for (const symbol of names.length > 0 ? await own.checker.getSymbolAtLocation(names) : []) {
@@ -1377,10 +1863,10 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
       let search = searches.get(own);
       if (!search) {
         const library = (path: string) => isLibrary(own, path);
-        searches.set(own, search = { name: intrinsic, options: own.program.getCompilerOptions(), checker: own.checker, isLibrary: library, isGlobalType: globalTypes(own.checker, library), declared: declared.get(own)! });
+        searches.set(own, search = { lied: () => (lied ??= liedParameters(sources.values())), name: intrinsic, options: own.program.getCompilerOptions(), checker: own.checker, isLibrary: library, isGlobalType: globalTypes(own.checker, library), declared: declared.get(own)! });
       }
-      const found = await mathChangeIn(search, source);
-      if (found) return { file: written, line: source.text.slice(0, found.getStart(source)).split(/\r\n|[\r\n\u2028\u2029]/).length };
+      const found = await mathChangeIn(search, source) ?? await foreignIn(own, source, sources, placeIn(source));
+      if (found) return { file: written, line: lineOf(source, found) };
     }
     return undefined;
   }
@@ -1484,12 +1970,17 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
       packageOf,
       runsAsCommonJs: (used) => runsAsCommonJs(own.program, used),
       isLibrary: (path) => isLibrary(own, path),
-      changeOf: (name) => {
-        let found = searched.get(name);
-        if (!found) searched.set(name, found = searchFor(name));
+      changeOf: async (name, places) => {
+        let search = searched.get(name);
+        if (!search) {
+          const own = new Set<string>();
+          searched.set(name, search = { places: own, found: searchFor(name, own) });
+        }
+        const found = await search.found;
+        for (const place of search.places) places?.add(place);
         return found;
       },
-      ...constantsFor(own, source, node, printsSeparatedLiterals), calledEarly,
+      ...constantsFor(own, source, node, printsSeparatedLiterals), calledEarly, searchedFiles, packagesUsed, importWrite,
       ...(javascript === undefined ? {} : { javascript }),
     };
     origins.set(opened, { own, name });
@@ -1937,7 +2428,7 @@ export async function openProject(options: OpenOptions): Promise<OpenProject> {
       (project.parsedCommandLine.fileNames as readonly string[]).some((entry) => realOf(entry) === real))) {
       return `${written} is listed by another referenced project`;
     }
-    const directive = hidingDirectiveInSource(file.text)?.kind;
+    const directive = hidingDirectiveInSource(file)?.kind;
     if (directive) return `${written} hides type errors with @ts-${directive}`;
     const clash = await collision(own, name, (await emitted(own.program, name, file)).output);
     if (clash) return clash;

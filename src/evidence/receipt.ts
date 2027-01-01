@@ -14,6 +14,7 @@ export type Status = "PROVED" | "VIOLATION" | "NOT_PROVED" | "INCONCLUSIVE" | "U
 
 export type ReasonCode =
   | "UNSUPPORTED_COMPILER_VERSION" | "UNSUPPORTED_COMPILER_OPTIONS" | "UNSUPPORTED_SYNTAX" | "UNSUPPORTED_TYPE"
+  | "BUILTIN_MAY_CHANGE" | "CALL_MAY_BE_EARLY"
   | "MISSING_RETURN" | "INVALID_ARGUMENTS" | "INVALID_PROJECT" | "INVALID_CONTRACT" | "INVALID_WITNESS_FILE"
   | "TARGET_NOT_FOUND" | "TYPE_ERROR" | "VACUOUS_CONTRACT" | "PATH_NOT_ALLOWED" | "SOURCE_CHANGED"
   | "INPUT_TOO_LARGE" | "OUTPUT_EXISTS" | "RUNTIME_ERROR" | "POSTCONDITION_VIOLATED"
@@ -77,6 +78,18 @@ export interface Claim {
   callees?: ClaimCallee[];
   // In every claim of version 3.
   permissionPolicy?: typeof PERMISSION_POLICY;
+  // The files that the searches for replaced built-ins and early calls read (project.ts), sorted by path.
+  searchedFiles?: { path: string; sha256: string }[];
+  // The packages that the program loads, where search.not-searched is assumed, and whether it loads anything in a
+  // way that is not read.
+  packages?: string[];
+  packagesUnread?: boolean;
+  // Where code of the searched files reads a property by a name that only the run knows, as `path:line`: every one.
+  computedReads?: { places: string[] };
+  // Where such code takes a built-in as a value: no place says where it is then used.
+  takenBuiltins?: { name: string; place: string }[];
+  // Where such code hands to other code what can run any code: `Function` or `Object` as a design type.
+  handedBuiltins?: { name: string; place: string }[];
 }
 
 export interface ClaimResult { type: ValueType; nullable?: Nullish[] }
@@ -178,6 +191,33 @@ export interface WorkFile { name: string; sha256: string; path?: string }
 // What trace.ts found for a rejected proof. `state` is left out when its text is longer than 128 KiB.
 export type ReceiptTrace = Omit<TraceReport, "first"> & { first?: Omit<FalseClause, "state"> & { state?: FalseClause["state"] } };
 
+// Why a PROVED target is not a plain one. `clauseId` is that of a clause of its ensures; `callee` is the index in
+// claim.callees whose mark the target has from there.
+export interface Caveat {
+  code: "MAY_NOT_END" | "PROVES_FALSE" | "PROVES_FALSE_UNCHECKED" | "CLAUSE_ALWAYS_TRUE" | "CLAUSE_UNCHECKED" | "COMPUTED_READS_ASSUMED" | "BUILTIN_TAKEN_ASSUMED" | "BUILTIN_HANDED_ASSUMED";
+  clauseId?: string;
+  callee?: number;
+  // Of COMPUTED_READS_ASSUMED: at how many places a property is read by a name that only the run knows. Of
+  // BUILTIN_TAKEN_ASSUMED and BUILTIN_HANDED_ASSUMED: at how many places a built-in is taken as a value or handed over.
+  places?: number;
+  // Of these two: what is assumed, with each place.
+  entries?: string[];
+  span: SourcePosition;
+}
+
+// An input that meets requires, and a result, with the objects after the call where the clause needs a change, for
+// which a clause of ensures is false.
+export interface ClauseWitness { input: FileInput; result: Value; final?: HeapObject[] }
+export interface ClauseAnswer { clauseId: string; answer: "empty" | "meaningful" | "unknown"; witness?: ClauseWitness }
+
+// `unavailable` says why there is no input, and is there when `inputs` is empty.
+export interface CandidateInputs {
+  execution: "not_run";
+  inputs: FileInput[];
+  unavailable?: "NOT_SEARCHED" | "NO_COUNTEREXAMPLE" | "VALUE_NOT_READ" | "PRECONDITION_NOT_MET" | "NOT_CHECKED" | "TOO_LARGE";
+}
+export const MAX_CANDIDATES = 4;
+
 export interface TargetResult {
   target: {
     relativePath: string;
@@ -194,6 +234,13 @@ export interface TargetResult {
   backend?: Backend;
   nonVacuity?: NonVacuity;
   replay?: Replay;
+  // Failing inputs of Silicon that meet `requires`, when no result of a run of them is known. They show no
+  // violation: nothing is known to have run them.
+  candidateInputs?: CandidateInputs;
+  // Only for a PROVED target that has one.
+  caveats?: Caveat[];
+  // Of a PROVED target with ensures, one for each clause in their order.
+  clauseAnswers?: ClauseAnswer[];
   // Only for a target with a loop or a call whose trace ran.
   trace?: ReceiptTrace;
   absent?: Absent;
@@ -343,7 +390,7 @@ function parameterAssumptions(
 // What the closure of a target, the target with the functions that it calls, adds to its assumptions
 // (M4 design "Assumptions"). `loops` names each loop by file and line, and `more` counts those not named.
 // Design "A changed Math": what the search of the project leaves open.
-const INTRINSIC_MATH = "`Math` and the functions that the target takes from it are those of ECMAScript whenever the target runs. If other code replaces one of them, the proof does not hold. The TypeScript source files that the compiler loads for the project, without those in `node_modules`, were searched for uses of `Math` and of the global object by name or by type. Not searched: JavaScript files, packages, files that the compiler does not load, code made from text (`eval`, `Function`), values of type `any` or `unknown`, the global object where its type does not say so, such as `this` in a function or the target of an event, and the program that loads the project.";
+const INTRINSIC_MATH = "`Math` and the functions that the target takes from it are those of ECMAScript whenever the target runs. If other code replaces one of them, the proof does not hold. The TypeScript and JavaScript source files that the compiler loads for the project, and every other such file of the project folder, without those in `node_modules`, were searched for uses of `Math` and of the global object by name or by type. Not searched: packages, values of type `any` or `unknown`, the global object where its type does not say so, such as `this` in a function or the target of an event, and the program that loads the project.";
 // The same for `Number`, whose constructor can be reached without its name.
 const INTRINSIC_NUMBER = INTRINSIC_MATH.replaceAll("`Math`", "`Number`")
   .replace("values of type `any` or `unknown`", "values of type `any` or `unknown`, through which the constructor can be reached, a property read by a computed key");
@@ -360,10 +407,11 @@ const BIT_FEATURES: ReadonlySet<string> = new Set(["scalar.number-bits", "scalar
 export interface Closure {
   loops: readonly string[]; more?: number; imports: boolean; constants?: boolean; called?: boolean; math?: boolean;
   bits?: boolean; remainder?: boolean; number?: boolean; object?: boolean; quantifiers?: boolean; recordArrays?: boolean;
+  replaced?: boolean;
 }
 const MAX_LOOPS_NAMED = 100;
 
-export interface ClosureMember { file: string; symbol: string; claim?: Pick<Claim, "constants" | "invariants" | "callees"> & { features?: readonly string[] } | undefined }
+export interface ClosureMember { file: string; symbol: string; claim?: Pick<Claim, "constants" | "invariants" | "callees" | "searchedFiles"> & { features?: readonly string[] } | undefined }
 
 // The closure of target `index`, the target first and then its callees in the order of their first call, each
 // once. A receipt that has not passed its checks can name anything, and a cycle.
@@ -412,7 +460,9 @@ export function closureOf(index: number, member: (index: number) => ClosureMembe
     for (const { target } of found.claim?.callees ?? []) walk(target);
   };
   walk(index);
-  return { loops, more, imports, ...(constants ? { constants } : {}), ...(called ? { called } : {}), ...(math ? { math } : {}),
+  // Whether the project was searched for what would replace an import of the target.
+  const replaced = imports && member(index)?.claim?.searchedFiles !== undefined;
+  return { loops, more, imports, ...(replaced ? { replaced } : {}), ...(constants ? { constants } : {}), ...(called ? { called } : {}), ...(math ? { math } : {}),
     ...(bits ? { bits } : {}), ...(remainder ? { remainder } : {}), ...(number ? { number } : {}), ...(object ? { object } : {}),
     ...(quantifiers ? { quantifiers } : {}), ...(recordArrays ? { recordArrays } : {}) };
 }
@@ -421,7 +471,65 @@ export function closureOf(index: number, member: (index: number) => ClosureMembe
 export const contractDigestOf = ({ inputDomain, preconditions, postconditions, effects, constants }: Claim) =>
   sha256(Buffer.from(stableStringify({ inputDomain, preconditions, postconditions, effects, ...(constants && { constants }) })));
 
-function closureAssumptions({ loops, more = 0, imports, constants, called, math, number, object }: Closure): Assumption[] {
+
+// The places of the searches of one claim, as the claim holds them: in the order of their paths and lines. A search
+// writes a place where a built-in is taken as a value as `path:line*name`, and one where it is handed over as a
+// design type as `path:line!name`.
+export function computedReadsOf(found: ReadonlySet<string>): Pick<Claim, "computedReads" | "takenBuiltins" | "handedBuiltins"> {
+  const split = (place: string) => [place.slice(0, place.lastIndexOf(":")), Number(place.slice(place.lastIndexOf(":") + 1))] as const;
+  const order = (a: string, b: string) => {
+    const [[one, line], [other, next]] = [split(a), split(b)];
+    return one === other ? line - next : one < other ? -1 : 1;
+  };
+  const places = [...found].filter((one) => !/[*!]/.test(one)).sort(order);
+  // A path can hold either mark, so it is the one before the name, after the line.
+  const named = (mark: "*" | "!") => [...found].flatMap((one) => {
+    const [, place, name] = new RegExp(`^(.*:\\d+)\\${mark}([\\w.]+)$`).exec(one) ?? [];
+    return place === undefined ? [] : [{ name: name!, place }];
+  }).sort((a, b) => order(a.place, b.place) || (a.name < b.name ? -1 : 1));
+  const takenBuiltins = named("*");
+  const handedBuiltins = named("!");
+  return { ...(places.length > 0 && { computedReads: { places } }), ...(takenBuiltins.length > 0 && { takenBuiltins }),
+    ...(handedBuiltins.length > 0 && { handedBuiltins }) };
+}
+
+// The entries that stand beside the printed result; the receipt has every one. Of taken built-ins and design types.
+const MAX_TAKEN_PRINTED = 16;
+export function printedMark(found: NonNullable<Claim["takenBuiltins"]>, text: (one: NonNullable<Claim["takenBuiltins"]>[number]) => string): { places: number; entries: string[] } {
+  const rest = found.length - MAX_TAKEN_PRINTED;
+  return { places: found.length, entries: [...found.slice(0, MAX_TAKEN_PRINTED).map(text),
+    ...(rest > 0 ? [`and ${rest} more such places: the receipt names every one`] : [])] };
+}
+
+// What a taken built-in is said to be, in the receipt and beside the printed result.
+export const takenText = ({ name, place }: NonNullable<Claim["takenBuiltins"]>[number]) =>
+  `${name} is taken as a value here: every use of it, also in other files, is assumed not to hand out code that changes the proved function: ${place}`;
+
+export const handedText = ({ name, place }: NonNullable<Claim["handedBuiltins"]>[number]) =>
+  `${name} is handed to other code here, which could run any code, and is assumed not to: ${place}`;
+
+// The line that is printed beside a proof of a program that uses packages.
+export function packagesLine(packages: readonly string[], unread: boolean): string {
+  const count = Math.max(packages.length, 1);
+  const counted = `${count} ${count === 1 ? "package" : "packages"} in node_modules`;
+  const trusted = "what they do, and what they hand to the program, is assumed to leave the built-ins and this module alone";
+  if (!unread) return `search.not-searched, ${counted}: ${trusted}`;
+  // A load that is not read can be of any package, so the number is the least one.
+  const named = packages.length > 0 ? `${packages.join(", ")} and ` : "";
+  return `search.not-searched, at least ${counted} (${named}at least one that is loaded in a way that is not read): ${trusted}`;
+}
+
+function computedReadAssumptions({ computedReads, takenBuiltins, handedBuiltins }: ReturnType<typeof computedReadsOf>): Assumption[] {
+  const entry = (id: string, text: string): Assumption => ({ id, text, source: "viper-ts", origin: "verifier" });
+  return [
+    ...(computedReads?.places ?? []).map((where) => entry("outside-computed-reads",
+      `a property read by a run-time name does not hand out code that changes the proved function: ${where}`)),
+    ...(takenBuiltins ?? []).map((taken) => entry("outside-taken-builtins", takenText(taken))),
+    ...(handedBuiltins ?? []).map((handed) => entry("outside-handed-builtins", handedText(handed))),
+  ];
+}
+
+function closureAssumptions({ loops, more = 0, imports, constants, called, math, number, object, replaced }: Closure): Assumption[] {
   const found: Assumption[] = [];
   const own = (id: string, text: string) => found.push({ id, text, source: "viper-ts", origin: "verifier" });
   if (loops.length > 0) {
@@ -435,6 +543,19 @@ function closureAssumptions({ loops, more = 0, imports, constants, called, math,
       `call it before ${called ? "the file of the constant or of the called function" : "the constant's file"} has run`;
     own("module-resolution", "at run time each import leads to the JavaScript that the compiler writes for the file that it found, " +
       `and nothing changes how modules are loaded${constants || called ? early : ""}`);
+    own("external-code-leaves-exports", "the files at run time are the files read, and no code outside them, such as a package " +
+      "or the program that loads the project, replaces an export of a CommonJS module that the target takes something from");
+  }
+  if (math || number || object || constants || called || replaced) {
+    own("search.not-searched", "the files in searchedFiles are those that were read. Not searched: folders named node_modules " +
+      "and .git, files outside the project folder, links, declaration files, " +
+      "files of other kinds (such as .html), and code that the program loading the project brings in. No command line flag and no " +
+      "NODE_OPTIONS loads or changes code before the program runs. Packages in node_modules are not searched; what they do, " +
+      "and what they hand to the program, such as a function that loads or runs code, is assumed to leave the built-ins " +
+      "and this module alone");
+    own("declared-types", "at run time every value has its declared type, where nothing one step from it in the searched files " +
+      "shows otherwise: the parameters of the target, and every value that becomes a computed key or is read from an object. " +
+      "A cast, any or unknown further away, and a caller outside the searched files, can give another value");
   }
   if (math) own("intrinsic.math", INTRINSIC_MATH);
   if (number) own("intrinsic.number", INTRINSIC_NUMBER);
@@ -446,6 +567,7 @@ function closureAssumptions({ loops, more = 0, imports, constants, called, math,
 export function assumptionsOf(
   file: string, domain: Claim["inputDomain"], preconditions: Clause[], effects: Claim["effects"] = [],
   closure: Closure = { loops: [], imports: false }, strings = false, arrays = false, taggedArrays = false,
+  reads: ReturnType<typeof computedReadsOf> = {},
 ): Assumption[] {
   const records = domain.some((parameter) => parameter.type === "record" ||
     (parameter.type === "array" && parameter.element === "record"));
@@ -476,6 +598,7 @@ export function assumptionsOf(
     ...preconditions.map(({ id, text }): Assumption =>
       ({ id, text: `every caller satisfies: ${text}`, source: "contracts.json", origin: "contract" })),
     ...closureAssumptions(closure),
+    ...computedReadAssumptions(reads),
     ...(records || arrays ? [interference] : []),
   ];
 }
@@ -625,7 +748,8 @@ export function validateReceipt(value: unknown): string | null {
     return digest;
   };
   return checkRun(receipt) ?? checkSpans(receipt.diagnostics) ?? checkArtifacts(receipt, hashes) ?? first(receipt.targets, (target, i) => {
-    const found = checkVersion(target, receipt) ?? checkTarget(target, i, receipt, digestOf) ?? checkEvidence(target, i, receipt, hashes);
+    const found = checkVersion(target, receipt) ?? checkTarget(target, i, receipt, digestOf) ?? checkEvidence(target, i, receipt, hashes) ??
+      checkAside(target);
     return found === null ? null : `targets/${i}: ${found}`;
   }) ?? checkCycles(receipt.targets) ??
     laterProblem(receipt) ??
@@ -638,6 +762,36 @@ function first<T>(items: T[], check: (item: T, index: number) => string | null):
     if (found !== null) return found;
   }
   return null;
+}
+
+// What the receipt says beside the proof has to fit the claim and the status.
+function checkAside({ status, claim, replay, candidateInputs, caveats = [], clauseAnswers }: TargetResult): string | null {
+  const ofClaim = ({ code, clauseId, callee }: Caveat) => status === "PROVED" && claim !== undefined &&
+    (clauseId !== undefined) === code.startsWith("CLAUSE_") &&
+    (clauseId === undefined || claim.postconditions.some(({ id }) => id === clauseId)) &&
+    (callee === undefined || (clauseId === undefined && callee < (claim.callees?.length ?? 0)));
+  if (!caveats.every(ofClaim)) return "a caveat that does not fit the target";
+  // A proof that rests on such places says so, with the number of its claim.
+  const read = status === "PROVED" && claim?.computedReads ? [claim.computedReads.places.length] : [];
+  const marks = caveats.filter(({ code }) => code === "COMPUTED_READS_ASSUMED").map(({ places }) => places);
+  if (!isDeepStrictEqual(marks, read)) return "the mark of the computed reads is not that of the claim";
+  const said = (mark: Caveat["code"]) => caveats.filter(({ code }) => code === mark).map(({ places, entries }) => ({ places, entries }));
+  const taken = status === "PROVED" && claim?.takenBuiltins ? [printedMark(claim.takenBuiltins, takenText)] : [];
+  if (!isDeepStrictEqual(said("BUILTIN_TAKEN_ASSUMED"), taken)) return "the mark of the built-ins taken as values is not that of the claim";
+  const handed = status === "PROVED" && claim?.handedBuiltins ? [printedMark(claim.handedBuiltins, handedText)] : [];
+  if (!isDeepStrictEqual(said("BUILTIN_HANDED_ASSUMED"), handed)) return "the mark of the design types is not that of the claim";
+  const answered = ({ clauseId, answer, witness }: ClauseAnswer, i: number) => clauseId === claim!.postconditions[i]!.id &&
+    (answer === "meaningful") === (witness !== undefined) && (witness === undefined || checkInput(fromFile(witness.input), claim!.inputDomain) === null) &&
+    // The mark of a clause and its answer say the same.
+    answer === (caveats.find((one) => one.clauseId === clauseId)?.code === "CLAUSE_ALWAYS_TRUE" ? "empty"
+      : caveats.some((one) => one.clauseId === clauseId) ? "unknown" : "meaningful");
+  if (clauseAnswers && (status !== "PROVED" || clauseAnswers.length !== claim?.postconditions.length || !clauseAnswers.every(answered))) {
+    return "a clause answer that does not fit the target";
+  }
+  if (candidateInputs === undefined) return null;
+  const fits = claim !== undefined && status !== "PROVED" && status !== "VIOLATION" &&
+    (candidateInputs.inputs.length === 0) === (candidateInputs.unavailable !== undefined) && candidateInputs.inputs.every((input) => checkInput(fromFile(input), claim.inputDomain) === null);
+  return fits ? null : "candidate inputs that do not fit the target";
 }
 
 function checkVersion({ claim, obligations, reasonCode }: TargetResult, { schemaVersion }: Receipt): string | null {
@@ -681,8 +835,8 @@ function checkSpans(diagnostics: Diagnostic[]): string | null {
 }
 
 // The files that a bundle may hold (design "Bundle"). Another one could make a statement that nobody checks.
-const NAMED = /^((contracts|toolchain|witnesses|links|invocations)\.json|source\/[\s\S]*\.saved|targets\/(0|[1-9][0-9]*)\/((program|precondition)\.vpr|(map|resolved-contract|obligations|runner-result|precondition-result|replay)\.json|(precondition-)?log\.txt))$/;
-const NEW_IN_3 = /^(invocations\.json|targets\/[0-9]+\/(map|resolved-contract)\.json)$/;
+const NAMED = /^((contracts|toolchain|witnesses|links|invocations)\.json|source\/[\s\S]*\.saved|targets\/(0|[1-9][0-9]*)\/((program|precondition)\.vpr|(map|resolved-contract|obligations|runner-result|precondition-result|probe-result|replay)\.json|(precondition-|probe-)?log\.txt|probe\.vpr))$/;
+const NEW_IN_3 = /^(invocations\.json|targets\/[0-9]+\/((map|resolved-contract|probe-result)\.json|probe-log\.txt|probe\.vpr))$/;
 
 function checkArtifacts(receipt: Receipt, hashes: Map<string, string>): string | null {
   if (hashes.size !== receipt.artifacts.length) return "an artifact is listed twice";
@@ -1339,11 +1493,12 @@ function checkTarget(result: TargetResult, index: number, receipt: Receipt, dige
   if (wrongDomain !== null) return wrongDomain;
   const closure = closureOf(index, (at) => targets[at] && { file: targets[at].target.relativePath, symbol: targets[at].target.symbol, claim: targets[at].claim });
   const assumptions = assumptionsOf(target.relativePath, claim.inputDomain, claim.preconditions, claim.effects, closure,
-    hasStrings(claim), hasArrays(claim), claim.features.includes("heap.array.tagged"));
+    hasStrings(claim), hasArrays(claim), claim.features.includes("heap.array.tagged"), claim);
   if (!isDeepStrictEqual(claim.assumptions, assumptions)) {
     return "the assumptions are not those of the claim";
   }
   if (claim.features.some((feature, i) => i > 0 && feature <= claim.features[i - 1]!)) return "features are not sorted, or one is listed twice";
+  if (claim.searchedFiles?.some(({ path }, i, all) => i > 0 && path <= all[i - 1]!.path)) return "searchedFiles are not sorted by path, each once";
   const wrongEffects = effectsProblem(claim);
   if (wrongEffects !== null) return wrongEffects;
   const wrongConstants = constantsProblem(claim);

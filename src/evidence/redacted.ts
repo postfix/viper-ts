@@ -42,11 +42,16 @@ export function redacted({ requestId, status, confinement, toolchain: used, targ
     // Without the text of the mechanism.
     ...(confinement && { confinement: confinement.mode }),
     toolchain: toolchain(used),
-    targets: targets.map(({ target, status: of, reasonCode, obligations }) => ({
+    targets: targets.map(({ target, status: of, reasonCode, obligations, caveats }) => ({
       file: relative(target.relativePath) ? target.relativePath : null,
       symbol: IDENTIFIER.test(target.symbol) ? target.symbol : null,
       status: of,
       reasonCode,
+      // Without the positions, so that a PROVED target that is marked does not read as a plain one.
+      ...(caveats && { caveats: caveats.map(({ code, clauseId, callee, places }) => ({
+        code, ...(clauseId !== undefined && { clauseId }), ...(callee !== undefined && { callee }),
+        ...(places !== undefined && { places }),
+      })) }),
       obligations: obligations.map(({ id, kind, state, gaveUp }) => ({ id, kind, state, ...(gaveUp && { gaveUp }) })),
     })),
   };

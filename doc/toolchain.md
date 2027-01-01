@@ -135,6 +135,8 @@ A build with Java 21.0.13.1, from a clean checkout in which the Silicon submodul
 echo "$(jq -r .tools.runner.sha256 toolchain.lock.json)  $PREFIX/viper-ts-runner.jar" | sha256sum -c -
 ```
 
+Two tests hold the pins to the sources: `tests/unit/pins.test.ts` builds `viper-confine` (it needs `VIPER_TS_ZIG`) and `tests/backend/pins.test.ts` builds the JAR (it needs `VIPER_TS_SBT`, the path of sbt, and removes the `target` folders under `runner/` first). Each is skipped, with the reason, without its variable.
+
 A mismatch is an error: `check-env` reports it, and `verify` does not run that JAR. Do not edit the lock file to fit the JAR. Look for a change in the checkout or another Java, and build again.
 
 ### What the runner build checks, and what it does not

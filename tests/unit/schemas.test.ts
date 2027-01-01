@@ -37,6 +37,7 @@ const SCHEMAS = {
   "replay.json": loadSchema("replay"),
   "runner-result.json": loadSchema("runner-result"),
   "precondition-result.json": loadSchema("runner-result"),
+  "probe-result.json": loadSchema("runner-result"),
 };
 const checkRedacted = loadSchema("redacted-report");
 
@@ -223,6 +224,7 @@ const CASES: Record<string, Case> = {
 
 // The reasons of the receipt's schema that no case here ends with, and why.
 const ELSEWHERE: Record<string, string> = {
+  BUILTIN_MAY_CHANGE: "javascript.test.ts", CALL_MAY_BE_EARLY: "javascript.test.ts",
   UNSUPPORTED_PLATFORM: "another computer", UNSUPPORTED_COMPILER_VERSION: "another TypeScript",
   UNSUPPORTED_COMPILER_OPTIONS: "a run of verify.test.ts", INVALID_ARGUMENTS: "the command line", INVALID_PROJECT: "the project's configuration",
   INVALID_WITNESS_FILE: "verify.test.ts", PATH_NOT_ALLOWED: "verify.test.ts", SOURCE_CHANGED: "a change during the run",

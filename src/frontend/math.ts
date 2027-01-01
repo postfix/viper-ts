@@ -1,14 +1,15 @@
 import { setImmediate } from 'node:timers/promises';
+import { isCast, reachedThroughKeys } from './reached.ts';
 // `Math` (doc/viper-ts-m5-rest-design.md, "Math"): the accepted functions and constants, which `Math` the name
 // means, and the search of the project for code that changes it.
 import { createScanner } from 'typescript/ast/scanner';
 import {
   NodeFlags, SyntaxKind, type BinaryExpression, type BindingElement, type ComputedPropertyName, type ElementAccessExpression,
-  type Identifier, type Node,
-  type PropertyAccessExpression, type PropertyAssignment, type ShorthandPropertyAssignment, type SourceFile,
+  type Expression, type Identifier, type Node, type PostfixUnaryExpression, type PrefixUnaryExpression,
+  type PropertyAccessExpression, type PropertyAssignment, type ShorthandPropertyAssignment, type SourceFile, type Statement,
 } from 'typescript/ast';
 import {
-  isConditionalType, isIndexedAccessType, isSubstitutionType, isTypeParameter, isTypeReference, SymbolFlags, TypeFlags,
+  isConditionalType, isIndexedAccessType, isSubstitutionType, isTypeParameter, isTypeReference, isUnionType, SymbolFlags, TypeFlags,
   type Checker, type CompilerOptions, type Symbol, type Type,
 } from 'typescript/async';
 
@@ -211,7 +212,7 @@ const isAssignment = (kind: SyntaxKind) => kind >= SyntaxKind.FirstAssignment &&
 // Whether the expression `node` is written: by an assignment, also inside a pattern, `++`, `--` or `delete`, or as
 // the target of a loop.
 const writes = new WeakMap<Node, boolean>();
-const written = (node: Node): boolean => climbed(writes, node, writtenHere);
+export const written = (node: Node): boolean => climbed(writes, node, writtenHere);
 // The answer at this node, or nothing when that of its parent is the answer.
 function writtenHere(node: Node): boolean | undefined {
   const parent = node.parent;
@@ -252,6 +253,38 @@ function directRead(node: Node): PropertyAccessExpression | undefined {
   const access = node.parent as PropertyAccessExpression;
   if (access.kind !== SyntaxKind.PropertyAccessExpression || access.expression !== node || access.questionDotToken) return;
   return written(access) ? undefined : access;
+}
+
+// Whether the value is taken apart by a pattern that names members of it.
+function takesMembers(value: Node, members: ReadonlySet<string>): boolean {
+  const node = unwrapped(value);
+  const declaration = node.parent as unknown as { kind: SyntaxKind; initializer?: Node; name?: Node };
+  if (declaration.kind !== SyntaxKind.VariableDeclaration || declaration.initializer !== node
+    || declaration.name!.kind !== SyntaxKind.ObjectBindingPattern) return false;
+  const { elements } = declaration.name as unknown as { elements: readonly BindingElement[] };
+  return elements.every(({ dotDotDotToken, propertyName, name }) => {
+    const key = (propertyName ?? name) as Node;
+    return !dotDotDotToken && key.kind === SyntaxKind.Identifier && members.has((key as Identifier).text);
+  });
+}
+
+// Whether the value is called by a key that its declared type keeps among the members.
+async function callsMember(checker: Checker, value: Node, members: ReadonlySet<string>): Promise<boolean> {
+  const node = unwrapped(value);
+  const access = node.parent as ElementAccessExpression;
+  if (access.kind !== SyntaxKind.ElementAccessExpression || access.expression !== node) return false;
+  const caller = unwrapped(access).parent as unknown as { kind: SyntaxKind; expression?: Node };
+  if (caller.kind !== SyntaxKind.CallExpression || caller.expression !== unwrapped(access)
+    || isCast(access.argumentExpression)) return false;
+  const named = async (type: Type): Promise<boolean> => {
+    if (type.isUnionType()) {
+      for (const part of await type.getTypes()) if (!await named(part)) return false;
+      return true;
+    }
+    return !!(type.flags & TypeFlags.StringLiteral) && members.has(String((type as unknown as { value: string }).value));
+  };
+  const type = await checker.getTypeAtLocation(access.argumentExpression);
+  return !!type && named(type);
 }
 
 // The expressions whose type can be that of the global object.
@@ -458,6 +491,8 @@ async function writtenByCompiler(options: CompilerOptions, searched: Intrinsic, 
 }
 
 export interface Search {
+  /** The parameters that a call in a searched file gives a value of another type. */
+  lied: () => Promise<(parameter: Node) => boolean>;
   options: CompilerOptions;
   checker: Checker;
   isLibrary: IsLibrary;
@@ -475,6 +510,35 @@ const answered = new WeakMap<Search, {
   isMathType: (type: Type) => Promise<boolean>;
 }>();
 // What gives `this` a value of its own.
+// The helpers that the compiler writes at the top of a CommonJS file, each as
+// `var NAME = (this && this.NAME) || ...`.
+const EMITTED_HELPERS = new Set([
+  '__addDisposableResource', '__assign', '__asyncDelegator', '__asyncGenerator', '__asyncValues', '__await', '__awaiter',
+  '__classPrivateFieldGet', '__classPrivateFieldIn', '__classPrivateFieldSet', '__createBinding', '__decorate', '__disposeResources',
+  '__esDecorate', '__exportStar', '__extends', '__generator', '__importDefault', '__importStar', '__makeTemplateObject', '__metadata',
+  '__param', '__propKey', '__read', '__rest', '__rewriteRelativeImportExtension', '__runInitializers', '__setFunctionName',
+  '__setModuleDefault', '__spread', '__spreadArray', '__values',
+]);
+
+// Whether `this` is one of the two in such a line, which only reads the helper of that name.
+function readsEmittedHelper(node: Node): boolean {
+  const named = (access: Node): string | undefined => {
+    if (access.kind !== SyntaxKind.PropertyAccessExpression) return undefined;
+    const { expression, name } = access as PropertyAccessExpression;
+    return expression.kind === SyntaxKind.ThisKeyword && name.kind === SyntaxKind.Identifier ? (name as Identifier).text : undefined;
+  };
+  const both = (named(node.parent) === undefined ? node.parent : node.parent.parent) as BinaryExpression;
+  if (both.kind !== SyntaxKind.BinaryExpression || both.operatorToken.kind !== SyntaxKind.AmpersandAmpersandToken
+    || both.left.kind !== SyntaxKind.ThisKeyword) return false;
+  const helper = named(both.right);
+  const brackets = both.parent;
+  const either = brackets.parent as BinaryExpression;
+  if (helper === undefined || !EMITTED_HELPERS.has(helper) || brackets.kind !== SyntaxKind.ParenthesizedExpression
+    || either.kind !== SyntaxKind.BinaryExpression || either.operatorToken.kind !== SyntaxKind.BarBarToken || either.left !== brackets) return false;
+  const declaration = either.parent as unknown as { kind: SyntaxKind; name?: Node };
+  return declaration.kind === SyntaxKind.VariableDeclaration && (declaration.name as Identifier).text === helper;
+}
+
 const OWN_THIS = new Set([
   SyntaxKind.FunctionDeclaration, SyntaxKind.FunctionExpression, SyntaxKind.ClassDeclaration, SyntaxKind.ClassExpression,
   SyntaxKind.MethodDeclaration, SyntaxKind.Constructor, SyntaxKind.GetAccessor, SyntaxKind.SetAccessor,
@@ -525,6 +589,8 @@ export async function mathChangeIn(search: Search, file: SourceFile): Promise<No
 
   const unnamed = await writtenByCompiler(options, searched, file, nodes);
   if (unnamed) return unnamed;
+  const computed = await reachedThroughKeys(checker, file, nodes, searched, MEMBERS_OF[searched], search.lied);
+  if (computed) return computed;
 
   // A declaration of the project itself, which the JavaScript has: not one of a library or of a package, and one
   // that surely writes the name, for a bare name in this file.
@@ -683,6 +749,7 @@ export async function mathChangeIn(search: Search, file: SourceFile): Promise<No
   for (const node of nodes) {
     if (due()) await turn();
     count();
+    if (node.kind === SyntaxKind.ThisKeyword && readsEmittedHelper(node)) continue;
     // A value that has the type of the global object, whatever its name is.
     if (isValue(node) && await holdsGlobal(node) && !staysInside(node, searched)) return node;
     if (node.kind === SyntaxKind.ThisKeyword && script && topThis(node) && !staysInside(node, searched)) return node;
@@ -729,6 +796,10 @@ export async function mathChangeIn(search: Search, file: SourceFile): Promise<No
       const caller = unwrapped(node).parent as unknown as { kind: SyntaxKind; expression?: Node };
       if (searched === 'Number' && caller.expression === unwrapped(node)
         && (caller.kind === SyntaxKind.CallExpression || caller.kind === SyntaxKind.NewExpression)) continue;
+      // `const { floor, ceil } = Math` reads members by their names.
+      if (takesMembers(node, MEMBERS_OF[searched])) continue;
+      // `Math[which](a, b)`: no function of `Math` or `Number` changes it. One of `Object` can.
+      if (searched !== 'Object' && await callsMember(checker, node, MEMBERS_OF[searched])) continue;
       // The global as a value: only the object of a direct read or call of a member that the library declares.
       const access = isValue(node) && parent.kind !== SyntaxKind.ShorthandPropertyAssignment ? directRead(node) : undefined;
       if (!access || !MEMBERS_OF[searched].has((access.name as Identifier).text)) return node;

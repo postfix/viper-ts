@@ -20,7 +20,7 @@
         "required": ["target", "tool", "program", "arguments", "environment"],
         "properties": {
           "target": { "type": ["integer", "null"], "minimum": 0 },
-          "tool": { "enum": ["compiler", "runner", "precondition", "container"] },
+          "tool": { "enum": ["compiler", "runner", "precondition", "probe", "container"] },
           "program": { "type": "string" },
           "arguments": { "type": "array", "items": { "type": "string" } },
           "environment": { "type": "object", "additionalProperties": { "type": "string" } },

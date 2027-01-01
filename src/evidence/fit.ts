@@ -90,8 +90,8 @@ const smallerResult = (name: string): Smaller => (bytes, target) => {
 // In the order in which they are given up.
 const STEPS: [string, Smaller][][] = [
   [["replay.json", smallerRecord]],
-  ["log.txt", "precondition-log.txt"].map((name) => [name, smallerLog(name)]),
-  ["runner-result.json", "precondition-result.json"].map((name) => [name, smallerResult(name)]),
+  ["log.txt", "precondition-log.txt", "probe-log.txt"].map((name) => [name, smallerLog(name)]),
+  ["runner-result.json", "precondition-result.json", "probe-result.json"].map((name) => [name, smallerResult(name)]),
 ];
 
 // The values of each file, counted once: verify looks after every target.
@@ -104,7 +104,7 @@ function marksOf(path: string, bytes: Uint8Array): number {
   return marks;
 }
 
-const RESULT = /^targets\/(\d+)\/((?:precondition|runner)-result\.json)$/;
+const RESULT = /^targets\/(\d+)\/((?:precondition|runner|probe)-result\.json)$/;
 
 function namesOf(bytes: Uint8Array): number {
   const names = new Set<string>();

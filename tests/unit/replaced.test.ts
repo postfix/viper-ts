@@ -191,8 +191,9 @@ test("an export through which a loader hands out another object", LIMIT, async (
     thenPattern: [`${G}export const { then } = { then: (r: (v: unknown) => void): void => r({ g: 1 }) };\n`, then],
     wholeExports: [`${G}const o = { g: 1 };\nexport { o as "module.exports" };\n`, whole],
   });
+  // The target itself: an awaiting importer calls it with its own two functions, which no requires clause covers.
   const project = await projectOf(t, { a: "export function then(n: bigint): bigint { return n; }\n" });
-  assert.deepEqual((await check(project, "a", "then")).rejections, []);
+  assert.match((await check(project, "a", "then")).rejections.map(({ message }) => message).join(), /^the file exports then,/);
 });
 
 // Node runs such a file as a script: `module.exports`, `this` and `require` can give a caller anything under

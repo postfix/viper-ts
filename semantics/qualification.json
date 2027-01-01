@@ -93,8 +93,8 @@
   }
  ],
  "evidence": {
-  "commit": "9e9320fcddac6ba9eb2f669787fcfa48fbc94d7d99143f58c30a292ca691673f",
-  "tested": "cc41e3ebd8c1b7393a82de6d3160291b65d0369d9d1b70905ffb8aa9040746ab",
+  "commit": "9f74674315bd2b78ba6c23d91b80aa3eb15d4177fb9d7b54cb72292874458a25",
+  "tested": "33e258055c3e79933287353d1bb7a5fe0f60d69c0faa5660b9498237cca3deb6",
   "toolchain": {
    "parser": {
     "version": "7.1.2",
@@ -114,7 +114,7 @@
    },
    "runner": {
     "version": "0.1.0",
-    "sha256": "523573dd6df06f59a590700213f39e2db82324b733651c10ad9ed86551378081"
+    "sha256": "a79599e77967b203832b0560394431af52ad4a52571ad19a63c1848f506ea3af"
    },
    "z3": {
     "version": "4.13.3",
@@ -139,16 +139,16 @@
    },
    {
     "command": "npm run test:unit",
-    "tests": 4834,
-    "passed": 4834,
+    "tests": 5434,
+    "passed": 5434,
     "failed": 0,
     "skipped": 0,
     "skippedTests": []
    },
    {
     "command": "npm run test:backend",
-    "tests": 420,
-    "passed": 420,
+    "tests": 434,
+    "passed": 434,
     "failed": 0,
     "skipped": 0,
     "skippedTests": []
@@ -1295,7 +1295,7 @@
    "byMark": {
     "prove": 340,
     "counterexample": 216,
-    "UNSUPPORTED_SYNTAX": 80,
+    "UNSUPPORTED_SYNTAX": 77,
     "UNSUPPORTED_CALL": 17,
     "MISSING_INVARIANT": 4,
     "UNSUPPORTED_TYPE": 28,
@@ -1306,7 +1306,9 @@
     "INVALID_CONTRACT": 18,
     "VACUOUS_CONTRACT": 3,
     "not_proved": 30,
-    "INVALID_PROJECT": 1
+    "INVALID_PROJECT": 1,
+    "BUILTIN_MAY_CHANGE": 2,
+    "CALL_MAY_BE_EARLY": 1
    },
    "byStatus": {
     "PROVED": 340,

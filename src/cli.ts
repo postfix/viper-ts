@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 import { mkdirSync, mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { probeReplay } from "./evidence/container.ts";
 import { interrupted, isInterrupted, leave, onInterrupt, saveAndCleanEnvironment } from "./process.ts";
 import type { ReportOptions } from "./report.ts";
 import type { ReproduceOptions } from "./reproduce.ts";
-import { escaped, printStack, removeFolderOrName, TERMINAL } from "./terminal.ts";
+import { escaped, printStack, removeFolderOrName, TERMINAL, withoutHome } from "./terminal.ts";
 import { checkEnv, LOCK_PATH } from "./toolchain.ts";
 import type { VerifyOptions } from "./verify.ts";
 
@@ -90,6 +90,24 @@ function verifyArguments(args: string[]): VerifyArguments | string {
   return { projectFile, contracts: given.get("contracts")!, out: given.get("out")!, timeoutMs, ...(witnesses && { witnesses }) };
 }
 
+type AnalyzeArguments = Pick<VerifyOptions, "projectFile" | "contracts">;
+
+function analyzeArguments(args: string[]): AnalyzeArguments | string {
+  const given = valuesOf(args, ["project", "contracts"], ["project", "contracts"]);
+  if (typeof given === "string") return given;
+  const projectFile = given.get("project")!;
+  if (!projectFile.endsWith(".json")) return "--project must name a file that ends in .json";
+  return { projectFile, contracts: given.get("contracts")! };
+}
+
+async function runAnalyze(args: AnalyzeArguments): Promise<void> {
+  const { analyzeProject } = await import("./verify.ts");
+  const { folder, host } = prepare();
+  const { output, exitCode } = await analyzeProject({ ...args, lockPath: LOCK_PATH, host, workDir: folder });
+  removeFolder();
+  await finish(output, exitCode);
+}
+
 async function runVerify(args: VerifyArguments): Promise<void> {
   // Loaded here only: check-env must also run when a package of the analysis is missing.
   const { verify } = await import("./verify.ts");
@@ -138,6 +156,7 @@ function usageError(args: string[]): string | undefined {
   const [command, extra] = positionals;
   // Only a command line that starts with verify is read as one, so an option before it hides it.
   if (args[0]?.startsWith("-") && positionals.includes("verify")) return "The command verify must come first";
+  if (args[0]?.startsWith("-") && positionals.includes("analyze")) return "The command analyze must come first";
   if (command !== undefined && command !== "check-env") return `Unknown command: ${command}`;
   for (const token of tokens) {
     if (token.kind !== "option") continue;
@@ -162,7 +181,9 @@ process.on("uncaughtException", async (error) => {
   leave(3);
 });
 
-const invalid = (message: string) => finish({ status: "INPUT_ERROR", reasonCode: "INVALID_ARGUMENTS", message }, 2);
+// The message can repeat an argument.
+const invalid = (message: string) =>
+  finish({ status: "INPUT_ERROR", reasonCode: "INVALID_ARGUMENTS", message: withoutHome(message, homedir()) }, 2);
 
 const [command, ...rest] = process.argv.slice(2);
 if (command === "verify") {
@@ -171,6 +192,13 @@ if (command === "verify") {
   else {
     internalError = () => ({ status: "TOOL_ERROR", reasonCode: "INTERNAL_ERROR", diagnostics: [], receipt: null, targets: [] });
     await runVerify(args);
+  }
+} else if (command === "analyze") {
+  const args = analyzeArguments(rest);
+  if (typeof args === "string") await invalid(args);
+  else {
+    internalError = () => ({ status: "TOOL_ERROR", reasonCode: "INTERNAL_ERROR", diagnostics: [], targets: [] });
+    await runAnalyze(args);
   }
 } else if (command === "reproduce") {
   const args = reproduceArguments(rest);

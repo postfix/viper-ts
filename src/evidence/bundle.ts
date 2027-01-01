@@ -6,6 +6,7 @@ import { setImmediate as turn } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import { linked } from "../frontend/links.ts";
 import { sha256 } from "../hash.ts";
+import { codeDigest } from "../toolchain.ts";
 import { loadSchema, parseProjectJson, structureOf } from "../json.ts";
 import { commentBytes, mapProblem, PROGRAM_NAMES, type MapFile } from "../silver/map.ts";
 import { contractProblem, type ResolvedContract } from "./contract.ts";
@@ -20,6 +21,7 @@ export interface Links {
   unreadFiles: string[];
   unreadFolders: string[];
   outside?: string[];
+  unsearchedLink?: string;
   absoluteBase?: string;
 }
 
@@ -45,7 +47,7 @@ export interface Bundle {
 }
 
 export class BundleError extends Error {
-  // "version": a bundle of receipt schema version 1, which this version cannot check.
+  // "version": a bundle of receipt schema version 1, or one of another build that this one refuses.
   readonly reasonCode: "OUTPUT_EXISTS" | "EVIDENCE_WRITE_FAILED" | "bundle" | "version";
   constructor(reasonCode: BundleError["reasonCode"], message: string) {
     super(message);
@@ -100,7 +102,7 @@ function exists(path: string): boolean {
   }
 }
 
-const PROGRAM = /^targets\/\d+\/(program|precondition)\.vpr$/;
+const PROGRAM = /^targets\/\d+\/(program|precondition|probe)\.vpr$/;
 const MAP = /^targets\/\d+\/map\.json$/;
 // The files that version 3 adds, which have their own room.
 export const isAdded = (path: string) => /^(invocations\.json|targets\/\d+\/(map|resolved-contract)\.json)$/.test(path);
@@ -186,10 +188,11 @@ function layOut({ receipt, files, source }: BundleContents): { receipt: Receipt;
     return { path, bytes };
   });
   if (source !== undefined) {
-    const { outside, absoluteBase } = source;
+    const { outside, unsearchedLink, absoluteBase } = source;
     const links: Links = {
       schemaVersion: 1, links: source.links, unreadFiles: source.unreadFiles, unreadFolders: source.unreadFolders,
-      ...(outside && { outside }), ...(absoluteBase !== undefined && { absoluteBase }),
+      ...(outside && { outside }), ...(unsearchedLink !== undefined && { unsearchedLink }),
+      ...(absoluteBase !== undefined && { absoluteBase }),
     };
     const problem = checkLinks(links);
     if (problem !== null) throw new Error(problem);
@@ -519,7 +522,7 @@ async function containerProblem(
 async function checkStarts({ receipt, files }: Bundle): Promise<void> {
   const bytes = files.get("invocations.json");
   if (!bytes) {
-    if ([...files.keys()].some((path) => /^targets\/\d+\/(precondition-)?log\.txt$/.test(path))) {
+    if ([...files.keys()].some((path) => /^targets\/\d+\/(precondition-|probe-)?log\.txt$/.test(path))) {
       throw new BundleError("bundle", "there is a log of the runner and no invocations.json");
     }
     return;
@@ -541,17 +544,27 @@ export async function readBundle(folder: string): Promise<Bundle> {
     if (!found.delete("receipt.json")) throw new BundleError("bundle", "no receipt.json");
     checkSizes([...found].map(([path, size]) => [path, Math.min(size, maxBytesOf(path))]), "bundle", Math.min(receiptSize!, MAX_RECEIPT_BYTES));
     let older = false;
+    let made: Partial<Receipt> | null | undefined;
+    // Another build can have written texts and forms of a receipt that this one does not: what the check of
+    // the receipt refuses then says nothing about the evidence.
+    const refused = async (error: unknown): Promise<never> => {
+      const digest = made?.toolchain?.codeDigest;
+      if (digest === undefined || digest === await codeDigest()) throw error;
+      throw new BundleError("version", `the bundle (receipt version ${made!.schemaVersion}) was made by another build of Viper-TS, ` +
+        "and this build cannot check it: run `viper-ts reproduce` with the build that made it, or `viper-ts verify` on the project again");
+    };
     const count = valueCounter("bundle");
     const text = await readSmall(join(folder, "receipt.json"), MAX_RECEIPT_BYTES);
     count("receipt.json", text);
     const receipt = await parseProjectJson<Receipt>(text, {
       maxBytes: MAX_RECEIPT_BYTES,
       validate: (value) => {
+        made = value as Partial<Receipt> | null;
         older = (value as { schemaVersion?: unknown } | null)?.schemaVersion === 1;
         return validateReceipt(value);
       },
     }).catch((error: unknown) => {
-      if (!older) throw error;
+      if (!older) return refused(error);
       throw new BundleError("version", `the bundle has receipt schema version 1 and this version of Viper-TS reads versions 2 to ${
         RECEIPT_VERSION}: repeat it with the version that made it`);
     });

@@ -1939,9 +1939,14 @@ class Writer {
 
   // The entry values, which exist only for a counterexample: Silicon lists no contents of fields.
   private entryValues() {
-    return layout(this.fn).effects.map((effect) => {
+    return layout(this.fn).effects.flatMap((effect) => {
       const field = fieldIndex(this.fn, effect.field);
-      return { name: entryName(effect.parameter, field), type: this.fn.fields[field]!.type, cell: this.cell(effect), span: effect.span };
+      const name = entryName(effect.parameter, field);
+      const { span } = effect;
+      const own = { name, type: this.fn.fields[field]!.type as Type, cell: this.cell(effect), span };
+      // Of a nullable field, the tag too: the value alone says nothing of `null` and `undefined`.
+      const tag = this.tagCell(effect);
+      return tag === undefined ? [own] : [{ name: `${name}_t`, type: 'nullish' as Type, cell: tag, span }, own];
     });
   }
 
@@ -1981,7 +1986,10 @@ class Writer {
       if (parameter.type !== 'record[]') continue;
       for (const { reference, fields } of recordSlots(this.fn, parameter)) {
         this.write(`${indent}var ${reference}: Ref\n`);
-        for (const { entry, type } of fields) this.write(`${indent}var ${entry}: ${this.type(type)}\n`);
+        for (const { name, entry, type } of fields) {
+          if (this.parts(name).length > 1) this.write(`${indent}var ${entry}_t: Int\n`);
+          this.write(`${indent}var ${entry}: ${this.type(type)}\n`);
+        }
       }
     }
   }
@@ -1999,14 +2007,18 @@ class Writer {
       for (const { index, reference, fields } of recordSlots(this.fn, parameter)) {
         this.write(`${indent}if (${index} < js_length(${array})) {\n`);
         this.write(`${indent}  ${reference} := ${recordElement(array, String(index))}\n`);
-        for (const { name, entry } of fields) this.write(`${indent}  ${entry} := ${reference}.${this.fieldName(name)}\n`);
+        for (const { name, entry } of fields) {
+          const parts = this.parts(name);
+          if (parts.length > 1) this.write(`${indent}  ${entry}_t := ${reference}.${parts[0]}\n`);
+          this.write(`${indent}  ${entry} := ${reference}.${parts.at(-1)}\n`);
+        }
         this.write(`${indent}}\n`);
       }
     }
   }
 
   // The prelude, the helpers and the fields in front of the method, the helpers in the order of their file.
-  program(method: string): Program & { offset: number } {
+  program(...methods: string[]): Program & { offset: number } {
     // A helper brings the helpers that it calls: the iteration also visits the names that it adds.
     for (const name of this.helpers) {
       for (const other of HELPERS.keys()) if (HELPERS.get(name)!.text.includes(`${other}(`)) this.helpers.add(other);
@@ -2031,7 +2043,7 @@ class Writer {
       + (this.usesArrays ? `${ARRAY_PRELUDE}\n${INDEX_PRELUDE}\n` : '')
       + used.map(([, { text }]) => `${text}\n`).join('') + this.fields
       + [...this.initialisers].sort().join('');
-    const members = [...used.map(([name]) => name).filter((name) => name !== 'js_num_rem'), method];
+    const members = [...used.map(([name]) => name).filter((name) => name !== 'js_num_rem'), ...methods];
     if (prefix.length + this.text.length > this.limit) throw new ProgramLimitError(this.limit);
 
     const lines: (Origin | undefined)[] = [];
@@ -2094,7 +2106,7 @@ class Writer {
       return before + low + 1;
     };
     for (const { name, at, callee } of this.headers) headers.push({ name, line: lineAt(at), callee });
-    headers.push({ name: method, line: lineAt(this.text.indexOf(`method ${method}(`)) });
+    for (const method of methods) headers.push({ name: method, line: lineAt(this.text.indexOf(`method ${method}(`)) });
     // Domain functions are not members: Silicon does not report them as checked.
     return { text: prefix + this.text, members, lines, headers, offset: prefix.length };
   }
@@ -2412,16 +2424,10 @@ function signature(out: Writer, name: string, bounded = false): void {
   }
 }
 
-/**
- * Throws ProgramLimitError when the text would be longer than `maxBytes`. The limit stands in an object, so that
- * `functions.map(emitProgram)` cannot hand an index to it.
- */
-export function emitProgram(
-  fn: FunctionIr, { maxBytes = MAX_PROGRAM_LENGTH }: { maxBytes?: number } = {},
-): Program & { obligations: Listed[]; added: Listed[] } {
-  const out = new Writer(fn, maxBytes);
-  out.callees();
-  signature(out, `m_${plain(fn.name)}`, true);
+// The method that is proved: its contract and the body of `out.fn`.
+function writeMethod(out: Writer, name: string): void {
+  const { fn } = out;
+  signature(out, name, true);
   out.from(fn.span, 'block');
   out.write('\n{\n');
   const { temporaries, body } = inTemporaries(fn.body);
@@ -2443,10 +2449,61 @@ export function emitProgram(
     }
   }
   out.growingSets(body, '  ');
-  if (fn.parameters.some(({ type }) => isArray(type))) out.counters = countersOf(fn, body);
+  out.counters = fn.parameters.some(({ type }) => isArray(type)) ? countersOf(fn, body) : undefined;
   out.statements(body, '  ');
   out.from(fn.span, 'block');
   out.write('  label l_end\n}\n');
+}
+
+export const NEVER_PROBE = 'p_never';
+export const clauseProbe = (id: string) => `p_${plain(id).replace(/_$/, '')}`;
+
+/**
+ * One method for each probe, which Silicon is to refuse at its postcondition. The probe of one of the
+ * `clauses` of ensures proves that clause after a call of a function that is known by its effects alone, so for any
+ * result and any allowed change. `never` proves `false` of the body.
+ */
+export function emitProbes(
+  fn: FunctionIr, { clauses, never }: { clauses: readonly string[]; never: boolean }, maxBytes: number,
+): { text: string; members: string[] } {
+  const { span } = fn;
+  // Without clauses: a caller of it learns only what its effects and types say.
+  const unknown = { file: '', symbol: fn.name, target: -1, fn: { ...fn, requires: [], ensures: [], callees: [], body: [] } };
+  const all: FunctionIr = clauses.length > 0 ? { ...fn, callees: [...fn.callees, unknown] } : fn;
+  const out = new Writer(all, maxBytes);
+  out.callees();
+  const members: string[] = [];
+  const probe = (name: string, of: FunctionIr) => {
+    out.fn = of;
+    writeMethod(out, name);
+    out.write('\n');
+    members.push(name);
+  };
+  if (never) {
+    const no: Expression = { kind: 'literal', type: 'boolean', value: false, span };
+    probe(NEVER_PROBE, { ...all, ensures: [{ id: 'ensures[0]', span, expression: no }] });
+  }
+  const call: Expression = {
+    kind: 'call', callee: fn.callees.length, type: fn.returnType, span,
+    arguments: fn.parameters.map((variable): Expression => ({ kind: 'variable', variable, type: variable.type, span })),
+  };
+  for (const clause of fn.ensures.filter(({ id }) => clauses.includes(id))) {
+    probe(clauseProbe(clause.id), { ...all, locals: [], ensures: [clause], body: [{ kind: 'return', value: call, span }] });
+  }
+  const program = out.program(...members);
+  return { text: program.text, members: program.members };
+}
+
+/**
+ * Throws ProgramLimitError when the text would be longer than `maxBytes`. The limit stands in an object, so that
+ * `functions.map(emitProgram)` cannot hand an index to it.
+ */
+export function emitProgram(
+  fn: FunctionIr, { maxBytes = MAX_PROGRAM_LENGTH }: { maxBytes?: number } = {},
+): Program & { obligations: Listed[]; added: Listed[] } {
+  const out = new Writer(fn, maxBytes);
+  out.callees();
+  writeMethod(out, `m_${plain(fn.name)}`);
 
   const { offset, ...program } = out.program(`m_${plain(fn.name)}`);
   const { text } = program;

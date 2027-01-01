@@ -399,6 +399,12 @@ export async function replacements(
 
   if (facts.directEval) refuse(facts.directEval, (where) => `a direct eval at ${where} can assign ${name}, so a call can run another function`);
 
+  // A function that is exported as `then` makes the module a thenable: `await import()` calls it.
+  if (name === 'then' && facts.exported.has('then')) {
+    refuse(facts.exported.get('then')!, (where) =>
+      `the file exports then, at ${where}, through which a caller can get another function`);
+  }
+
   // Under its own name a caller has to get the function. `await import()` calls an export named `then` and
   // hands out what it resolves to, and `require` gives an export named "module.exports" in place of all.
   // With `export *`, a type under one of these names hides from the compiler a value that Node still gives, so

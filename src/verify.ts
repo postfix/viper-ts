@@ -1,4 +1,5 @@
-// Runs `verify`: the checks of the tools, then the analysis, then the receipt and the bundle.
+// Runs `verify`: the checks of the tools, then the analysis, then the receipt and the bundle. `analyze` is the
+// same without the proofs and without a bundle.
 // Nothing of the `typescript` package may be loaded before the tools have passed their check, so this
 // file imports no module that reaches it. Those are loaded with analysis.ts, after requireTools.
 import { environment, Invocations, withoutPaths } from "./evidence/invocations.ts";
@@ -6,7 +7,8 @@ import { randomUUID } from "node:crypto";
 import { lstatSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { mkdtemp } from "node:fs/promises";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { fileURLToPath } from "node:url";
 import type { RunnerInput, RunnerRun } from "./backend/runner.ts";
 import { runDecision, statusOf } from "./decision.ts";
@@ -17,7 +19,7 @@ import { fitBundle, olderObligations } from "./evidence/fit.ts";
 import { decideConfinement } from "./confine.ts";
 import { probeReplay, replayInContainer, type ReplayRequest, type ReplayResult } from "./evidence/container.ts";
 import type { Input } from "./evidence/input.ts";
-import { explained, explainTarget, exitCode, RECEIPT_VERSION, type Diagnostic, type OlderVersion, type Receipt, type ReasonCode, type Status, type TargetResult } from "./evidence/receipt.ts";
+import { explained, explainTarget, exitCode, packagesLine, RECEIPT_VERSION, type Caveat, type Diagnostic, type OlderVersion, type Receipt, type ReasonCode, type Status, type TargetResult } from "./evidence/receipt.ts";
 import type { replayTarget } from "./evidence/replay.ts";
 import type { CapabilityId } from "./frontend/capabilities.ts";
 import type { parseClauses } from "./frontend/contracts.ts";
@@ -26,7 +28,8 @@ import type { ProjectRecord, Saved } from "./frontend/project.ts";
 import { readChecked } from "./frontend/read.ts";
 import { loadSchema, parsePlainJson } from "./json.ts";
 import { onInterrupt, type HostEnvironment } from "./process.ts";
-import { portableMessage, printStack, removeFolderOrName, shortened } from "./terminal.ts";
+import { portableMessage, printStack, removeFolderOrName, shortened, withoutHome } from "./terminal.ts";
+export { withoutHome };
 import {
   checkContainerEngine, checkPlatform, checkTools, codeDigest, folderDigest, hostConfigPath, loadHostConfig, loadLockFile,
   requireTools, toolchainUsed, type Installed, type ReplayReason, type ToolchainUsed,
@@ -82,6 +85,9 @@ export interface VerifyOptions {
   // Only reproduce sets this, when it repeats a bundle of version 2: the run then writes that version. No
   // caller of the command line can set it.
   receiptVersion?: OlderVersion;
+  // Only analyzeProject sets this: no proof is started, and it gets, for each caller that its callees ended,
+  // the places of those in contracts.json.
+  blocked?: Map<number, number[]>;
   // By the place of the target in contracts.json.
   recorded?: readonly (Recorded | undefined)[];
 }
@@ -92,7 +98,7 @@ export interface VerifyOutput {
   diagnostics: Receipt["diagnostics"];
   receipt: string | null;
   // `diagnostics` is left out of a target that has none.
-  targets: { file: string; symbol: string; status: Status; reasonCode: ReasonCode | null; diagnostics?: Diagnostic[] }[];
+  targets: { file: string; symbol: string; status: Status; reasonCode: ReasonCode | null; diagnostics?: Diagnostic[]; caveats?: Caveat[]; assumed?: string }[];
 }
 
 export const json = (value: unknown) => Buffer.from(`${JSON.stringify(value, null, 2)}\n`);
@@ -138,26 +144,33 @@ export function receiptDiagnostics(
   return [...kept, { message: `${left} more diagnostics are not listed`, span: null }];
 }
 
-// What can precede or follow a folder in a message: the start of a path, the rest of a path, or what ends it
-// in a sentence. Before any other character, such as in /home/me2 or /home/me.bak, the name is that of another
-// folder; after a path character such as in /mnt/home/me, it is an interior segment.
-const NAME_START = "(?<=^|['\"`\\s:,;()\\[\\]{}<>=])";
-const NAME_END = "(?=$|[/'\"`\\s:,;()\\[\\]{}<>]|\\.(?:\\s|$))";
-
-// The last guard for what goes into the receipt, which is made to be passed on, and into the output. No message
-// names a tool by its path, but a text can still name a file: the home folder is then written as ~.
-export function withoutHome(text: string, home: string): string {
-  if (!isAbsolute(home)) return text;
-  let shortened = text;
-  // As given, and as it is when its links are followed. "/" as a home folder would replace every separator.
-  for (const folder of [home, projectRootOf(join(home, "x"))]) {
-    if (folder === undefined) continue;
-    const normalized = join(folder, ".");
-    if (!isAbsolute(normalized) || normalized.length <= 1) continue;
-    const literal = normalized.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    shortened = shortened.replace(new RegExp(NAME_START + literal + NAME_END, "g"), "~");
-  }
-  return shortened;
+/** A run of the runner with the home folder written as ~ in all that it wrote: the bundle keeps it. */
+export function runWithoutHome(run: RunnerRun, home: string): RunnerRun {
+  const text = (value: string) => withoutHome(value, home);
+  // Each string by itself: in JSON text an escape such as \n would stand before a path.
+  const strings = (_: string, value: unknown) => (typeof value === "string" ? text(value) : value);
+  const json = (value: unknown) => JSON.parse(JSON.stringify(value), strings);
+  const bytes = (given: Buffer) => {
+    const before = given.toString();
+    const after = text(before);
+    return after === before ? given : Buffer.from(after);
+  };
+  const result = (given: Buffer) => {
+    try {
+      const value: unknown = JSON.parse(given.toString());
+      const changed: unknown = json(value);
+      return isDeepStrictEqual(value, changed) ? given : Buffer.from(JSON.stringify(changed));
+    } catch {
+      return bytes(given);
+    }
+  };
+  return {
+    ...run,
+    log: bytes(run.log),
+    failure: run.failure === null ? null : text(run.failure),
+    result: run.result === null ? null : json(run.result),
+    resultBytes: run.resultBytes === null ? null : result(run.resultBytes),
+  };
 }
 
 // An error that carries a reason code is recognised by it, not by its class: the classes come with
@@ -232,6 +245,12 @@ export async function verify(options: VerifyOptions): Promise<{ output: VerifyOu
   if (exists(resolve(options.out))) {
     return without({ reasonCode: "OUTPUT_EXISTS", diagnostics: [{ message: `${options.out} exists`, span: null }] }, [], homeOf(options));
   }
+  const { gathered, failure } = await gather(options);
+  return conclude(options, gathered, failure);
+}
+
+// Everything before the receipt: the checks of the tools and the targets.
+async function gather(options: VerifyOptions): Promise<{ gathered: Gathered; failure: Failure | undefined }> {
   const gathered: Gathered = { files: new Map(), targets: [], toolchain: toolchainUsed({}), refused: [], invocations: new Invocations() };
   let failure: Failure | undefined;
   let work: string | undefined;
@@ -254,8 +273,65 @@ export async function verify(options: VerifyOptions): Promise<{ output: VerifyOu
     await removeWork();
     forget();
   }
-  return conclude(options, gathered, failure);
+  return { gathered, failure };
 }
+
+// From the least to the most that stands between a target and a proof.
+const SUPPORT = ["SUPPORTED", "MISSING_INVARIANT", "UNSUPPORTED", "INPUT_ERROR", "TOOL_ERROR"] as const;
+export type Support = (typeof SUPPORT)[number];
+
+export interface AnalyzeOutput {
+  status: Support;
+  reasonCode: ReasonCode | null;
+  diagnostics: Diagnostic[];
+  // `blockedBy` is of a caller that its callees keep from a proof: its `support` is the worst of theirs.
+  targets: {
+    file: string; symbol: string; support: Support; reasonCode: ReasonCode | null; diagnostics?: Diagnostic[];
+    blockedBy?: { file: string; symbol: string }[];
+  }[];
+}
+
+export type AnalyzeOptions = Pick<VerifyOptions,
+  "projectFile" | "contracts" | "lockPath" | "host" | "workDir" | "configPath" | "installed" | "compiler" | "openCapabilities" | "runner">;
+
+// What `verify` would refuse of each target before its proof. No proof runs, so a SUPPORTED target can still
+// be rejected, run out of time or need a stronger invariant.
+export async function analyzeProject(options: AnalyzeOptions): Promise<{ output: AnalyzeOutput; exitCode: 0 | 2 | 3 }> {
+  const blocked = new Map<number, number[]>();
+  // Nothing is written, so there is no folder for it. The time limit is that of proofs.
+  const given: VerifyOptions = { ...options, out: "", timeoutMs: 60_000, blocked };
+  const { gathered, failure } = await gather(given);
+  const home = homeOf(given);
+  const results = gathered.targets;
+  const supports: Support[] = [];
+  const supportOf = (index: number): Support => supports[index] ??= (() => {
+    if (failure) return statusOf(failure.reasonCode) as Support;
+    const callees = blocked.get(index);
+    // A callee is on no cycle with its caller: a recursive call is refused at the caller's own check.
+    if (callees) return worst(callees.map(supportOf));
+    const { status, reasonCode } = results[index]!;
+    if (status === "PROVED") return "SUPPORTED";
+    return reasonCode === "MISSING_INVARIANT" ? "MISSING_INVARIANT" : status as Support;
+  })();
+  const targets = results.map((result, index) => {
+    const { target: { relativePath, symbol } } = result;
+    const reasonCode = failure ? failure.reasonCode : result.reasonCode;
+    const diagnostics = failure ? [] : receiptDiagnostics(result.diagnostics, home);
+    const by = failure ? undefined : blocked.get(index);
+    return {
+      file: relativePath, symbol, support: supportOf(index), reasonCode,
+      ...(diagnostics.length > 0 && { diagnostics }),
+      ...(by && { blockedBy: by.map((at) => ({ file: results[at]!.target.relativePath, symbol: results[at]!.target.symbol })) }),
+    };
+  });
+  const status = failure ? statusOf(failure.reasonCode) as Support : worst(targets.map(({ support }) => support));
+  const reasonCode = failure ? failure.reasonCode : targets.find(({ support }) => support === status)!.reasonCode;
+  const diagnostics = receiptDiagnostics([...(failure?.diagnostics ?? []), ...gathered.refused], home, ...RUN_DIAGNOSTICS);
+  const exit = status === "SUPPORTED" ? 0 : status === "TOOL_ERROR" ? 3 : 2;
+  return { output: { status, reasonCode, diagnostics, targets }, exitCode: exit };
+}
+
+const worst = (all: readonly Support[]): Support => all.reduce((a, b) => (SUPPORT.indexOf(b) > SUPPORT.indexOf(a) ? b : a), "SUPPORTED");
 
 // The real folder of the file, such as the project folder. Undefined when there is none: openProject reports that in its turn.
 export function projectRootOf(projectFile: string): string | undefined {
@@ -339,8 +415,12 @@ function containerFor(
 }
 
 // What is printed for a target. Its diagnostics are already cut and limited, as in receipt.json.
-const summary = ({ target, status, reasonCode, diagnostics }: TargetResult) => ({
+const summary = ({ target, status, reasonCode, diagnostics, caveats, claim }: TargetResult) => ({
   file: target.relativePath, symbol: target.symbol, status, reasonCode, ...(diagnostics.length > 0 && { diagnostics }),
+  // Not of a run that ended for a reason of its own, which replaces the status.
+  ...(status === "PROVED" && caveats && { caveats }),
+  ...(status === "PROVED" && (claim?.packages || claim?.packagesUnread)
+    && { assumed: packagesLine(claim.packages ?? [], !!claim.packagesUnread) }),
 });
 
 // The result when there is no receipt.
@@ -360,7 +440,12 @@ async function write(options: VerifyOptions, gathered: Gathered, failure: Failur
   const reason = failure && { status: statusOf(failure.reasonCode), reasonCode: failure.reasonCode };
   // Here for every message of the receipt, also those that a target or the project brings.
   const home = homeOf(options);
-  const targets = gathered.targets.map((target) => ({ ...target, ...reason, diagnostics: receiptDiagnostics(target.diagnostics, home) }));
+  // Such a reason also takes what is said beside a proof.
+  const targets = gathered.targets.map(({ caveats, candidateInputs, clauseAnswers, ...target }) => ({
+    ...target, ...(!reason && { ...(caveats && { caveats }), ...(candidateInputs && { candidateInputs }),
+      ...(clauseAnswers && { clauseAnswers }) }), ...reason,
+    diagnostics: receiptDiagnostics(target.diagnostics, home),
+  }));
   // Here for the run's diagnostics, so that their size counts below.
   const diagnostics = receiptDiagnostics([...(failure?.diagnostics ?? []), ...gathered.refused], home, ...RUN_DIAGNOSTICS);
   files.set("toolchain.json", json(gathered.toolchain));
